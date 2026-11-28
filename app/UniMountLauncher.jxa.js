@@ -21,6 +21,13 @@ syncStateFromDaemonOrLocal();
 const app = $.NSApplication.sharedApplication;
 app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
 
+// Set native Dock icon dynamically at runtime
+const iconPath = PROJECT_ROOT + '/app/resources/AppIcon.icns';
+const iconImg = $.NSImage.alloc.initWithContentsOfFile($(iconPath));
+if (iconImg) {
+  app.setApplicationIconImage(iconImg);
+}
+
 const frame = $.NSMakeRect(0, 0, 1080, 740);
 const styleMask = $.NSWindowStyleMaskTitled |
                   $.NSWindowStyleMaskClosable |
