@@ -8,6 +8,8 @@
     <string>UniMount by Mosyans</string>
     <key>CFBundleExecutable</key>
     <string>UniMount</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.mosyans.unimount</string>
     <key>CFBundleInfoDictionaryVersion</key>

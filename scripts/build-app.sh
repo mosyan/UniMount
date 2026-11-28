@@ -12,6 +12,11 @@ rm -rf "$DIST_APP"
 mkdir -p "$DIST_APP/Contents/MacOS"
 mkdir -p "$DIST_APP/Contents/Resources"
 
+# Copy AppIcon.icns
+if [ -f "$PROJECT_ROOT/app/resources/AppIcon.icns" ]; then
+    cp "$PROJECT_ROOT/app/resources/AppIcon.icns" "$DIST_APP/Contents/Resources/AppIcon.icns"
+fi
+
 # Create executable launcher inside UniMount.app
 cat << 'EOF' > "$DIST_APP/Contents/MacOS/UniMount"
 #!/bin/zsh
@@ -31,6 +36,8 @@ cat << 'EOF' > "$DIST_APP/Contents/Info.plist"
     <string>UniMount by Mosyans</string>
     <key>CFBundleExecutable</key>
     <string>UniMount</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.mosyans.unimount</string>
     <key>CFBundleInfoDictionaryVersion</key>

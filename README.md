@@ -1,4 +1,19 @@
-# UniMount
+<p align="center">
+  <img src="app/ui/logo.png" alt="UniMount Logo" width="220" />
+</p>
+
+<h1 align="center">UniMount</h1>
+<p align="center">
+  <strong>Universal Partition Mounter &amp; Multi-Boot Protection Daemon for macOS</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-Monterey%2012%2B-blue?logo=apple" alt="macOS" />
+  <img src="https://img.shields.io/badge/Architecture-x86__64%20%7C%20arm64-success" alt="Arch" />
+  <img src="https://img.shields.io/badge/License-MIT-orange" alt="License" />
+</p>
+
+---
 
 **UniMount** is an automated, multi-engine partition mounting system and privileged daemon (`unimountd`) built for macOS. It enables seamless read-write access to foreign filesystems (**NTFS, EXT2/3/4, ZFS, Btrfs, Haiku BFS, XFS, F2FS, UFS**) while enforcing a **4-Layer Anti-Junk & Filesystem Protection Guard** to prevent macOS from corrupting multi-boot environments (such as Windows 11 and Linux).
 
