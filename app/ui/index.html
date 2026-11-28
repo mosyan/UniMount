@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>UniMount by Mosyans</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="app-header">
+    <div class="brand-box">
+      <div class="brand-logo">U</div>
+      <div class="brand-title">
+        <h1>UniMount <span style="font-weight:400;font-size:13px;color:#60a5fa;">by Mosyans</span></h1>
+        <p>Universal Auto-Mount (NTFS • EXT4 • ZFS • Btrfs • Haiku BFS) &amp; Safe Shutdown Guard</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-success" onclick="triggerMountAll()">▶ Mount All (R/W)</button>
+      <button class="btn btn-amber" onclick="triggerUnmountAll()">⏹ Safe Unmount All</button>
+      <button class="btn" onclick="refreshStatus()">↻ Refresh</button>
+    </div>
+  </header>
+
+  <!-- Live System Status Strip -->
+  <div class="status-strip">
+    <div class="status-pills" id="statusPills">
+      <span class="pill"><span class="dot gray"></span> Memuat status sistem...</span>
+    </div>
+    <div style="font-size:11px;color:#94a3b8;" id="lastScanTime">-</div>
+  </div>
+
+  <!-- Navigation Tabs -->
+  <nav class="nav-tabs">
+    <button class="tab-btn active" onclick="switchTab('disks', this)">💿 Disks &amp; Partitions</button>
+    <button class="tab-btn" onclick="switchTab('rules', this)">⚙️ Auto-Mount &amp; GParted Naming</button>
+    <button class="tab-btn" onclick="switchTab('engines', this)">🚀 Multi-Engine &amp; Drivers</button>
+    <button class="tab-btn" onclick="switchTab('guard', this)">🛡️ Shutdown Guard &amp; Safety Logs</button>
+  </nav>
+
+  <!-- Main Content Area -->
+  <main class="main-content">
+    <!-- TAB 1: DISKS & PARTITIONS -->
+    <section id="tab-disks" class="tab-pane active">
+      <div id="setupBanner"></div>
+      <div class="partition-grid" id="partitionList">
+        <div class="part-card">Memindai partisi GPT &amp; Superblock...</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: AUTO-MOUNT & GPARTED NAMING RULES -->
+    <section id="tab-rules" class="tab-pane">
+      <div class="alert-banner" style="background:rgba(59,130,246,0.12);border-color:rgba(59,130,246,0.35);color:#bfdbfe;">
+        <div>
+          <strong>🔗 Sinkron Otomatis GParted (GPT UUID Binding):</strong> Semua pengaturan diikat ke <code>GPT Partition UUID</code>.
+          Jika mode nama diset ke <strong>Ikuti Partition Name / Label (GParted)</strong>, begitu kamu rename partisi di GParted maka nama di <code>/Volumes/</code> otomatis ikut berubah saat mount berikutnya!
+        </div>
+      </div>
+      <div id="rulesContainer"></div>
+    </section>
+
+    <!-- TAB 3: MULTI-ENGINE & DRIVERS -->
+    <section id="tab-engines" class="tab-pane">
+      <div class="rule-box" style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
+        <div>
+          <h3 style="font-size:14.5px;margin-bottom:4px;">⚡ 1-Click Installer: Bundled Drivers + Permanent Root LaunchDaemon</h3>
+          <p style="font-size:12px;color:#94a3b8;">
+            Pasang <strong>macFUSE 5.5.0</strong>, binary <strong>ntfs-3g (Read-Write)</strong>, <strong>e2fsprogs (e2fsck/blkid/ext2fuse/ext4fuse + fuse2fs builder)</strong>, serta aktifkan service <code>/Library/LaunchDaemons/com.mosyans.unimountd.plist</code> agar auto-mount saat startup &amp; auto-unmount saat shutdown berjalan permanen tanpa minta password lagi.
+          </p>
+        </div>
+        <button class="btn btn-primary" style="white-space:nowrap;padding:10px 16px;" onclick="runOneClickSetup()">
+          🔐 Install Drivers &amp; Aktifkan Daemon
+        </button>
+      </div>
+
+      <div class="engine-grid" id="engineGrid"></div>
+    </section>
+
+    <!-- TAB 4: SHUTDOWN GUARD & SAFETY LOGS -->
+    <section id="tab-guard" class="tab-pane">
+      <div class="rule-box">
+        <h3 style="font-size:14px;margin-bottom:8px;">🛡️ Konfigurasi Boot Auto-Mount &amp; Safe Shutdown Guard</h3>
+        <div class="form-row">
+          <span><strong>Auto-Mount Saat System Startup (Boot)</strong> — Jalan otomatis via LaunchDaemon sebelum/saat login</span>
+          <input type="checkbox" id="chkBootMount" onchange="saveGlobalToggles()">
+        </div>
+        <div class="form-row">
+          <span><strong>Safe Auto-Unmount Saat Restart / Shut Down / Power Off</strong> — Trap <code>SIGTERM</code> + <code>/bin/sync</code> + <code>ExitTimeOut=45s</code></span>
+          <input type="checkbox" id="chkShutdownUnmount" onchange="saveGlobalToggles()">
+        </div>
+        <div class="form-row">
+          <span><strong>Auto-Refresh &amp; Proteksi Anti-Sampah macOS</strong> (Blokir <code>.Spotlight-V100</code>, <code>.Trashes</code>, dan <code>._*</code> AppleDouble)</span>
+          <input type="checkbox" id="chkAntiJunk" onchange="saveGlobalToggles()">
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <h3 style="font-size:13.5px;">📜 Audit Log Real-Time (<code>/var/log/unimountd.log</code>)</h3>
+        <div class="btn-group">
+          <button class="btn" onclick="refreshStatus()">↻ Muat Ulang Log</button>
+          <button class="btn btn-amber" onclick="triggerUnmountAll()">🧪 Simulasi Shutdown Safe-Unmount Sekarang</button>
+        </div>
+      </div>
+      <div class="log-console" id="logConsole">Belum ada log.</div>
+    </section>
+  </main>
+
+  <div class="toast-box" id="toastBox"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
