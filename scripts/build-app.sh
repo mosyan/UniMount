@@ -38,6 +38,8 @@ cat << 'EOF' > "$DIST_APP/Contents/Info.plist"
     <string>UniMount</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.mosyans.unimount</string>
     <key>CFBundleInfoDictionaryVersion</key>
