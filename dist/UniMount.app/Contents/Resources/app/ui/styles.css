@@ -433,6 +433,7 @@ body {
 .fs-exfat { background: #fefce8; color: #854d0e; border: 1px solid #fef08a; }
 .fs-btrfs { background: var(--badge-btrfs-bg); color: var(--badge-btrfs-text); border: 1px solid var(--badge-btrfs-border); }
 .fs-zfs   { background: var(--badge-zfs-bg); color: var(--badge-zfs-text); border: 1px solid var(--badge-zfs-border); }
+.fs-ufs   { background: #fdf2f8; color: #9d174d; border: 1px solid #fbcfe8; }
 .fs-other { background: var(--badge-other-bg); color: var(--badge-other-text); border: 1px solid var(--badge-other-border); }
 
 .part-name {

@@ -1093,7 +1093,34 @@ module UniMount
         return { success: false, message: "Gagal import ZFS pool: #{(err + out).strip}" }
       end
 
-    when 'btrfs', 'bfs', 'xfs', 'f2fs', 'ufs'
+    when 'ufs'
+      # UFS (FreeBSD UFS2 / Unix File System)
+      # macOS kernel officially removed ufs.kext in Mac OS X 10.6+ Snow Leopard.
+      # To prevent superblock corruption on FreeBSD, UFS is strictly restricted to Read-Only mode.
+      if mode == 'rw'
+        return {
+          success: false,
+          read_only_restricted: true,
+          message: "Partisi UFS (#{bsd}) diproteksi: macOS tidak memiliki driver kernel UFS yang aman untuk Write. Silakan mount dalam mode Read-Only (Hanya Baca)."
+        }
+      end
+
+      # Attempt native diskutil mount or report safe read-only instruction
+      out, err, st = Open3.capture3('/usr/sbin/diskutil', 'mount', 'readOnly', bsd)
+      if st.success?
+        active_mp = fetch_active_mounts[bsd]
+        apply_macos_hygiene(active_mp, rule) if active_mp
+        log('INFO', "SUKSES mount UFS #{bsd} di #{active_mp} [Mode: Read-Only]")
+        return { success: true, mode: 'ro', mount_point: active_mp, message: "Mounted #{bsd} (Read-Only) di #{active_mp}" }
+      else
+        return {
+          success: false,
+          read_only_restricted: true,
+          message: "UFS Read-Only: Kernel macOS tidak memuat modul ufs.fs bawaan. Gunakan fuse-ufs / virtual bridge untuk membaca partisi UFS secara read-only."
+        }
+      end
+
+    when 'btrfs', 'bfs', 'xfs', 'f2fs'
       bfs_bin = engines.dig('hvf_bridge_engine', 'bfs_binary')
       if fs == 'bfs' && bfs_bin
         opts = "#{mode},allow_other,local,volname=#{vol_name}"

@@ -39,6 +39,7 @@ function fsBadgeClass(fs) {
   if (f === 'exfat' || f === 'fat32' || f === 'msdos') return 'fs-exfat';
   if (f === 'btrfs') return 'fs-btrfs';
   if (f === 'zfs') return 'fs-zfs';
+  if (f === 'ufs') return 'fs-ufs';
   return 'fs-other';
 }
 
@@ -176,6 +177,13 @@ function renderPartitions(data) {
       ? `<span class="pill" style="color:#6ee7b7;">${t('auto_boot_on')} (${(rule.mount_mode || 'rw').toUpperCase()})</span>`
       : `<span class="pill" style="color:#94a3b8;">${t('auto_boot_off')}</span>`;
 
+    const isUFS = p.filesystem === 'ufs';
+    const rwBtn = isUFS
+      ? `<button class="btn btn-disabled" disabled title="UFS Read-Write is not supported on macOS to prevent corruption">⚠️ Read-Only (Can't Write)</button>`
+      : `<button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">
+          ${p.mounted && p.apple_ro_trap ? t('btn_remount_rw') : t('btn_mount_rw')}
+        </button>`;
+
     return `
       <div class="part-card">
         <div class="part-top">
@@ -199,9 +207,7 @@ function renderPartitions(data) {
 
         <div class="part-actions">
           <div class="btn-group">
-            <button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">
-              ${p.mounted && p.apple_ro_trap ? t('btn_remount_rw') : t('btn_mount_rw')}
-            </button>
+            ${rwBtn}
             <button class="btn" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
             <button class="btn btn-danger" ${!p.mounted ? 'disabled' : ''} onclick="unmountPart('${p.gpt_uuid}', false)">
               ${t('btn_unmount')}
@@ -246,8 +252,12 @@ function renderRules(data) {
         <div class="form-row">
           <span><strong>${t('rule_mount_mode')}</strong></span>
           <select id="mode_${uid}">
+            ${p.filesystem === 'ufs' ? `
+            <option value="ro" selected>Read-Only (UFS: Hanya Baca / Cant Write)</option>
+            ` : `
             <option value="rw" ${(r.mount_mode || 'rw') === 'rw' ? 'selected' : ''}>${t('rule_mode_rw')}</option>
             <option value="ro" ${r.mount_mode === 'ro' ? 'selected' : ''}>${t('rule_mode_ro')}</option>
+            `}
           </select>
         </div>
 
