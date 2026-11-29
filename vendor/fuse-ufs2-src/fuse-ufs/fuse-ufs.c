@@ -22,7 +22,7 @@
 
 static const char *HOME = "http://sourceforge.net/projects/fuse-ufs/";
 
-#if __FreeBSD__ == 10
+#if defined(__FreeBSD__) || defined(__APPLE__)
 static char def_opts[] = "allow_other,local,noappledouble,use_ino,";
 #else
 static char def_opts[] = "use_ino,";
@@ -251,23 +251,36 @@ static char * parse_mount_options (const char *orig_opts, struct ufs_data *opts,
 	if (opts->readonly == 1) {
 		strcat(ret, "ro,");
 	}
-	strcat(ret, "fsname=");
-	strcat(ret, opts->device);
-#if __FreeBSD__ == 10
-	strcat(ret, ",fstypename=");
-	strcat(ret, "ufs");
-	strcat(ret, ",volname=");
-	if (opts->volname == NULL || opts->volname[0] == '\0') {
-		s = strrchr(opts->device, '/');
-		if (s != NULL) {
-			strcat(ret, s + 1);
+	if (!strstr(ret, "fsname=")) {
+		strcat(ret, "fsname=");
+		strcat(ret, opts->device);
+		strcat(ret, ",");
+	}
+#if defined(__FreeBSD__) || defined(__APPLE__)
+	if (!strstr(ret, "fstypename=")) {
+		strcat(ret, "fstypename=ufs,");
+	}
+	if (!strstr(ret, "volname=")) {
+		strcat(ret, "volname=");
+		if (opts->volname == NULL || opts->volname[0] == '\0') {
+			s = strrchr(opts->device, '/');
+			if (s != NULL) {
+				strcat(ret, s + 1);
+			} else {
+				strcat(ret, opts->device);
+			}
 		} else {
-			strcat(ret, opts->device);
+			strcat(ret, opts->volname);
 		}
-	} else {
-		strcat(ret, opts->volname);
+		strcat(ret, ",");
 	}
 #endif
+	{
+		size_t len = strlen(ret);
+		while (len > 0 && ret[len - 1] == ',') {
+			ret[--len] = '\0';
+		}
+	}
 exit:
 	free(options);
 	return ret;

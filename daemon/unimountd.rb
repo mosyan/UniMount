@@ -1180,7 +1180,8 @@ module UniMount
           'auto_xattr',
           'defer_permissions',
           'negative_vncache',
-          "volname=#{vol_name}"
+          "volname=#{vol_name}",
+          "fsname=ufs://#{bsd}"
         ]
 
         log('INFO', "Menjalankan #{ufs_bin} #{dev} #{mount_point} -o #{opts.join(',')}")

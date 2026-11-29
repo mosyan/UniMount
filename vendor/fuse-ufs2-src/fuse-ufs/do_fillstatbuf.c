@@ -38,9 +38,11 @@ void do_fillstatbuf (uufsd_t *ufs, ino_t ino, struct inode *inode, struct stat *
 {
 	debugf("enter");
 	memset(st, 0, sizeof(*st));
+#if !defined(__APPLE__)
 	/* XXX workaround
 	 * should be unique and != existing devices */
 	st->st_dev = (dev_t) ((long) ufs);
+#endif
 	st->st_ino = inode->i_number;
 #if !defined __x86_64__ && defined __USE_FILE_OFFSET64
 	st->__st_ino = inode->i_number;
