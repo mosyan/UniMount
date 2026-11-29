@@ -1,24 +1,31 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="id" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <title>UniMount by Mosyans</title>
+  <script>
+    (function() {
+      var saved = localStorage.getItem('unimount_theme') || 'light';
+      document.documentElement.setAttribute('data-theme', saved);
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <!-- Header -->
   <header class="app-header">
     <div class="brand-box">
-      <picture class="brand-logo-box">
-        <source srcset="logo_dark.png" media="(prefers-color-scheme: dark)">
-        <img class="brand-logo-img" src="logo_light.png" alt="UniMount Logo">
-      </picture>
+      <div class="brand-logo-box">
+        <img class="brand-logo-img light-logo-only" src="logo_light.png" alt="UniMount Logo Light">
+        <img class="brand-logo-img dark-logo-only" src="logo_dark.png" alt="UniMount Logo Dark">
+      </div>
       <div class="brand-title">
-        <h1>UniMount <span style="font-weight:400;font-size:13px;color:#60a5fa;">by Mosyans</span></h1>
+        <h1>UniMount <span style="font-weight:400;font-size:13px;color:#2563eb;">by Mosyans</span></h1>
         <p>Universal Auto-Mount (NTFS • EXT4 • ZFS • Btrfs • Haiku BFS) &amp; Safe Shutdown Guard</p>
       </div>
     </div>
     <div class="header-actions">
+      <button class="btn btn-theme-toggle" id="themeToggleBtn" onclick="toggleTheme()" title="Ganti Tema">☀️ Light</button>
       <button class="btn btn-success" onclick="triggerMountAll()">▶ Mount All (R/W)</button>
       <button class="btn btn-amber" onclick="triggerUnmountAll()">⏹ Safe Unmount All</button>
       <button class="btn" onclick="refreshStatus()">↻ Refresh</button>

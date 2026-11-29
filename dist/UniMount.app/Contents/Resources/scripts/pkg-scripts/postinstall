@@ -1,0 +1,30 @@
+#!/bin/zsh
+set -e
+
+# =============================================================================
+# UniMount Installer — Post-Installation Hook (Runs as Root)
+# =============================================================================
+
+APP_PATH="/Applications/UniMount.app"
+RES_DIR="$APP_PATH/Contents/Resources"
+LOG_FILE="/var/log/unimountd.log"
+
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [POSTINSTALL] Menjalankan otomasi setup UniMount..." >> "$LOG_FILE"
+
+# 1. Run bundled driver installer
+if [ -x "$RES_DIR/scripts/install-all-root.sh" ]; then
+    echo "[POSTINSTALL] Menjalankan install-all-root.sh..." >> "$LOG_FILE"
+    PROJECT_ROOT="$RES_DIR" "$RES_DIR/scripts/install-all-root.sh" >> "$LOG_FILE" 2>&1 || true
+fi
+
+# 2. Compile/link fuse2fs if ready
+if [ -x "$RES_DIR/scripts/compile-fuse2fs.sh" ]; then
+    echo "[POSTINSTALL] Memasang fuse2fs..." >> "$LOG_FILE"
+    PROJECT_ROOT="$RES_DIR" "$RES_DIR/scripts/compile-fuse2fs.sh" >> "$LOG_FILE" 2>&1 || true
+fi
+
+# 3. Register LaunchServices
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" 2>/dev/null || true
+
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [POSTINSTALL] Setup UniMount selesai." >> "$LOG_FILE"
+exit 0

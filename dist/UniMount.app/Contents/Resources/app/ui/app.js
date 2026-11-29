@@ -453,7 +453,37 @@ async function installOpenZFS() {
   await refreshStatus();
 }
 
+// Theme Switcher Management (Default: Light Theme)
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('unimount_theme', theme);
+  const btn = document.getElementById('themeToggleBtn');
+  if (btn) {
+    if (theme === 'dark') {
+      btn.innerHTML = '🌙 Dark';
+      btn.title = 'Beralih ke Light Mode';
+    } else {
+      btn.innerHTML = '☀️ Light';
+      btn.title = 'Beralih ke Dark Mode';
+    }
+  }
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+}
+
+function initTheme() {
+  const saved = localStorage.getItem('unimount_theme') || 'light';
+  applyTheme(saved);
+}
+
+initTheme();
+
 window.addEventListener('DOMContentLoaded', () => {
+  initTheme();
   refreshStatus();
   setInterval(refreshStatus, 6000);
 });
