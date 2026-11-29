@@ -24,7 +24,7 @@
       </div>
       <div class="brand-title">
         <h1>UniMount <span style="font-weight:400;font-size:13px;color:#2563eb;">by Mosyans</span></h1>
-        <p data-i18n="app_subtitle">Universal Auto-Mount (NTFS • EXT4 • ZFS • Btrfs • Haiku BFS) &amp; Safe Shutdown Guard</p>
+        <p data-i18n="app_subtitle">Universal Auto-Mount (NTFS • EXT4/3/2 • exFAT) &amp; Safe Shutdown Guard</p>
       </div>
     </div>
     <div class="header-actions">
@@ -82,14 +82,14 @@
 
     <!-- TAB 3: MULTI-ENGINE & DRIVERS -->
     <section id="tab-engines" class="tab-pane">
-      <div class="rule-box" style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
+      <div class="rule-box" id="engineSetupBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
         <div>
           <h3 style="font-size:14.5px;margin-bottom:4px;" data-i18n="engine_banner_title">⚡ 1-Click Installer: Bundled Drivers + Permanent Root LaunchDaemon</h3>
           <p style="font-size:12px;color:#94a3b8;" data-i18n="engine_banner_desc">
             Install macFUSE 5.5.0, ntfs-3g (Read-Write), e2fsprogs (e2fsck/fuse2fs), and enable /Library/LaunchDaemons/com.mosyans.unimountd.plist so auto-mount on boot and clean unmount on shutdown run permanently without password prompts.
           </p>
         </div>
-        <button class="btn btn-primary" style="white-space:nowrap;padding:10px 16px;" onclick="runOneClickSetup()" data-i18n="banner_setup_btn">
+        <button class="btn btn-primary" id="btnEngineSetup" style="white-space:nowrap;padding:10px 16px;" onclick="runOneClickSetup()" data-i18n="banner_setup_btn">
           🔐 Install Drivers &amp; Enable Daemon
         </button>
       </div>

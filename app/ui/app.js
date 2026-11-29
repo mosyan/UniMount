@@ -116,7 +116,10 @@ function renderHeaderStatus(data) {
   document.getElementById('lastScanTime').textContent = t('update_time_prefix') + locTime;
 
   const banner = document.getElementById('setupBanner');
-  if (!macfuseOk || !sys.plist_installed) {
+  const engineSetupBox = document.getElementById('engineSetupBox');
+  const daemonActive = data.running_as_root === true || (sys && sys.running === true);
+
+  if (!daemonActive || !macfuseOk || !sys.plist_installed) {
     banner.innerHTML = `
       <div class="alert-banner">
         <div>
@@ -128,6 +131,7 @@ function renderHeaderStatus(data) {
         </button>
       </div>
     `;
+    if (engineSetupBox) engineSetupBox.style.display = 'flex';
   } else if (macfuseReboot) {
     banner.innerHTML = `
       <div class="alert-banner" style="background:rgba(16,185,129,0.13);border-color:rgba(16,185,129,0.45);color:#a7f3d0;">
@@ -137,8 +141,11 @@ function renderHeaderStatus(data) {
         </div>
       </div>
     `;
+    if (engineSetupBox) engineSetupBox.style.display = 'flex';
   } else {
+    // Daemon is permanently active as root and drivers are installed!
     banner.innerHTML = '';
+    if (engineSetupBox) engineSetupBox.style.display = 'none';
   }
 }
 
@@ -291,37 +298,32 @@ function renderEngines(data) {
     {
       title: '1. macFUSE Kernel Layer (v5.5.0)',
       ok: eng.macfuse && eng.macfuse.installed,
-      badge: eng.macfuse && eng.macfuse.installed ? (currentLang === 'id' ? 'Terpasang' : 'Installed') : 'vendor/macfuse.dmg',
+      badge: eng.macfuse && eng.macfuse.installed ? (currentLang === 'id' ? 'Aktif' : 'Active') : 'vendor/macfuse.dmg',
       desc: eng.macfuse ? eng.macfuse.description : '',
-      actionBtn: `<button class="btn btn-primary" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
+      actionBtn: (eng.macfuse && eng.macfuse.installed) ? '' : `<button class="btn btn-primary" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
     },
     {
       title: '2. Direct NTFS Engine (ntfs-3g + ntfsprogs)',
       ok: eng.ntfs_engine && eng.ntfs_engine.installed,
-      badge: eng.ntfs_engine && eng.ntfs_engine.installed ? 'Ready (Bundled 2022.10.3)' : 'Missing',
-      desc: `Binary: ${eng.ntfs_engine && eng.ntfs_engine.binary ? eng.ntfs_engine.binary : '-'} | Auto-detects Windows Fast Startup (ntfs-3g.probe) & journal recovery (ntfsfix).`,
+      badge: eng.ntfs_engine && eng.ntfs_engine.installed ? (currentLang === 'id' ? 'Full R/W Teruji' : 'Full R/W Verified') : 'Missing',
+      desc: `Binary: ${eng.ntfs_engine && eng.ntfs_engine.binary ? eng.ntfs_engine.binary : '-'} | Auto-detects Windows Fast Startup (ntfs-3g.probe) & journal recovery (ntfsfix). Verified read-write mount on Windows partitions.`,
       actionBtn: ''
     },
     {
       title: '3. Direct EXT2/3/4 Engine (e2fsprogs + fuse2fs)',
       ok: eng.ext4_engine && eng.ext4_engine.installed,
-      badge: eng.ext4_engine && eng.ext4_engine.fuse2fs_binary ? 'Full R/W (fuse2fs Active)' : 'e2fsck Ready + ext4fuse/ext2fuse',
+      badge: eng.ext4_engine && eng.ext4_engine.fuse2fs_binary ? (currentLang === 'id' ? 'Full R/W Teruji (fuse2fs Aktif)' : 'Full R/W Verified (fuse2fs Active)') : 'e2fsck Ready',
       desc: eng.ext4_engine ? eng.ext4_engine.description : '',
-      actionBtn: `<button class="btn btn-success" onclick="compileFuse2fs()">${t('engine_fuse2fs_btn')}</button>`
+      actionBtn: (eng.ext4_engine && eng.ext4_engine.fuse2fs_binary) ? '' : `<button class="btn btn-success" onclick="compileFuse2fs()">${t('engine_fuse2fs_btn')}</button>`
     },
     {
       title: '4. OpenZFS Kernel Pool Engine (ZFS)',
       ok: eng.zfs_engine && eng.zfs_engine.installed,
-      badge: eng.zfs_engine && eng.zfs_engine.installed ? 'zpool Ready' : 'Optional (Monterey pkg)',
-      desc: 'Auto-import ZFS pools on startup (zpool import) and clean export on shutdown (zpool export).',
-      actionBtn: `<button class="btn" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
-    },
-    {
-      title: '5. Micro-Linux HVF Bridge & Haiku BFS Engine',
-      ok: eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready,
-      badge: eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready ? 'Hardware HVF Ready (kern.hv_support=1)' : 'Disabled',
-      desc: 'Supports Btrfs, Haiku OS / BeOS (BFS/BeFS), XFS, F2FS, and FreeBSD UFS via Superblock Scanner & On-Demand Bridge.',
-      actionBtn: ''
+      badge: eng.zfs_engine && eng.zfs_engine.installed ? (currentLang === 'id' ? 'zpool Siap' : 'zpool Ready') : (currentLang === 'id' ? 'Opsional (Perlu Instalasi)' : 'Optional (Requires Install)'),
+      desc: currentLang === 'id'
+        ? 'Dukungan pool ZFS native via OpenZFS on OS X (zpool import/export). Memerlukan paket OpenZFS terpisah.'
+        : 'Native ZFS storage pool support via OpenZFS on OS X (zpool import/export). Requires separate OpenZFS package.',
+      actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
     }
   ];
 

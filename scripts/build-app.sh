@@ -26,9 +26,9 @@ if [ -d "$PROJECT_ROOT/app/resources" ]; then
     cp "$PROJECT_ROOT/app/resources"/AppIcon*.icns "$DIST_APP/Contents/Resources/" 2>/dev/null || true
 fi
 
-# Compile Native Mach-O Launcher so macOS Menu Bar shows official "UniMount" (not osascript)
-echo "Mengompilasi Native Mach-O Cocoa Launcher..."
-clang -framework Cocoa -framework WebKit -framework OSAKit -O2 \
+# Compile Native Mach-O Cocoa Launcher so macOS Menu Bar shows official "UniMount" (not osascript)
+echo "Mengompilasi Native Mach-O Cocoa Launcher (Universal compatibility macOS 11.0+)..."
+clang -framework Cocoa -framework WebKit -framework OSAKit -mmacosx-version-min=11.0 -O2 \
     "$PROJECT_ROOT/app/native/main.m" \
     -o "$DIST_APP/Contents/MacOS/UniMount"
 chmod +x "$DIST_APP/Contents/MacOS/UniMount"
@@ -62,7 +62,7 @@ cat << 'PLIST_EOF' > "$DIST_APP/Contents/Info.plist"
     <key>CFBundleVersion</key>
     <string>100</string>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>11.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppTransportSecurity</key>

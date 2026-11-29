@@ -6,7 +6,7 @@
 const I18N_DICTIONARY = {
   en: {
     // Header & Brand
-    app_subtitle: "Universal Auto-Mount (NTFS • EXT4 • ZFS • Btrfs • Haiku BFS) & Safe Shutdown Guard",
+    app_subtitle: "Universal Auto-Mount (NTFS • EXT4/3/2 • exFAT) & Safe Shutdown Guard",
     btn_mount_all: "▶ Mount All (R/W)",
     btn_unmount_all: "⏹ Safe Unmount All",
     btn_refresh: "↻ Refresh",
@@ -105,7 +105,7 @@ const I18N_DICTIONARY = {
   },
   id: {
     // Header & Brand
-    app_subtitle: "Universal Auto-Mount (NTFS • EXT4 • ZFS • Btrfs • Haiku BFS) & Safe Shutdown Guard",
+    app_subtitle: "Universal Auto-Mount (NTFS • EXT4/3/2 • exFAT) & Safe Shutdown Guard",
     btn_mount_all: "▶ Mount All (R/W)",
     btn_unmount_all: "⏹ Safe Unmount All",
     btn_refresh: "↻ Refresh",

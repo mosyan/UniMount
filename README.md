@@ -18,7 +18,7 @@
 
 ---
 
-**UniMount** is an automated, multi-engine partition mounting system and privileged daemon (`unimountd`) built for macOS. It enables seamless read-write access to foreign filesystems (**NTFS, EXT2/3/4, ZFS, Btrfs, Haiku BFS, XFS, F2FS, UFS**) while enforcing a **4-Layer Anti-Junk & Filesystem Protection Guard** to prevent macOS from corrupting multi-boot environments (such as Windows 11 and Linux).
+**UniMount** is an automated, multi-engine partition mounting system and privileged daemon (`unimountd`) built for macOS (macOS 11 Big Sur through macOS 15+). It enables verified, high-performance read-write access to foreign filesystems (**NTFS, EXT4, EXT3, EXT2, exFAT**) with optional support for **OpenZFS storage pools**, while strictly enforcing a **4-Layer Anti-Junk & Filesystem Protection Guard** to prevent macOS from corrupting multi-boot environments (such as Windows 11 and Linux).
 
 ---
 
