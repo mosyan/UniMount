@@ -1639,14 +1639,15 @@ module UniMount
   end
 
   def self.read_recent_logs(limit = 100)
-    lines = []
-    [SYSTEM_LOG_PATH, USER_LOG_PATH].uniq.each do |p|
-      next unless File.exist?(p) && File.readable?(p)
+    target = if File.exist?(SYSTEM_LOG_PATH) && File.readable?(SYSTEM_LOG_PATH) && File.size?(SYSTEM_LOG_PATH)
+               SYSTEM_LOG_PATH
+             elsif File.exist?(USER_LOG_PATH) && File.readable?(USER_LOG_PATH)
+               USER_LOG_PATH
+             end
+    return [] unless target
 
-      raw_lines = File.readlines(p, encoding: 'UTF-8', invalid: :replace, undef: :replace)
-      lines.concat(raw_lines.last(limit))
-    end
-    lines.map { |l| l.encode('UTF-8', invalid: :replace, undef: :replace).chomp }.uniq.last(limit)
+    raw_lines = File.readlines(target, encoding: 'UTF-8', invalid: :replace, undef: :replace)
+    raw_lines.last(limit).map { |l| l.encode('UTF-8', invalid: :replace, undef: :replace).chomp }
   rescue StandardError
     []
   end
