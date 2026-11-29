@@ -46,13 +46,29 @@ module UniMount
     '42465331-3BA3-10F1-802A-4861696B7521' => :bfs_haiku,
     '516E7CB6-6ECF-11D6-8FF8-00022D09712B' => :ufs_freebsd,
     '0657FD6D-A4AB-43C4-84E5-0933C84B4F4F' => :linux_swap,
+    '516E7CB5-6ECF-11D6-8FF8-00022D09712B' => :freebsd_swap,
+    '516E7FBA-6ECF-11D6-8FF8-00022D09712B' => :freebsd_boot,
+    'E3C9E316-0B5C-4DB8-817D-F92DF00215AE' => :ms_reserved,
+    'DE94BBA4-06D1-4D40-A16A-BFD50179D6AC' => :ms_recovery,
     'C12A7328-F81F-11D2-BA4B-00A0C93EC93B' => :efi,
     '7C3457EF-0000-11AA-AA11-00306543ECAC' => :apfs
   }.freeze
 
+  MIN_LISTABLE_SIZE_BYTES = 2 * 1024 * 1024 * 1024 # 2 GB minimum for user mountable partitions
+
   GENERIC_GPT_NAMES = [
     '', 'untitled', 'basic data partition', 'microsoft basic data',
     'linux filesystem', 'linux data', 'primary', 'noname', 'no name'
+  ].freeze
+
+  IGNORED_GPT_KINDS = [
+    :efi, :apfs, :linux_swap, :freebsd_swap, :freebsd_boot, :ms_reserved
+  ].freeze
+
+  IGNORED_CONTENT_TYPES = [
+    'efi', 'apple_apfs', 'apple_apfs_isc', 'apple_apfs_recovery',
+    'linux swap', 'freebsd swap', 'freebsd boot', 'microsoft reserved', 'windows recovery',
+    'apple_boot', 'apple_corestorage', 'bios boot'
   ].freeze
 
   def self.root?
@@ -474,20 +490,31 @@ module UniMount
       gpt_guid = ioreg_entry[:gpt_content_guid].to_s.upcase
       gpt_kind = GPT_GUID_MAP[gpt_guid]
 
-      # Fast-skip EFI, APFS container, and Linux Swap via IORegistry GUID before calling slow diskutil info
-      next if [:efi, :apfs, :linux_swap].include?(gpt_kind)
+      # Fast-skip EFI, APFS container, and all Swap/Boot slices via IORegistry GUID
+      next if IGNORED_GPT_KINDS.include?(gpt_kind)
 
       info_json, st = Open3.capture2('/bin/sh', '-c', "/usr/sbin/diskutil info -plist #{bsd} | /usr/bin/plutil -convert json -o - -")
       next unless st.success?
 
       info = JSON.parse(info_json)
       content_type = info['Content'].to_s
+      content_lower = content_type.downcase
       fs_type_diskutil = info['FilesystemType'].to_s.downcase
       gpt_uuid = info['DiskUUID'] || ioreg_entry[:gpt_uuid] || bsd
+      gpt_name = ioreg_entry[:gpt_name].to_s
+      gpt_name_lower = gpt_name.downcase
+      size_bytes = info['TotalSize'] || info['Size'] || 0
 
-      # Skip macOS internal system/boot slices (EFI, APFS container slices, Linux Swap)
-      next if ['EFI', 'Apple_APFS', 'Apple_APFS_ISC', 'Apple_APFS_Recovery', 'Linux Swap'].include?(content_type)
-      next if fs_type_diskutil == 'apfs'
+      # 1. Skip system slices, APFS, EFI, Boot partitions, and any Swap partition (Linux, FreeBSD, NetBSD, Solaris, etc.)
+      next if IGNORED_CONTENT_TYPES.include?(content_lower)
+      next if fs_type_diskutil == 'apfs' || fs_type_diskutil.include?('swap')
+      next if content_lower.include?('swap') || content_lower.include?('reserved')
+      next if gpt_name_lower.include?('swap') || gpt_name_lower.include?('reserved')
+
+      # 2. Filter out partitions smaller than 2 GB (prevent listing small recovery/MSR/firmware slices)
+      mount_entry = active_mounts[bsd]
+      is_mounted = !mount_entry.nil? || info['Mounted'] == true
+      next if size_bytes < MIN_LISTABLE_SIZE_BYTES && !is_mounted
 
       # Inspect raw superblock if root or readable
       raw_sb = inspect_raw_superblock(bsd)
