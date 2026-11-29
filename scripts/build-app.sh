@@ -77,13 +77,19 @@ PLIST_EOF
 # Create PkgInfo (Essential for macOS LaunchServices to recognize standard GUI bundle)
 echo -n "APPL????" > "$DIST_APP/Contents/PkgInfo"
 
-# Copy to /Applications if writable
+# Copy to /Applications if writable or if /Applications/UniMount.app is writable
 if [ -w "/Applications" ]; then
     rm -rf "$APPLICATIONS_APP"
     cp -R "$DIST_APP" "$APPLICATIONS_APP"
     touch "$APPLICATIONS_APP"
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APPLICATIONS_APP" 2>/dev/null || true
     echo "[OK] UniMount.app berhasil dipasang di $APPLICATIONS_APP"
+elif [ -w "$APPLICATIONS_APP" ]; then
+    rm -rf "$APPLICATIONS_APP"/*
+    cp -R "$DIST_APP"/* "$APPLICATIONS_APP"/
+    touch "$APPLICATIONS_APP"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APPLICATIONS_APP" 2>/dev/null || true
+    echo "[OK] UniMount.app berhasil diperbarui di $APPLICATIONS_APP"
 else
     echo "[OK] UniMount.app berhasil dibuat di $DIST_APP"
 fi

@@ -61,7 +61,13 @@ for libfile in /usr/local/Cellar/*/*/lib/*.dylib(N); do
     ln -sfn "$libfile" "/usr/local/lib/$(basename "$libfile")"
 done
 
-log_msg "Binary ntfs-3g, ntfs-3g.probe, ntfsfix, e2fsck, blkid, dumpe2fs, ext4fuse, ext2fuse siap di /usr/local."
+# Copy custom native engines (fuse-ufs / fuse-ufs.probe) into /usr/local/bin
+if [ -d "$VENDOR_DIR/bin" ]; then
+    cp -f "$VENDOR_DIR/bin"/fuse-ufs* /usr/local/bin/ 2>/dev/null || true
+    chmod 755 /usr/local/bin/fuse-ufs* 2>/dev/null || true
+fi
+
+log_msg "Binary ntfs-3g, ntfs-3g.probe, ntfsfix, e2fsck, blkid, dumpe2fs, ext4fuse, ext2fuse, fuse-ufs siap di /usr/local."
 
 # 3. Copy config to /Library/Application Support/UniMount
 mkdir -p "/Library/Application Support/UniMount"

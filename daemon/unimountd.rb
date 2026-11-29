@@ -204,6 +204,8 @@ module UniMount
   def self.find_bin(names, extra_dirs = [])
     search_dirs = (extra_dirs + [
       '/usr/local/sbin', '/usr/local/bin',
+      File.join(VENDOR_DIR, 'bin'),
+      File.join(VENDOR_DIR, 'fuse-ufs2-src/fuse-ufs'),
       '/opt/homebrew/sbin', '/opt/homebrew/bin',
       '/usr/local/opt/e2fsprogs/sbin', '/usr/local/opt/e2fsprogs/bin',
       '/usr/local/opt/ntfs-3g-mac/bin', '/usr/local/opt/ntfs-3g-mac/sbin',
@@ -241,8 +243,9 @@ module UniMount
     e2fsck = find_bin(['e2fsck', 'fsck.ext4'])
     zpool = find_bin(['zpool'])
     zfs_bin = find_bin(['zfs'])
+    ufs_fuse = find_bin(['fuse-ufs'])
+    ufs_probe = find_bin(['fuse-ufs.probe'])
     qemu = find_bin(['qemu-system-x86_64'])
-    bfs_fuse = find_bin(['bfs_fuse', 'mount_bfs'])
     hv_support = `/usr/sbin/sysctl -n kern.hv_support 2>/dev/null`.strip == '1'
     daemon_status = detect_daemon_status
 
@@ -279,6 +282,13 @@ module UniMount
         'fsck_binary' => e2fsck,
         'description' => fuse2fs ? 'Driver Resmi EXT2/3/4 Read-Write (fuse2fs + e2fsck 1.47.0)' : 'e2fsprogs 1.47.0 (e2fsck/blkid) + ext4fuse/ext2fuse terbundel (Klik Compile fuse2fs untuk Full EXT4 R/W)'
       },
+      'ufs_engine' => {
+        'installed' => !ufs_fuse.nil?,
+        'rw_capable' => !ufs_fuse.nil? && macfuse_fs,
+        'binary' => ufs_fuse,
+        'probe_binary' => ufs_probe,
+        'description' => ufs_fuse ? 'Native FUSE UFS2 Read-Write Engine (Compiled for macOS Monterey+)' : 'fuse-ufs Driver Engine'
+      },
       'zfs_engine' => {
         'installed' => !zpool.nil?,
         'rw_capable' => !zpool.nil?,
@@ -287,11 +297,10 @@ module UniMount
         'description' => 'OpenZFS on OS X Kernel Pool Engine (zpool import/export)'
       },
       'hvf_bridge_engine' => {
-        'installed' => !qemu.nil? || !bfs_fuse.nil?,
+        'installed' => !qemu.nil?,
         'hv_hardware_ready' => hv_support,
         'qemu_binary' => qemu,
-        'bfs_binary' => bfs_fuse,
-        'description' => "Micro-Linux HVF Bridge & Haiku BFS Engine (Hardware HVF: #{hv_support ? 'Aktif' : 'Nonaktif'})"
+        'description' => "Micro-Linux HVF Bridge Engine (Hardware HVF: #{hv_support ? 'Aktif' : 'Nonaktif'})"
       },
       'system_daemon' => {
         'plist_installed' => daemon_status['plist_installed'],
@@ -1158,30 +1167,71 @@ module UniMount
       end
 
     when 'ufs'
-      # UFS (FreeBSD UFS2 / Unix File System)
-      # macOS kernel officially removed ufs.kext in Mac OS X 10.6+ Snow Leopard.
-      # To prevent superblock corruption on FreeBSD, UFS is strictly restricted to Read-Only mode.
-      if mode == 'rw'
-        return {
-          success: false,
-          read_only_restricted: true,
-          message: "Partisi UFS (#{bsd}) diproteksi: macOS tidak memiliki driver kernel UFS yang aman untuk Write. Silakan mount dalam mode Read-Only (Hanya Baca)."
-        }
-      end
+      # UFS (FreeBSD UFS1/UFS2) via Native macOS Port of fuse-ufs
+      ufs_bin = engines.dig('ufs_engine', 'binary')
+      macfuse_ok = engines.dig('macfuse', 'installed')
 
-      # Attempt native diskutil mount or report safe read-only instruction
-      out, err, st = Open3.capture3('/usr/sbin/diskutil', 'mount', 'readOnly', bsd)
-      if st.success?
-        active_mp = fetch_active_mounts[bsd]
-        apply_macos_hygiene(active_mp, rule) if active_mp
-        log('INFO', "SUKSES mount UFS #{bsd} di #{active_mp} [Mode: Read-Only]")
-        return { success: true, mode: 'ro', mount_point: active_mp, message: "Mounted #{bsd} (Read-Only) di #{active_mp}" }
+      if ufs_bin && macfuse_ok
+        effective_mode = mode
+        opts = [
+          effective_mode,
+          'local',
+          'allow_other',
+          'auto_xattr',
+          'defer_permissions',
+          'negative_vncache',
+          "volname=#{vol_name}"
+        ]
+
+        log('INFO', "Menjalankan #{ufs_bin} #{dev} #{mount_point} -o #{opts.join(',')}")
+        out, err, st = Open3.capture3(ufs_bin, dev, mount_point, '-o', opts.join(','))
+
+        mounted_now = false
+        15.times do
+          sleep 0.2
+          if fetch_active_mounts.key?(bsd)
+            mounted_now = true
+            break
+          end
+        end
+
+        if mounted_now || fetch_active_mounts.key?(bsd)
+          apply_macos_hygiene(mount_point, rule)
+          log('INFO', "SUKSES mount UFS #{bsd} (#{effective_mode.upcase}) via native fuse-ufs di #{mount_point}")
+          return {
+            success: true,
+            mount_point: mount_point,
+            mode: effective_mode,
+            message: "Berhasil mount UFS #{vol_name} (#{effective_mode.upcase}) di #{mount_point}"
+          }
+        else
+          Dir.rmdir(mount_point) rescue nil
+          log('ERROR', "Gagal mount UFS #{bsd} via fuse-ufs: #{(err + out).strip}")
+          return { success: false, message: "Gagal mount UFS #{bsd}: #{(err + out).strip}" }
+        end
       else
-        return {
-          success: false,
-          read_only_restricted: true,
-          message: "UFS Read-Only: Kernel macOS tidak memuat modul ufs.fs bawaan. Gunakan fuse-ufs / virtual bridge untuk membaca partisi UFS secara read-only."
-        }
+        # Fallback if fuse-ufs not yet available
+        if mode == 'rw'
+          Dir.rmdir(mount_point) rescue nil
+          return {
+            success: false,
+            read_only_restricted: true,
+            message: "Driver fuse-ufs belum aktif. Partisi UFS (#{bsd}) hanya dapat dimount Read-Only."
+          }
+        end
+        out, err, st = Open3.capture3('/usr/sbin/diskutil', 'mount', 'readOnly', bsd)
+        if st.success?
+          active_mp = fetch_active_mounts[bsd]
+          apply_macos_hygiene(active_mp, rule) if active_mp
+          log('INFO', "SUKSES mount UFS #{bsd} di #{active_mp} [Mode: Read-Only]")
+          return { success: true, mode: 'ro', mount_point: active_mp, message: "Mounted #{bsd} (Read-Only) di #{active_mp}" }
+        else
+          Dir.rmdir(mount_point) rescue nil
+          return {
+            success: false,
+            message: "UFS Mount gagal: #{(err + out).strip}"
+          }
+        end
       end
 
     when 'btrfs', 'bfs', 'xfs', 'f2fs'

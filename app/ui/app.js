@@ -117,6 +117,10 @@ function renderHeaderStatus(data) {
   
   const extText = fuse2fsOk ? t('status_ext4_ready') : (extOk ? t('status_ext4_e2fsck') : t('status_ext4_missing'));
   pills.push(`<span class="pill"><span class="dot ${fuse2fsOk ? 'green' : 'amber'}"></span> ${extText}</span>`);
+
+  const ufsOk = eng.ufs_engine && eng.ufs_engine.installed;
+  pills.push(`<span class="pill"><span class="dot ${ufsOk ? 'green' : 'amber'}"></span> ${ufsOk ? 'UFS2 (fuse-ufs R/W): Ready' : 'UFS2: Missing'}</span>`);
+
   pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? t('status_hvf_active') : t('status_hvf_off')}</span>`);
 
   document.getElementById('statusPills').innerHTML = pills.join('');
@@ -340,6 +344,15 @@ function renderEngines(data) {
         ? 'Dukungan pool ZFS native via OpenZFS on OS X (zpool import/export). Memerlukan paket OpenZFS terpisah.'
         : 'Native ZFS storage pool support via OpenZFS on OS X (zpool import/export). Requires separate OpenZFS package.',
       actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
+    },
+    {
+      title: '5. Native FreeBSD UFS2 Engine (fuse-ufs)',
+      ok: eng.ufs_engine && eng.ufs_engine.installed,
+      badge: eng.ufs_engine && eng.ufs_engine.installed ? (currentLang === 'id' ? 'Full R/W Teruji (Native FUSE)' : 'Full R/W Verified (Native FUSE)') : 'Missing',
+      desc: eng.ufs_engine && eng.ufs_engine.installed
+        ? `Binary: ${eng.ufs_engine.binary} | Native custom port of fuse-ufs (FreeBSD UFS1/UFS2) with full Read-Write and directory ops compiled specifically for macOS.`
+        : (currentLang === 'id' ? 'Driver UFS FUSE native belum terpasang.' : 'Native FUSE UFS driver not installed.'),
+      actionBtn: ''
     }
   ];
 

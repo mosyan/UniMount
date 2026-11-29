@@ -3,6 +3,7 @@
 
 int main(int argc, const char * argv[]) {
     @autoreleasepool {
+        [[NSProcessInfo processInfo] setProcessName:@"UniMount"];
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
 
