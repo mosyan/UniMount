@@ -1,2 +1,9 @@
 #!/bin/zsh
-exec /usr/bin/osascript -l JavaScript /Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -f "$DIR/Resources/app/UniMountLauncher.jxa.js" ]; then
+    exec /usr/bin/osascript -l JavaScript "$DIR/Resources/app/UniMountLauncher.jxa.js"
+elif [ -f "/Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js" ]; then
+    exec /usr/bin/osascript -l JavaScript "/Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js"
+else
+    exec /usr/bin/osascript -l JavaScript "/Applications/UniMount.app/Contents/Resources/app/UniMountLauncher.jxa.js"
+fi

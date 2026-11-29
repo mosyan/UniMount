@@ -11,3 +11,7 @@ logs/*.log
 /tmp/
 *.swp
 *.tmp
+
+# Release artifacts (Publish to GitHub Releases)
+dist/*.dmg
+dist/*.pkg

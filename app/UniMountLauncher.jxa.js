@@ -2,7 +2,28 @@ ObjC.import('Cocoa');
 ObjC.import('WebKit');
 ObjC.import('stdlib');
 
-const PROJECT_ROOT = '/Users/mosyans/Sites/UniMount';
+function resolveProjectRoot() {
+  const fm = $.NSFileManager.defaultManager;
+  // 1. Check if running inside bundled UniMount.app/Contents/Resources
+  try {
+    const bundle = $.NSBundle.mainBundle;
+    const res = ObjC.unwrap(bundle.resourcePath);
+    if (res && fm.fileExistsAtPath($(res + '/app/ui/index.html'))) {
+      return res;
+    }
+  } catch (e) {}
+
+  // 2. Check /Applications/UniMount.app/Contents/Resources
+  const appRes = '/Applications/UniMount.app/Contents/Resources';
+  if (fm.fileExistsAtPath($(appRes + '/app/ui/index.html'))) {
+    return appRes;
+  }
+
+  // 3. Fallback to developer workspace
+  return '/Users/mosyans/Sites/UniMount';
+}
+
+const PROJECT_ROOT = resolveProjectRoot();
 const DAEMON_SCRIPT = PROJECT_ROOT + '/daemon/unimountd.rb';
 const UI_HTML_PATH = PROJECT_ROOT + '/app/ui/index.html';
 const CMD_TMP_FILE = '/tmp/unimount_ui_cmd.json';

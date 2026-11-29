@@ -12,15 +12,31 @@ rm -rf "$DIST_APP"
 mkdir -p "$DIST_APP/Contents/MacOS"
 mkdir -p "$DIST_APP/Contents/Resources"
 
+# Bundle internal resources into Contents/Resources for standalone execution
+echo "Mengemas resources (app, daemon, config, scripts, vendor)..."
+mkdir -p "$DIST_APP/Contents/Resources"
+cp -R "$PROJECT_ROOT/app" "$DIST_APP/Contents/Resources/"
+cp -R "$PROJECT_ROOT/config" "$DIST_APP/Contents/Resources/"
+cp -R "$PROJECT_ROOT/daemon" "$DIST_APP/Contents/Resources/"
+cp -R "$PROJECT_ROOT/scripts" "$DIST_APP/Contents/Resources/"
+cp -R "$PROJECT_ROOT/vendor" "$DIST_APP/Contents/Resources/"
+
 # Copy AppIcon ICNS variants (default light + dark mode variant)
 if [ -d "$PROJECT_ROOT/app/resources" ]; then
     cp "$PROJECT_ROOT/app/resources"/AppIcon*.icns "$DIST_APP/Contents/Resources/" 2>/dev/null || true
 fi
 
-# Create executable launcher inside UniMount.app
+# Create smart executable launcher inside UniMount.app
 cat << 'EOF' > "$DIST_APP/Contents/MacOS/UniMount"
 #!/bin/zsh
-exec /usr/bin/osascript -l JavaScript /Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -f "$DIR/Resources/app/UniMountLauncher.jxa.js" ]; then
+    exec /usr/bin/osascript -l JavaScript "$DIR/Resources/app/UniMountLauncher.jxa.js"
+elif [ -f "/Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js" ]; then
+    exec /usr/bin/osascript -l JavaScript "/Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js"
+else
+    exec /usr/bin/osascript -l JavaScript "/Applications/UniMount.app/Contents/Resources/app/UniMountLauncher.jxa.js"
+fi
 EOF
 chmod +x "$DIST_APP/Contents/MacOS/UniMount"
 

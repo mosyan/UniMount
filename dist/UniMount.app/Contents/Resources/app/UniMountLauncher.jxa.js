@@ -1,0 +1,240 @@
+ObjC.import('Cocoa');
+ObjC.import('WebKit');
+ObjC.import('stdlib');
+
+function resolveProjectRoot() {
+  const fm = $.NSFileManager.defaultManager;
+  // 1. Check if running inside bundled UniMount.app/Contents/Resources
+  try {
+    const bundle = $.NSBundle.mainBundle;
+    const res = ObjC.unwrap(bundle.resourcePath);
+    if (res && fm.fileExistsAtPath($(res + '/app/ui/index.html'))) {
+      return res;
+    }
+  } catch (e) {}
+
+  // 2. Check /Applications/UniMount.app/Contents/Resources
+  const appRes = '/Applications/UniMount.app/Contents/Resources';
+  if (fm.fileExistsAtPath($(appRes + '/app/ui/index.html'))) {
+    return appRes;
+  }
+
+  // 3. Fallback to developer workspace
+  return '/Users/mosyans/Sites/UniMount';
+}
+
+const PROJECT_ROOT = resolveProjectRoot();
+const DAEMON_SCRIPT = PROJECT_ROOT + '/daemon/unimountd.rb';
+const UI_HTML_PATH = PROJECT_ROOT + '/app/ui/index.html';
+const CMD_TMP_FILE = '/tmp/unimount_ui_cmd.json';
+
+function syncStateFromDaemonOrLocal() {
+  // Prefer Root LaunchDaemon on 127.0.0.1:19845 if running; fallback to local script
+  $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1");
+}
+
+function sendCmdToDaemonOrLocal(cmdFile) {
+  $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1");
+}
+
+syncStateFromDaemonOrLocal();
+
+const app = $.NSApplication.sharedApplication;
+app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
+
+// Dynamic Theme-Aware Dock Icon (Default Light, Dark if OS Host Theme is Dark)
+let lastKnownTheme = '';
+function updateDockIconForTheme() {
+  try {
+    const style = $.NSUserDefaults.standardUserDefaults.stringForKey($('AppleInterfaceStyle'));
+    const isDark = !style.isNil() && ObjC.unwrap(style) === 'Dark';
+    const currentTheme = isDark ? 'dark' : 'light';
+    if (currentTheme === lastKnownTheme) return;
+    lastKnownTheme = currentTheme;
+
+    const iconName = isDark ? 'AppIcon_dark.icns' : 'AppIcon_light.icns';
+    const iconPath = PROJECT_ROOT + '/app/resources/' + iconName;
+    const iconImg = $.NSImage.alloc.initWithContentsOfFile($(iconPath));
+    if (iconImg) {
+      app.setApplicationIconImage(iconImg);
+    }
+  } catch(e) {}
+}
+
+updateDockIconForTheme();
+
+const frame = $.NSMakeRect(0, 0, 1080, 740);
+const styleMask = $.NSWindowStyleMaskTitled |
+                  $.NSWindowStyleMaskClosable |
+                  $.NSWindowStyleMaskMiniaturizable |
+                  $.NSWindowStyleMaskResizable;
+
+const mainWindow = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+  frame,
+  styleMask,
+  $.NSBackingStoreBuffered,
+  false
+);
+mainWindow.setTitle($('UniMount by Mosyans — Universal Auto-Mount & Safe Shutdown Guard'));
+mainWindow.center;
+mainWindow.setReleasedWhenClosed(false);
+
+const webConfig = $.WKWebViewConfiguration.alloc.init;
+const webView = $.WKWebView.alloc.initWithFrameConfiguration(frame, webConfig);
+webView.setAutoresizingMask($.NSViewWidthSizable | $.NSViewHeightSizable);
+
+const fileURL = $.NSURL.fileURLWithPath($(UI_HTML_PATH));
+const dirURL = $.NSURL.fileURLWithPath($(PROJECT_ROOT));
+webView.loadFileURLAllowingReadAccessToURL(fileURL, dirURL);
+
+mainWindow.setContentView(webView);
+
+let tickCounter = 0;
+let busyExecuting = false;
+
+ObjC.registerSubclass({
+  name: 'UniMountAppDelegate',
+  superclass: 'NSObject',
+  methods: {
+    'pollBridgeTimer:': {
+      types: ['void', ['id']],
+      implementation: function(timer) {
+        if (busyExecuting) return;
+        const currentTitle = ObjC.unwrap(webView.title) || '';
+        if (currentTitle.indexOf('CMD:') === 0) {
+          busyExecuting = true;
+          const cmdJson = currentTitle.substring(4);
+          webView.evaluateJavaScriptCompletionHandler($("document.title = 'UniMount by Mosyans';"), null);
+
+          // Parse {id, action, payload} and flatten for HTTP API or exec-file
+          let flattened = cmdJson;
+          try {
+            const parsed = JSON.parse(cmdJson);
+            const merged = Object.assign({}, parsed.payload || {}, {
+              id: parsed.payload && parsed.payload.id ? parsed.payload.id : parsed.id,
+              req_id: parsed.id,
+              action: parsed.action,
+              payload: parsed.payload || {}
+            });
+            flattened = JSON.stringify(merged);
+          } catch (e) {}
+
+          const nsStr = $(flattened);
+          nsStr.writeToFileAtomicallyEncodingError($(CMD_TMP_FILE), true, $.NSUTF8StringEncoding, null);
+          sendCmdToDaemonOrLocal(CMD_TMP_FILE);
+          syncStateFromDaemonOrLocal();
+
+          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          busyExecuting = false;
+          return;
+        }
+
+        tickCounter++;
+        updateDockIconForTheme();
+        if (tickCounter % 20 === 0) {
+          syncStateFromDaemonOrLocal();
+          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        }
+      }
+    },
+    'showDashboard:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+      }
+    },
+    'mountAllAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1");
+        syncStateFromDaemonOrLocal();
+        webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        mainWindow.makeKeyAndOrderFront(null);
+      }
+    },
+    'unmountAllAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1");
+        syncStateFromDaemonOrLocal();
+        webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+      }
+    },
+    'openVolumesAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        $.system('/usr/bin/open /Volumes');
+      }
+    },
+    'quitAppAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        app.terminate(null);
+      }
+    },
+    'windowShouldClose:': {
+      types: ['bool', ['id']],
+      implementation: function(win) {
+        win.orderOut(null);
+        return false;
+      }
+    },
+    'applicationShouldHandleReopen:hasVisibleWindows:': {
+      types: ['bool', ['id', 'bool']],
+      implementation: function(theApp, flag) {
+        mainWindow.makeKeyAndOrderFront(null);
+        theApp.activateIgnoringOtherApps(true);
+        return true;
+      }
+    },
+    'applicationWillTerminate:': {
+      types: ['void', ['id']],
+      implementation: function(notification) {
+        $.system('/bin/sync');
+      }
+    }
+  }
+});
+
+const delegate = $.UniMountAppDelegate.alloc.init;
+app.setDelegate(delegate);
+mainWindow.setDelegate(delegate);
+
+$.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+  0.25,
+  delegate,
+  'pollBridgeTimer:',
+  null,
+  true
+);
+
+const statusBar = $.NSStatusBar.systemStatusBar;
+const statusItem = statusBar.statusItemWithLength($.NSVariableStatusItemLength);
+statusItem.button.setTitle($('💿 UniMount'));
+
+const statusMenu = $.NSMenu.alloc.initWithTitle($('UniMount by Mosyans'));
+
+function addMenuItem(title, actionName, keyEq) {
+  const item = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+    $(title),
+    actionName,
+    $(keyEq || '')
+  );
+  item.setTarget(delegate);
+  statusMenu.addItem(item);
+}
+
+addMenuItem('🖥️ Buka Control Center (UniMount by Mosyans)', 'showDashboard:', 'u');
+statusMenu.addItem($.NSMenuItem.separatorItem);
+addMenuItem('▶ Mount All Partitions (Read-Write)', 'mountAllAction:', '');
+addMenuItem('⏹ Safe Unmount All (Sync & Flush)', 'unmountAllAction:', '');
+addMenuItem('📂 Buka Folder /Volumes di Finder', 'openVolumesAction:', '');
+statusMenu.addItem($.NSMenuItem.separatorItem);
+addMenuItem('Keluar UI (Daemon Tetap Jaga Disk)', 'quitAppAction:', 'q');
+
+statusItem.setMenu(statusMenu);
+
+mainWindow.makeKeyAndOrderFront(null);
+app.activateIgnoringOtherApps(true);
+app.run;

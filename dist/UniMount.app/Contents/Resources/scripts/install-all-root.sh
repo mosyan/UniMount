@@ -1,0 +1,91 @@
+#!/bin/zsh
+set -e
+
+PROJECT_ROOT="/Users/mosyans/Sites/UniMount"
+VENDOR_DIR="$PROJECT_ROOT/vendor"
+LOG_FILE="/var/log/unimountd.log"
+
+log_msg() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [INSTALLER] $1" | tee -a "$LOG_FILE"
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Script ini harus dijalankan sebagai root (sudo)."
+    exit 1
+fi
+
+touch "$LOG_FILE"
+chmod 644 "$LOG_FILE"
+log_msg "Memulai instalasi Bundled Drivers & Root LaunchDaemon untuk UniMount by Mosyans..."
+
+# 1. Install macFUSE from bundled vendor/macfuse.dmg if not yet installed
+if [ ! -d "/Library/Filesystems/macfuse.fs" ]; then
+    if [ -f "$VENDOR_DIR/macfuse.dmg" ]; then
+        log_msg "Memasang macFUSE 5.5.0 dari $VENDOR_DIR/macfuse.dmg..."
+        MOUNT_OUT=$(/usr/bin/hdiutil attach "$VENDOR_DIR/macfuse.dmg" -nobrowse -readonly)
+        VOL_PATH=$(echo "$MOUNT_OUT" | grep "/Volumes/" | sed 's/.*\(\/Volumes\/.*\)/\1/' | head -n 1)
+        PKG_PATH=$(find "$VOL_PATH" -name "*macFUSE*.pkg" -maxdepth 3 | head -n 1)
+        if [ -n "$PKG_PATH" ]; then
+            /usr/sbin/installer -pkg "$PKG_PATH" -target /
+            log_msg "macFUSE berhasil dipasang."
+        fi
+        /usr/bin/hdiutil detach "$VOL_PATH" -quiet || true
+    fi
+fi
+
+# Load macFUSE kernel extension immediately (SIP Kext Signing is already disabled)
+if [ -x "/Library/Filesystems/macfuse.fs/Contents/Resources/load_macfuse" ]; then
+    /Library/Filesystems/macfuse.fs/Contents/Resources/load_macfuse || true
+fi
+
+# 2. Install bundled Monterey x86_64 binaries into /usr/local
+mkdir -p /usr/local/Cellar /usr/local/bin /usr/local/sbin /usr/local/lib /usr/local/opt
+
+for pkg in ntfs-3g-mac e2fsprogs ext4fuse-mac ext2fuse-mac gettext; do
+    if [ -d "$VENDOR_DIR/$pkg" ]; then
+        rm -rf "/usr/local/Cellar/$pkg"
+        cp -R "$VENDOR_DIR/$pkg" "/usr/local/Cellar/$pkg"
+        VER_DIR=$(ls -1 "/usr/local/Cellar/$pkg" | head -n 1)
+        ln -sfn "/usr/local/Cellar/$pkg/$VER_DIR" "/usr/local/opt/$pkg"
+    fi
+done
+
+# Symlink binaries and libraries into /usr/local/{bin,sbin,lib}
+for binfile in /usr/local/Cellar/*/*/bin/*(N); do
+    ln -sfn "$binfile" "/usr/local/bin/$(basename "$binfile")"
+done
+for sbinfile in /usr/local/Cellar/*/*/sbin/*(N); do
+    ln -sfn "$sbinfile" "/usr/local/sbin/$(basename "$sbinfile")"
+done
+for libfile in /usr/local/Cellar/*/*/lib/*.dylib(N); do
+    ln -sfn "$libfile" "/usr/local/lib/$(basename "$libfile")"
+done
+
+log_msg "Binary ntfs-3g, ntfs-3g.probe, ntfsfix, e2fsck, blkid, dumpe2fs, ext4fuse, ext2fuse siap di /usr/local."
+
+# 3. Copy config to /Library/Application Support/UniMount
+mkdir -p "/Library/Application Support/UniMount"
+if [ ! -f "/Library/Application Support/UniMount/config.json" ]; then
+    cp "$PROJECT_ROOT/config/default-config.json" "/Library/Application Support/UniMount/config.json"
+fi
+chmod 666 "/Library/Application Support/UniMount/config.json"
+
+# 4. Stop any user-mode daemon holding port 19845 before starting Root LaunchDaemon
+USER_PIDS=$(/usr/sbin/lsof -t -iTCP:19845 -sTCP:LISTEN 2>/dev/null || true)
+if [ -n "$USER_PIDS" ]; then
+    kill -9 $USER_PIDS 2>/dev/null || true
+    sleep 0.5
+fi
+
+# 5. Install & start Root LaunchDaemon (com.mosyans.unimountd)
+PLIST_SRC="$PROJECT_ROOT/daemon/com.mosyans.unimountd.plist"
+PLIST_DST="/Library/LaunchDaemons/com.mosyans.unimountd.plist"
+
+/bin/launchctl bootout system "$PLIST_DST" 2>/dev/null || /bin/launchctl unload "$PLIST_DST" 2>/dev/null || true
+cp "$PLIST_SRC" "$PLIST_DST"
+chown root:wheel "$PLIST_DST"
+chmod 644 "$PLIST_DST"
+
+/bin/launchctl bootstrap system "$PLIST_DST" 2>/dev/null || /bin/launchctl load -w "$PLIST_DST"
+log_msg "Root LaunchDaemon (com.mosyans.unimountd) telah aktif permanen!"
+exit 0
