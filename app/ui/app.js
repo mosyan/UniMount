@@ -34,9 +34,11 @@ function fsBadgeClass(fs) {
   const f = (fs || '').toLowerCase();
   if (f === 'ntfs') return 'fs-ntfs';
   if (f.startsWith('ext')) return 'fs-ext4';
+  if (f.startsWith('hfs')) return 'fs-hfs';
+  if (f === 'apfs') return 'fs-apfs';
+  if (f === 'exfat' || f === 'fat32' || f === 'msdos') return 'fs-exfat';
   if (f === 'btrfs') return 'fs-btrfs';
   if (f === 'zfs') return 'fs-zfs';
-  if (f === 'bfs') return 'fs-bfs';
   return 'fs-other';
 }
 
@@ -224,7 +226,7 @@ function renderRules(data) {
   container.innerHTML = parts.map(p => {
     const r = p.rule || {};
     const uid = p.gpt_uuid;
-    const isLinux = ['ext4', 'ext3', 'ext2', 'btrfs', 'xfs', 'f2fs', 'bfs'].includes(p.filesystem);
+    const isLinux = ['ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem);
     return `
       <div class="rule-box">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
