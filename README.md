@@ -18,37 +18,54 @@
 
 ---
 
-**UniMount** is an automated, multi-engine partition mounting system and privileged daemon (`unimountd`) built for macOS (macOS 11 Big Sur through macOS 15+). It enables verified, high-performance read-write access to foreign filesystems (**NTFS, EXT4, EXT3, EXT2, exFAT**) with optional support for **OpenZFS storage pools**, while strictly enforcing a **4-Layer Anti-Junk & Filesystem Protection Guard** to prevent macOS from corrupting multi-boot environments (such as Windows 11 and Linux).
+**UniMount** is an automated, multi-engine partition mounting system and privileged root daemon (`unimountd`) built for macOS (macOS 11 Big Sur through macOS 15+, tested on macOS Monterey 12+). It provides verified, out-of-the-box **Read-Write** access to **NTFS (Windows)**, **EXT2/EXT3/EXT4 (Linux)**, and **UFS/UFS2 (FreeBSD)** alongside native macOS filesystems (**APFS, HFS+, exFAT, FAT32**), with optional hooks for **OpenZFS** and a **Micro-Linux HVF Bridge**, while strictly enforcing a **4-Layer Anti-Junk & Filesystem Protection Guard** to prevent macOS from corrupting multi-boot environments.
+
+---
+
+## 📊 Filesystem Support Matrix
+
+| Filesystem | Typical OS | Access Mode | Engine / Driver | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **NTFS** | Windows 10 / 11 | **Read-Write** | `ntfs-3g` (`2022.10.3`) + `ntfs-3g.probe` + `ntfsfix` | ✅ **Bundled & Verified** |
+| **EXT2 / EXT3 / EXT4** | Linux (Kali, Ubuntu, etc.) | **Read-Write** | `fuse2fs` + `e2fsck` (`1.47.0`) | ✅ **Bundled & Verified** |
+| **UFS / UFS2** | FreeBSD | **Read-Write** | Native macOS port `fuse-ufs` + `fuse-ufs.probe` | ✅ **Bundled & Verified** |
+| **APFS / HFS+ / exFAT / FAT32** | macOS / Cross-Platform | **Read-Write** | Native macOS `diskutil` / DiskArbitration | ✅ **Native OS Support** |
+| **ZFS** | FreeBSD / TrueNAS / Linux | **Read-Write** | OpenZFS on OS X (`zpool` / `zfs`) | ⚙️ **Optional** (Requires OpenZFS) |
+| **Btrfs / XFS / F2FS / Haiku BFS** | Linux / Haiku OS | **Planned / Bridge** | Micro-Linux HVF Bridge (`qemu-system-x86_64`) | ⚙️ **Optional** (Requires QEMU) |
 
 ---
 
 ## 🌟 Core Highlights
 
-- **🔒 Boot-Time Auto-Mount via GPT UUID:** Mounts internal and external partitions at system startup via root `LaunchDaemon`. Partitions are tracked by GPT UUID rather than `/dev/diskXsY`, remaining immune to device renumbering across boots.
-- **🏷️ Smart Label Sync (GParted Integration):** Automatically syncs volume mount points in `/Volumes/` with filesystem labels and partition names set in tools like GParted, with graceful fallbacks (`NTFS_disk0s3`, `EXT4_disk0s5`).
-- **🛡️ 4-Layer Multi-Boot Corruption Defense:** Permanently blocks macOS from dropping `.DS_Store`, `._*` AppleDouble files, `.Spotlight-V100`, `.fseventsd`, and `.Trashes` on foreign partitions. Enforces `windows_names` on NTFS to prevent NTFS MFT errors.
-- **🛑 Safe Shutdown & Reboot Guard:** Traps system shutdown signals (`SIGTERM` / `NSWorkspace.willPowerOffNotification`) with a 45-second grace period to flush dirty kernel buffers (`/bin/sync`), export ZFS pools, cleanly terminate FUSE drivers, and ensure zero dirty journals before the computer reboots.
-- **🖥️ Dual Interface (UI & CLI):** Includes a native WebKit-powered Control Center and a standalone command-line interface.
+- **🔒 Boot-Time Auto-Mount via GPT UUID:** Mounts internal and external partitions at system startup via a root `LaunchDaemon` (`com.mosyans.unimountd`). Partitions are tracked by **GPT Partition UUID** rather than `/dev/diskXsY`, remaining immune to device renumbering across reboots.
+- **🖥️ Native Finder & Desktop Integration:** Foreign FUSE volumes (`ext4://`, `ufs://`, etc.) are registered with Darwin VFS attributes (`local`, `volname`, `fstypename`, `fsname`) so they appear cleanly on the macOS Desktop, in Finder Sidebar *Locations*, and in `disk` queries.
+- **🏷️ Smart Label Sync (GParted Integration):** Automatically syncs volume mount points in `/Volumes/` with filesystem labels and GPT partition names, with graceful fallbacks (e.g., `WINDOWS_11`, `KALI_LINUX`, `FREEBSD`, `NTFS_disk0s6`).
+- **🛌 Windows Fast Startup / Hibernation Guard:** Probes NTFS volumes with `ntfs-3g.probe --readwrite` before mounting. If Windows hibernation (`exitstatus == 14`) is detected, UniMount safely falls back to Read-Only (or blocks mounting if configured) to prevent NTFS MFT corruption.
+- **🛡️ 4-Layer Multi-Boot Corruption Defense:** Permanently blocks macOS from dropping `.DS_Store`, `._*` AppleDouble files, `.Spotlight-V100`, `.fseventsd`, and `.Trashes` on foreign partitions. Enforces `windows_names` on NTFS.
+- **🛑 Safe Shutdown & Reboot Guard:** Traps system shutdown signals (`SIGTERM` / `SIGINT` / `SIGHUP`) to run `dot_clean -m`, flush dirty kernel buffers (`/bin/sync`), export ZFS pools, cleanly terminate FUSE processes, and ensure zero dirty journals before reboot.
+- **🪟 Native Mach-O Cocoa Control Center + CLI:** Compiled Objective-C Cocoa/WebKit wrapper (`app/native/main.m`) so macOS Menu Bar displays **UniMount** (never `osascript`), paired with a full CLI and local HTTP JSON API (`127.0.0.1:19845`).
 
 ---
 
 ## 🏗️ Multi-Engine Architecture
 
-UniMount selects the optimal driver engine based on partition filesystem signatures:
+UniMount selects the optimal driver engine based on partition filesystem signatures and GPT Partition Type GUIDs:
 
 ```mermaid
 flowchart TD
     Disk[Storage Device / Partition Event] --> Probe[Raw Superblock Magic & GPT Inspector]
     Probe --> Decision{Filesystem Detection}
     
-    Decision -->|NTFS| FUSE_NTFS[Direct FUSE: ntfs-3g + windows_names]
-    Decision -->|EXT2 / EXT3 / EXT4| FUSE_EXT[Direct FUSE: fuse2fs / ext4fuse]
+    Decision -->|NTFS| FUSE_NTFS[Direct FUSE: ntfs-3g + ntfs-3g.probe + windows_names]
+    Decision -->|EXT2 / EXT3 / EXT4| FUSE_EXT[Direct FUSE: fuse2fs + e2fsck]
+    Decision -->|UFS / UFS2| FUSE_UFS[Direct FUSE: Native macOS fuse-ufs + fuse-ufs.probe]
     Decision -->|ZFS Pools| ZFS_ENG[OpenZFS Kernel Engine: zpool import]
     Decision -->|Btrfs / XFS / F2FS / BFS| HVF_ENG[Micro-Linux HVF Bridge: Hypervisor.framework]
     Decision -->|FAT32 / exFAT / APFS / HFS+| NATIVE[macOS DiskArbitration Engine]
     
     FUSE_NTFS --> Hygiene[4-Layer Anti-Junk Immunization]
     FUSE_EXT --> Hygiene
+    FUSE_UFS --> Hygiene
     ZFS_ENG --> Hygiene
     HVF_ENG --> Hygiene
     NATIVE --> Hygiene
@@ -56,22 +73,28 @@ flowchart TD
     Hygiene --> Ready[/Volumes/MountPoint Ready & Protected]
 ```
 
+### Native FreeBSD UFS2 Port (`vendor/fuse-ufs2-src`)
+macOS dropped native UFS support years ago, and upstream `fuse-ufs` did not compile or register volumes properly on modern macOS (`Darwin` / Clang). UniMount includes a custom-patched port of `fuse-ufs` and `fuse-ufs.probe`:
+- **Darwin Header & Type Compatibility:** Resolved Clang/macOS SDK collisions (`sys/vfs.h`, `struct statfs`, `stdint.h` types `__u64`, `__u32`, `blk_t`, and `DIRENT_*`).
+- **Darwin VFS Registration:** Enabled `allow_other,local,noappledouble,use_ino`, `fstypename=ufs`, and `volname=` under `__APPLE__`, with duplicate option guards and trailing-comma sanitization.
+- **VFS Device ID Integrity:** Guarded `st->st_dev` pointer casting under `#if !defined(__APPLE__)` in `do_fillstatbuf.c` so macFUSE assigns valid kernel VFS device IDs, enabling full Finder Desktop and Sidebar visibility alongside live Read-Write access.
+
 ---
 
-## 🛡️ The Multi-Boot Protection Guard
+## 🛡️ The 4-Layer Multi-Boot Protection Guard
 
-When macOS mounts foreign drives, background daemons normally inject Apple-specific metadata that can trigger Windows `chkdsk` loops or Linux `e2fsck` emergency repair modes. UniMount eliminates this risk across 4 distinct layers:
+When macOS mounts foreign drives, background daemons (`mds`, `fseventsd`, `Finder`) normally inject Apple-specific metadata that can trigger Windows `chkdsk` loops or Linux/FreeBSD `fsck` repair prompts. UniMount eliminates this risk across 4 layers:
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor System as macOS Boot / User Action
     participant Daemon as unimountd Daemon
-    participant Engine as Driver Engine (ntfs-3g / fuse2fs)
-    participant Disk as Target Partition (NTFS / EXT4)
+    participant Engine as Driver Engine (ntfs-3g / fuse2fs / fuse-ufs)
+    participant Disk as Target Partition (NTFS / EXT4 / UFS2)
 
     System->>Daemon: Mount Request (GPT UUID)
-    Daemon->>Engine: Spawn with noappledouble & windows_names
+    Daemon->>Engine: Spawn with local, allow_other, noappledouble / auto_xattr
     Engine->>Disk: Attach filesystem
     Daemon->>Disk: Create .metadata_never_index
     Daemon->>System: Execute mdutil -i off & mdutil -d
@@ -85,43 +108,43 @@ sequenceDiagram
         Daemon->>Disk: Sweep stray .DS_Store
         Daemon->>Disk: Execute /bin/sync (flush kernel caches)
         Daemon->>Engine: Unmount cleanly & verify process termination
-        Note over Disk: Journal is 100% clean for Windows / Linux reboot
+        Note over Disk: Journal is 100% clean for Windows / Linux / FreeBSD reboot
     end
 ```
 
 ### Detailed Protection Breakdown
 
-1. **Global Configuration:** Disables desktop service metadata writes on removable and external stores (`DSDontWriteNetworkStores` and `DSDontWriteUSBStores`).
-2. **Driver Mount Options:** Injects `noappledouble` to inhibit `._*` sidecar file generation, and `windows_names` to prevent illegal Windows filename characters.
+1. **Global Configuration:** Disables desktop service metadata writes on removable and network stores (`DSDontWriteNetworkStores` and `DSDontWriteUSBStores`).
+2. **Driver Mount Options:** Uses `auto_xattr` / `noappledouble` to inhibit `._*` sidecar generation, `defer_permissions` / `negative_vncache`, and `windows_names` on NTFS.
 3. **Volume-Level Immunization:**
-   - `.metadata_never_index` + `mdutil -i off`: Forces Spotlight indexers (`mds`, `mdworker`) to disengage.
+   - `.metadata_never_index` + `mdutil -i off` / `mdutil -d`: Forces Spotlight indexers (`mds`, `mdworker`) to disengage.
    - `.fseventsd/no_log`: Halts filesystem transaction logging.
-   - Read-only `.Trashes` dummy file (`chmod 000`): Prevents Finder from creating a trash directory, prompting an immediate permanent delete dialog instead.
-   - Dummy `.TemporaryItems` lock file.
-4. **Pre-Unmount Sanitization:** Executes native `/usr/bin/dot_clean -m` and `/bin/sync` before unmounting to ensure pristine journals for alternative operating systems.
+   - Read-only `.Trashes` dummy file (`chmod 000`) + `.TemporaryItems`: Prevents Finder from creating trash directories on foreign drives.
+4. **Pre-Unmount Sanitization:** Executes native `/usr/bin/dot_clean -m`, removes stray `.DS_Store` files, and runs `/bin/sync` before unmounting.
 
 ---
 
 ## 🚀 Getting Started
 
-### 📦 Downloads (Pre-built Releases)
+### 📦 Pre-built Releases (`dist/`)
 
-Download the latest ready-to-use release from GitHub Releases:
+Ready-to-use release artifacts can be built or downloaded from `dist/`:
 
 | Package Format | Filename | Target Audience | Description |
 | :--- | :--- | :--- | :--- |
-| **Disk Image (DMG)** | `UniMount-1.0.0.dmg` | Standard macOS Users | Drag-and-drop bundle with embedded offline drivers and in-app driver setup wizard. |
-| **macOS Installer (PKG)** | `UniMount-1.0.0.pkg` | Beginners & Automated Setup | Standard Apple installer with automatic root driver linking and LaunchDaemon registration. |
+| **Disk Image (DMG)** | `UniMount-1.0.0.dmg` | Standard macOS Users | Drag-and-drop `UniMount.app` bundle with embedded offline drivers and `/Applications` symlink. |
+| **macOS Installer (PKG)** | `UniMount-1.0.0.pkg` | Beginners & Automated Setup | Standard Apple installer package installing to `/Applications` with post-install root driver linking and `LaunchDaemon` setup. |
 
 ---
 
 ### Building from Source & Developer Setup
 
-- **macOS:** macOS Monterey (12.x) or later (`x86_64` or `arm64`)
-- **FUSE Runtime:** [macFUSE](https://osxfuse.github.io/) 4.x or 5.x installed
-- **Filesystem Utilities:** `ntfs-3g` (for NTFS write support), `e2fsprogs` / `fuse2fs` (for EXT4 write support)
+#### Prerequisites
+- **macOS:** macOS Big Sur (11.0) / Monterey (12.x) or later (`x86_64` or `arm64`)
+- **Xcode Command Line Tools:** `clang`, `make` (for compiling the Cocoa launcher and `fuse-ufs`)
+- **FUSE Runtime:** [macFUSE](https://osxfuse.github.io/) 4.x or 5.x (5.5.0 DMG is bundled in `vendor/macfuse.dmg`)
 
-### Quick Installation
+#### Step-by-Step Installation
 
 1. **Clone the repository:**
    ```bash
@@ -129,39 +152,58 @@ Download the latest ready-to-use release from GitHub Releases:
    cd UniMount
    ```
 
-2. **Run the bundled driver installer:**
+2. **Install bundled drivers (`macFUSE`, `ntfs-3g`, `e2fsprogs`, `fuse2fs`, `fuse-ufs`) & activate Root LaunchDaemon:**
    ```bash
    sudo ./scripts/install-all-root.sh
    ```
 
-3. **Compile or link fuse2fs (for EXT4 read-write):**
+3. **(Optional) Recompile `fuse2fs` or `fuse-ufs` from source:**
    ```bash
    sudo ./scripts/compile-fuse2fs.sh
+   # Or rebuild native fuse-ufs:
+   make -C vendor/fuse-ufs2-src/fuse-ufs
    ```
 
-4. **Build the Desktop Control Center:**
+4. **Build the macOS App & Distribution Packages:**
    ```bash
+   # Build UniMount.app (also installs/updates /Applications/UniMount.app if writable)
    ./scripts/build-app.sh
+
+   # Build macOS Installer (.pkg) and Disk Image (.dmg) in dist/
+   ./scripts/build-pkg.sh
+   ./scripts/build-dmg.sh
+   ```
+
+5. **Uninstall (if needed):**
+   ```bash
+   sudo ./scripts/uninstall.sh
    ```
 
 ---
 
-## 💻 Command-Line Usage
+## 💻 Command-Line & HTTP API Usage
 
-The core daemon (`unimountd.rb`) can be operated directly from the terminal:
+### CLI (`daemon/unimountd.rb`)
+The core daemon can be operated directly from the terminal:
 
 ```bash
 # Display system partition status and engine health
 sudo ./daemon/unimountd.rb status
 
 # Mount a specific partition in Read-Write mode
-sudo ./daemon/unimountd.rb mount disk0s4 rw
+sudo ./daemon/unimountd.rb mount disk0s9 rw
 
 # Mount a partition in Read-Only mode
 sudo ./daemon/unimountd.rb mount disk0s4 ro
 
 # Unmount a single partition safely
-sudo ./daemon/unimountd.rb unmount disk0s4
+sudo ./daemon/unimountd.rb unmount disk0s9
+
+# Check filesystem health (ntfs-3g.probe / e2fsck)
+sudo ./daemon/unimountd.rb health disk0s4
+
+# Check open file handles blocking unmount
+sudo ./daemon/unimountd.rb lsof disk0s9
 
 # Mount all enabled partitions defined in config.json
 sudo ./daemon/unimountd.rb mount-all
@@ -169,15 +211,34 @@ sudo ./daemon/unimountd.rb mount-all
 # Safe unmount all partitions and flush buffers (Shutdown procedure)
 sudo ./daemon/unimountd.rb unmount-all --shutdown
 
-# Run as background LaunchDaemon service
+# Run as background LaunchDaemon HTTP API service
 sudo ./daemon/unimountd.rb --daemon
 ```
+
+### Local HTTP JSON API (`http://127.0.0.1:19845/api`)
+When `unimountd` is running in daemon mode, the UI and local tools interact via `POST /api`:
+
+```bash
+# Query live partition & engine status
+curl -s -X POST http://127.0.0.1:19845/api -d '{"action":"status"}'
+
+# Mount a partition Read-Write
+curl -s -X POST http://127.0.0.1:19845/api -d '{"action":"mount","id":"disk0s9","mode":"rw"}'
+
+# Unmount a partition safely
+curl -s -X POST http://127.0.0.1:19845/api -d '{"action":"unmount","id":"disk0s9"}'
+
+# Trigger root driver installation & LaunchDaemon reload
+curl -s -X POST http://127.0.0.1:19845/api -d '{"action":"install_system"}'
+```
+
+Supported API actions: `status`, `mount`, `unmount`, `mount_all`, `unmount_all`, `health`, `lsof`, `save_rule`, `save_global`, `logs`, `open_finder`, `install_system`, `compile_fuse2fs`, `install_openzfs`.
 
 ---
 
 ## ⚙️ Configuration File (`config.json`)
 
-UniMount configuration is stored in `config/default-config.json` (and `/Library/Application Support/UniMount/config.json` when installed system-wide):
+UniMount configuration is stored in [`config/default-config.json`](config/default-config.json) (and `/Library/Application Support/UniMount/config.json` when installed system-wide):
 
 ```json
 {
@@ -213,14 +274,23 @@ UniMount configuration is stored in `config/default-config.json` (and `/Library/
 
 ## 🤝 Project Structure
 
-```
+```text
 UniMount/
-├── app/                  # WebKit GUI Control Center (HTML/CSS/JS)
-├── config/               # Default partition configurations
-├── daemon/               # Core unimountd Ruby daemon & launchd plist
-├── dist/                 # Compiled UniMount.app bundle
-├── scripts/              # Build, installation, and compilation scripts
-└── vendor/               # Bundled driver binaries and headers
+├── app/
+│   ├── native/main.m           # Native Mach-O Cocoa + WKWebView launcher
+│   └── ui/                     # WebKit GUI Control Center (HTML/CSS/JS + live_state.js)
+├── config/                     # Default partition & global configurations
+├── daemon/
+│   ├── unimountd.rb            # Core Ruby daemon, CLI & HTTP API server
+│   └── com.mosyans.unimountd.plist # macOS LaunchDaemon definition
+├── dist/                       # Built UniMount.app, .pkg, and .dmg artifacts
+├── scripts/                    # Build, PKG/DMG packaging, install & compile scripts
+└── vendor/
+    ├── bin/                    # Custom compiled fuse-ufs & fuse-ufs.probe binaries
+    ├── fuse-ufs2-src/          # Patched macOS port of fuse-ufs & FreeBSD libufs
+    ├── macfuse.dmg             # Bundled macFUSE 5.5.0 installer
+    ├── ntfs-3g-mac/            # Bundled ntfs-3g 2022.10.3 & ntfsprogs
+    └── e2fsprogs/              # Bundled e2fsprogs 1.47.0 & fuse2fs
 ```
 
 ---
@@ -234,9 +304,10 @@ UniMount is built upon the foundational work of the open-source filesystem and v
 | **[macFUSE](https://osxfuse.github.io/)** | VFS Kernel Extension & Userspace Bridge | Benjamin Fleischer & osxfuse Contributors | BSD-like / LGPL |
 | **[ntfs-3g](https://github.com/tuxera/ntfs-3g)** | Third-Generation Read-Write NTFS Driver & `ntfsprogs` | Tuxera, Jean-Pierre André, Erik Larsson | GPLv2 / LGPLv2 |
 | **[e2fsprogs & fuse2fs](https://github.com/tytso/e2fsprogs)** | EXT2/3/4 Tools, Superblock Inspector & FUSE Driver | Theodore Ts'o & Ext4 Community | GPLv2 / LGPLv2 |
+| **[fuse-ufs](https://sourceforge.net/projects/fuse-ufs/)** & **FreeBSD `libufs`** | Read-Write UFS/UFS2 FUSE Driver (Ported for macOS) | Manish Katiyar, Jan Blumschein & FreeBSD Project | GPLv2 / BSD |
 | **[OpenZFS on OS X](https://openzfsonosx.org/)** | Native ZFS Pool Kernel Engine (`zpool` / `zfs`) | Jörgen Lundman & OpenZFS Community | CDDL 1.0 |
 | **[QEMU](https://www.qemu.org/)** | Micro-Linux HVF Bridge Virtualization Engine | Fabrice Bellard & QEMU Contributors | GPLv2 |
-| **Apple WebKit & Cocoa / JXA** | Native Control Center GUI & Runtime Bridge | Apple Inc. | Apple / BSD |
+| **Apple WebKit & Cocoa** | Native Control Center GUI & Mach-O Launcher | Apple Inc. | Apple / BSD |
 
 All third-party trademarks, driver binaries, and project names remain the property of their respective owners.
 
