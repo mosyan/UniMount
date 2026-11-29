@@ -63,11 +63,12 @@ function updateDockIconForTheme() {
 
 updateDockIconForTheme();
 
-const frame = $.NSMakeRect(0, 0, 1080, 740);
+const frame = $.NSMakeRect(0, 0, 1180, 760);
 const styleMask = $.NSWindowStyleMaskTitled |
                   $.NSWindowStyleMaskClosable |
                   $.NSWindowStyleMaskMiniaturizable |
-                  $.NSWindowStyleMaskResizable;
+                  $.NSWindowStyleMaskResizable |
+                  $.NSWindowStyleMaskFullSizeContentView;
 
 const mainWindow = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
   frame,
@@ -75,7 +76,12 @@ const mainWindow = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
   $.NSBackingStoreBuffered,
   false
 );
-mainWindow.setTitle($('UniMount by Mosyans — Universal Auto-Mount & Safe Shutdown Guard'));
+mainWindow.setTitle($('UniMount by Mosyans'));
+mainWindow.setTitlebarAppearsTransparent(true);
+mainWindow.setTitleVisibility($.NSWindowTitleHidden);
+mainWindow.setMinSize($.NSMakeSize(960, 620));
+mainWindow.setMovableByWindowBackground(true);
+mainWindow.setBackgroundColor($.NSColor.colorWithRedGreenBlueAlpha(0.071, 0.078, 0.098, 1.0));
 mainWindow.center;
 mainWindow.setReleasedWhenClosed(false);
 

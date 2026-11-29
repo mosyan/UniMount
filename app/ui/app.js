@@ -1,8 +1,22 @@
 const API_URL = window.location.protocol.startsWith('http') ? '/api' : 'http://127.0.0.1:19845/api';
 let currentState = null;
+let currentTabId = 'disks';
+let _lastSeenEventId = null;
+let _pendingCallbacks = {};
+const _expandedMetaIds = new Set();
 
-function showToast(msg, duration = 4200) {
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(msg, duration = 3800) {
   const box = document.getElementById('toastBox');
+  if (!box) return;
   box.textContent = msg;
   box.style.display = 'block';
   clearTimeout(window._toastTimer);
@@ -11,16 +25,54 @@ function showToast(msg, duration = 4200) {
   }, duration);
 }
 
+function openModal(title, badgeText, badgeType, bodyHtml) {
+  const overlay = document.getElementById('modalOverlay');
+  const titleEl = document.getElementById('modalTitle');
+  const badgeEl = document.getElementById('modalBadge');
+  const bodyEl = document.getElementById('modalBody');
+  if (!overlay) return;
+
+  titleEl.textContent = title;
+  badgeEl.textContent = badgeText || 'INFO';
+  badgeEl.className = 'modal-badge' + (badgeType ? ' ' + badgeType : '');
+  bodyEl.innerHTML = bodyHtml;
+  overlay.classList.add('open');
+}
+
+function closeModal() {
+  const overlay = document.getElementById('modalOverlay');
+  if (overlay) overlay.classList.remove('open');
+}
+
 function switchTab(tabId, btnEl) {
+  currentTabId = tabId;
   document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
-  document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+
   const target = document.getElementById('tab-' + tabId);
   if (target) target.classList.add('active');
-  if (btnEl) {
-    btnEl.classList.add('active');
-  } else {
-    const defaultBtn = document.querySelector(`.tab-btn[onclick*="${tabId}"]`);
-    if (defaultBtn) defaultBtn.classList.add('active');
+
+  const navBtn = btnEl || document.querySelector(`.nav-item[data-tab="${tabId}"]`);
+  if (navBtn) navBtn.classList.add('active');
+
+  const titleMap = {
+    disks: 'tab_disks',
+    rules: 'tab_rules',
+    engines: 'tab_engines',
+    guard: 'tab_guard'
+  };
+  const pageTitle = document.getElementById('pageTitle');
+  if (pageTitle && titleMap[tabId]) {
+    pageTitle.setAttribute('data-i18n', titleMap[tabId]);
+    pageTitle.textContent = t(titleMap[tabId]);
+  }
+
+  const pageActions = document.getElementById('pageActions');
+  if (pageActions) {
+    const bulkBtns = pageActions.querySelectorAll('.btn-primary, .btn-secondary');
+    bulkBtns.forEach(b => {
+      b.style.display = tabId === 'disks' ? 'inline-flex' : 'none';
+    });
   }
 }
 
@@ -42,9 +94,6 @@ function fsBadgeClass(fs) {
   if (f === 'ufs') return 'fs-ufs';
   return 'fs-other';
 }
-
-let _lastSeenEventId = null;
-let _pendingCallbacks = {};
 
 window.__UNIMOUNT_RECEIVE_STATE__ = function(data) {
   if (!data || !data.success) return;
@@ -92,40 +141,60 @@ function refreshStatus() {
 function renderHeaderStatus(data) {
   const eng = data.engines || {};
   const sys = eng.system_daemon || {};
-  const macfuseOk = eng.macfuse && eng.macfuse.installed;
-  const macfuseReboot = eng.macfuse && eng.macfuse.needs_reboot;
-  const ntfsOk = eng.ntfs_engine && eng.ntfs_engine.installed;
-  const extOk = eng.ext4_engine && eng.ext4_engine.installed;
-  const fuse2fsOk = eng.ext4_engine && eng.ext4_engine.fuse2fs_binary;
-  const hvOk = eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready;
+  const macfuseOk = Boolean(eng.macfuse && eng.macfuse.installed);
+  const macfuseReboot = Boolean(eng.macfuse && eng.macfuse.needs_reboot);
+  const ntfsOk = Boolean(eng.ntfs_engine && eng.ntfs_engine.installed);
+  const extOk = Boolean(eng.ext4_engine && eng.ext4_engine.installed);
+  const fuse2fsOk = Boolean(eng.ext4_engine && eng.ext4_engine.fuse2fs_binary);
+  const ufsOk = Boolean(eng.ufs_engine && eng.ufs_engine.installed);
+  const zfsOk = Boolean(eng.zfs_engine && eng.zfs_engine.installed);
+  const hvOk = Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready);
 
   const daemonActive = Boolean(
-    data.running_as_root === true || 
+    data.running_as_root === true ||
     (sys && (sys.running === true || sys.running_as_root === true))
   );
 
-  const pills = [];
-  if (daemonActive) {
-    pills.push(`<span class="pill"><span class="dot green"></span> ${t('status_root_daemon')}</span>`);
-  } else {
-    pills.push(`<span class="pill"><span class="dot amber"></span> ${t('status_user_mode')}</span>`);
+  // Sidebar status pill summary
+  const readyCount = [macfuseOk && !macfuseReboot, ntfsOk, fuse2fsOk, ufsOk, zfsOk].filter(Boolean).length;
+  const sideDot = document.getElementById('sidebarStatusDot');
+  const sideText = document.getElementById('sidebarDaemonText');
+  if (sideDot && sideText) {
+    if (daemonActive && macfuseOk && !macfuseReboot) {
+      sideDot.className = 'status-dot green';
+      sideText.textContent = currentLang === 'id'
+        ? `Daemon & ${readyCount} Engine Siap`
+        : `Daemon & ${readyCount} Engines Ready`;
+    } else if (macfuseReboot) {
+      sideDot.className = 'status-dot amber';
+      sideText.textContent = currentLang === 'id' ? 'Butuh 1x Restart Mac' : 'Restart Required';
+    } else {
+      sideDot.className = 'status-dot amber';
+      sideText.textContent = currentLang === 'id' ? 'Mode User (Klik Setup)' : 'User Mode (Setup Needed)';
+    }
   }
 
+  // Detailed status pills in Engines tab
+  const pills = [];
+  pills.push(
+    daemonActive
+      ? `<span class="pill"><span class="dot green"></span> ${t('status_root_daemon')}</span>`
+      : `<span class="pill"><span class="dot amber"></span> ${t('status_user_mode')}</span>`
+  );
   const macfuseText = macfuseOk ? (macfuseReboot ? t('status_macfuse_reboot') : t('status_macfuse_ok')) : t('status_macfuse_bundled');
   pills.push(`<span class="pill"><span class="dot ${macfuseOk && !macfuseReboot ? 'green' : 'amber'}"></span> ${macfuseText}</span>`);
   pills.push(`<span class="pill"><span class="dot ${ntfsOk ? 'green' : 'amber'}"></span> ${ntfsOk ? t('status_ntfs_ok') : t('status_ntfs_missing')}</span>`);
-  
   const extText = fuse2fsOk ? t('status_ext4_ready') : (extOk ? t('status_ext4_e2fsck') : t('status_ext4_missing'));
   pills.push(`<span class="pill"><span class="dot ${fuse2fsOk ? 'green' : 'amber'}"></span> ${extText}</span>`);
-
-  const ufsOk = eng.ufs_engine && eng.ufs_engine.installed;
-  pills.push(`<span class="pill"><span class="dot ${ufsOk ? 'green' : 'amber'}"></span> ${ufsOk ? 'UFS2 (fuse-ufs R/W): Ready' : 'UFS2: Missing'}</span>`);
-
+  pills.push(`<span class="pill"><span class="dot ${ufsOk ? 'green' : 'amber'}"></span> ${ufsOk ? t('status_ufs_ok') : t('status_ufs_missing')}</span>`);
   pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? t('status_hvf_active') : t('status_hvf_off')}</span>`);
 
-  document.getElementById('statusPills').innerHTML = pills.join('');
+  const pillsEl = document.getElementById('statusPills');
+  if (pillsEl) pillsEl.innerHTML = pills.join('');
+
   const locTime = new Date().toLocaleTimeString(currentLang === 'id' ? 'id-ID' : 'en-US');
-  document.getElementById('lastScanTime').textContent = t('update_time_prefix') + locTime;
+  const scanEl = document.getElementById('lastScanTime');
+  if (scanEl) scanEl.textContent = t('update_time_prefix') + locTime;
 
   const banner = document.getElementById('setupBanner');
   const engineSetupBox = document.getElementById('engineSetupBox');
@@ -135,28 +204,47 @@ function renderHeaderStatus(data) {
       <div class="alert-banner">
         <div>
           <strong>${t('banner_setup_title')}</strong>
-          ${t('banner_setup_desc')}
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${t('banner_setup_desc')}</div>
         </div>
-        <button class="btn btn-primary" style="white-space:nowrap;" onclick="runOneClickSetup()">
-          ${t('banner_setup_btn')}
-        </button>
+        <button class="btn btn-primary" onclick="runOneClickSetup()">${t('banner_setup_btn')}</button>
       </div>
     `;
     if (engineSetupBox) engineSetupBox.style.display = 'flex';
   } else if (macfuseReboot) {
     banner.innerHTML = `
-      <div class="alert-banner" style="background:rgba(16,185,129,0.13);border-color:rgba(16,185,129,0.45);color:#a7f3d0;">
+      <div class="alert-banner success">
         <div>
-          <strong>${t('banner_reboot_title')}</strong><br>
-          ${t('banner_reboot_desc')}
+          <strong>${t('banner_reboot_title')}</strong>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${t('banner_reboot_desc')}</div>
         </div>
       </div>
     `;
     if (engineSetupBox) engineSetupBox.style.display = 'flex';
   } else {
-    // Daemon is permanently active as root and drivers are installed!
     banner.innerHTML = '';
     if (engineSetupBox) engineSetupBox.style.display = 'none';
+  }
+}
+
+function toggleMetaPanel(uuid) {
+  if (_expandedMetaIds.has(uuid)) {
+    _expandedMetaIds.delete(uuid);
+  } else {
+    _expandedMetaIds.add(uuid);
+  }
+  const panel = document.getElementById('meta_' + uuid);
+  const arrow = document.getElementById('meta_arrow_' + uuid);
+  if (panel) panel.classList.toggle('open', _expandedMetaIds.has(uuid));
+  if (arrow) arrow.textContent = _expandedMetaIds.has(uuid) ? '▴' : '▾';
+}
+
+function copyGptUuid(uuid) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(uuid).then(() => {
+      showToast('Copied GPT UUID: ' + uuid, 2200);
+    }).catch(() => showToast(uuid, 2200));
+  } else {
+    showToast(uuid, 2200);
   }
 }
 
@@ -164,145 +252,255 @@ function renderPartitions(data) {
   const list = document.getElementById('partitionList');
   const parts = data.partitions || [];
   if (parts.length === 0) {
-    list.innerHTML = `<div class="part-card">${t('no_partitions')}</div>`;
+    list.innerHTML = `<div class="empty-card">${t('no_partitions')}</div>`;
     return;
   }
 
+  const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
+
   list.innerHTML = parts.map(p => {
-    let statusBadge = '';
+    const fsClass = fsBadgeClass(p.filesystem);
+    const fsUpper = escapeHtml((p.filesystem || 'DISK').toUpperCase());
+    const rule = p.rule || {};
+    const autoBootOn = rule.auto_mount_boot !== false;
+
+    let statusClass = 'off';
+    let statusLabel = t('unmounted');
+    let pathLabel = p.target_mount_point || '';
+
     if (p.mounted && p.read_write) {
-      statusBadge = `<span class="pill"><span class="dot green"></span> ${t('mount_rw')} (${p.mount_point})</span>`;
+      statusClass = 'rw';
+      statusLabel = t('mount_rw');
+      pathLabel = p.mount_point || p.target_mount_point;
     } else if (p.mounted && p.apple_ro_trap) {
-      statusBadge = `<span class="pill"><span class="dot amber"></span> ${t('apple_ro_trap')} (${p.mount_point})</span>`;
+      statusClass = 'ro';
+      statusLabel = t('apple_ro_trap');
+      pathLabel = p.mount_point || p.target_mount_point;
     } else if (p.mounted) {
-      statusBadge = `<span class="pill"><span class="dot amber"></span> ${t('mount_ro')} (${p.mount_point})</span>`;
-    } else {
-      statusBadge = `<span class="pill"><span class="dot gray"></span> ${t('unmounted')} (${t('target_prefix')}${p.target_mount_point})</span>`;
+      statusClass = 'ro';
+      statusLabel = t('mount_ro');
+      pathLabel = p.mount_point || p.target_mount_point;
     }
 
-    const rule = p.rule || {};
-    const bootBadge = rule.auto_mount_boot !== false
-      ? `<span class="pill" style="color:#6ee7b7;">${t('auto_boot_on')} (${(rule.mount_mode || 'rw').toUpperCase()})</span>`
-      : `<span class="pill" style="color:#94a3b8;">${t('auto_boot_off')}</span>`;
+    const totalBytes = p.size_bytes || 0;
+    const freeBytes = p.free_bytes || 0;
+    const hasFree = totalBytes > 0 && freeBytes > 0 && freeBytes <= totalBytes;
+    const usedBytes = hasFree ? (totalBytes - freeBytes) : 0;
+    const usedPct = hasFree ? Math.min(100, Math.max(2, Math.round((usedBytes / totalBytes) * 100))) : (p.mounted ? 100 : 0);
 
-    const isUFS = p.filesystem === 'ufs';
-    const rwBtn = isUFS
-      ? `<button class="btn btn-disabled" disabled title="UFS Read-Write is not supported on macOS to prevent corruption">⚠️ Read-Only (Can't Write)</button>`
-      : `<button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">
-          ${p.mounted && p.apple_ro_trap ? t('btn_remount_rw') : t('btn_mount_rw')}
-        </button>`;
+    const storageText = hasFree
+      ? `<span><strong>${formatBytes(usedBytes)}</strong> ${t('meta_used_of')} ${formatBytes(totalBytes)}</span><span>${formatBytes(freeBytes)} ${t('meta_free')}</span>`
+      : `<span><strong>${formatBytes(totalBytes)}</strong></span><span>${p.mounted ? (p.read_write ? 'R/W' : 'R/O') : t('unmounted')}</span>`;
+
+    const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
+    const rwBtnText = (p.mounted && p.apple_ro_trap) ? t('btn_remount_rw') : t('btn_mount_rw');
+    const rwBtn = isUfsLocked
+      ? `<button class="btn btn-secondary" disabled title="Install fuse-ufs for UFS R/W">${t('btn_ro_only')}</button>`
+      : `<button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">${rwBtnText}</button>`;
+
+    let primaryRowHtml = '';
+    let secondaryRowHtml = '';
+
+    if (p.mounted && p.read_write) {
+      primaryRowHtml = `
+        <button class="btn btn-secondary" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
+        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${t('btn_open_finder')}</button>
+      `;
+      secondaryRowHtml = `
+        <button class="btn btn-secondary" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
+        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
+      `;
+    } else if (p.mounted) {
+      primaryRowHtml = `
+        ${rwBtn}
+        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${t('btn_open_finder')}</button>
+      `;
+      secondaryRowHtml = `
+        <button class="btn btn-danger-soft" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
+        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
+      `;
+    } else {
+      primaryRowHtml = `
+        ${rwBtn}
+        <button class="btn btn-secondary" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
+      `;
+      secondaryRowHtml = `
+        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" disabled>${t('btn_open_finder')}</button>
+      `;
+    }
+
+    const isMetaOpen = _expandedMetaIds.has(p.gpt_uuid);
 
     return `
-      <div class="part-card">
-        <div class="part-top">
-          <div class="part-title-group">
-            <span class="fs-badge ${fsBadgeClass(p.filesystem)}">${(p.filesystem || 'DISK').toUpperCase()}</span>
-            <span class="part-name">${p.resolved_name}</span>
-            <span class="part-bsd">/dev/${p.bsd_name}</span>
-            ${bootBadge}
+      <article class="part-card">
+        <div class="part-card-head">
+          <div class="part-card-identity">
+            <div class="part-name" title="${escapeHtml(p.resolved_name)}">${escapeHtml(p.resolved_name)}</div>
+            <div class="part-bsd">/dev/${escapeHtml(p.bsd_name)}</div>
           </div>
-          <div>${statusBadge}</div>
+          <div class="part-head-badges">
+            <span class="fs-badge ${fsClass}">${fsUpper}</span>
+            <span class="boot-pill ${autoBootOn ? 'on' : 'off'}">${autoBootOn ? t('auto_boot_on') : t('auto_boot_off')}</span>
+          </div>
         </div>
 
-        <div class="meta-grid">
-          <div class="meta-item"><strong>${t('meta_capacity')}</strong> ${formatBytes(p.size_bytes)} ${p.free_bytes > 0 ? `(${t('meta_free')} ${formatBytes(p.free_bytes)})` : ''}</div>
-          <div class="meta-item"><strong>${t('meta_target_mount')}</strong> <span class="mono">${p.target_mount_point}</span></div>
-          <div class="meta-item"><strong>${t('meta_name_source')}</strong> ${p.naming_source}</div>
-          <div class="meta-item"><strong>${t('meta_gpt_name')}</strong> <span class="mono">${p.gpt_name || '-'}</span></div>
-          <div class="meta-item"><strong>${t('meta_fs_label')}</strong> <span class="mono">${p.fs_label || '-'}</span></div>
-          <div class="meta-item"><strong>${t('meta_gpt_uuid')}</strong> <span class="mono">${p.gpt_uuid}</span></div>
+        <div class="part-status-row">
+          <span class="mount-state ${statusClass}">
+            <span class="dot ${statusClass === 'rw' ? 'green' : (statusClass === 'ro' ? 'amber' : 'gray')}"></span>
+            ${statusLabel}
+          </span>
+          <span class="mount-path-chip" title="${escapeHtml(pathLabel)}">${escapeHtml(pathLabel)}</span>
+        </div>
+
+        <div class="storage-bar-wrap">
+          <div class="storage-track">
+            <div class="storage-fill ${fsClass}" style="width: ${usedPct}%"></div>
+          </div>
+          <div class="storage-stats">${storageText}</div>
+        </div>
+
+        <button class="part-details-toggle" onclick="toggleMetaPanel('${p.gpt_uuid}')">
+          <span>${t('meta_details_toggle')}</span>
+          <span id="meta_arrow_${p.gpt_uuid}">${isMetaOpen ? '▴' : '▾'}</span>
+        </button>
+
+        <div class="part-meta-panel ${isMetaOpen ? 'open' : ''}" id="meta_${p.gpt_uuid}">
+          <div class="meta-row">
+            <span class="meta-label">${t('meta_target_mount')}</span>
+            <span class="meta-val mono">${escapeHtml(p.target_mount_point)}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">${t('meta_name_source')}</span>
+            <span class="meta-val">${escapeHtml(p.naming_source)}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">${t('meta_gpt_name')}</span>
+            <span class="meta-val mono">${escapeHtml(p.gpt_name || '-')}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">${t('meta_fs_label')}</span>
+            <span class="meta-val mono">${escapeHtml(p.fs_label || '-')}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">${t('meta_gpt_uuid')}</span>
+            <button class="copy-uuid-btn" onclick="copyGptUuid('${p.gpt_uuid}')" title="Click to copy UUID">${escapeHtml(p.gpt_uuid)}</button>
+          </div>
         </div>
 
         <div class="part-actions">
-          <div class="btn-group">
-            ${rwBtn}
-            <button class="btn" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
-            <button class="btn btn-danger" ${!p.mounted ? 'disabled' : ''} onclick="unmountPart('${p.gpt_uuid}', false)">
-              ${t('btn_unmount')}
-            </button>
-            <button class="btn" ${!p.mounted ? 'disabled' : ''} onclick="openFinder('${p.mount_point}')">
-              ${t('btn_open_finder')}
-            </button>
-          </div>
-          <div class="btn-group">
-            <button class="btn" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
-            <button class="btn" ${!p.mounted ? 'disabled' : ''} onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
-          </div>
+          <div class="action-row-primary">${primaryRowHtml}</div>
+          <div class="action-row-secondary">${secondaryRowHtml}</div>
         </div>
-      </div>
+      </article>
     `;
   }).join('');
+}
+
+function toggleCustomNameInput(uid) {
+  const sel = document.getElementById('naming_' + uid);
+  const inp = document.getElementById('cname_' + uid);
+  if (sel && inp) {
+    inp.disabled = sel.value !== 'custom';
+  }
 }
 
 function renderRules(data) {
   const container = document.getElementById('rulesContainer');
   const parts = data.partitions || [];
+  const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
+
   container.innerHTML = parts.map(p => {
     const r = p.rule || {};
     const uid = p.gpt_uuid;
     const isLinux = ['ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem);
+    const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
+    const namingMode = r.naming_mode || 'auto_gparted';
+
     return `
-      <div class="rule-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <div>
-            <span class="fs-badge ${fsBadgeClass(p.filesystem)}">${p.filesystem.toUpperCase()}</span>
-            <strong style="font-size:14px;margin-left:8px;">${p.resolved_name}</strong>
-            <span class="part-bsd" style="margin-left:6px;">/dev/${p.bsd_name}</span>
+      <div class="rule-card">
+        <div class="rule-card-header">
+          <div class="rule-card-title">
+            <span class="fs-badge ${fsBadgeClass(p.filesystem)}">${escapeHtml(p.filesystem.toUpperCase())}</span>
+            <strong>${escapeHtml(p.resolved_name)}</strong>
+            <span class="part-bsd">/dev/${escapeHtml(p.bsd_name)}</span>
           </div>
-          <span class="mono" style="font-size:11px;color:#94a3b8;">GPT UUID: ${uid}</span>
+          <span class="rule-uuid-tag">UUID: ${escapeHtml(uid)}</span>
         </div>
 
-        <div class="form-row">
-          <span><strong>${t('rule_auto_mount_boot')}</strong></span>
-          <input type="checkbox" id="boot_${uid}" ${r.auto_mount_boot !== false ? 'checked' : ''}>
-        </div>
+        <div class="settings-rows">
+          <label class="toggle-row">
+            <div class="toggle-row-text">
+              <strong>${t('rule_auto_mount_boot')}</strong>
+            </div>
+            <div class="switch-wrap">
+              <input type="checkbox" id="boot_${uid}" ${r.auto_mount_boot !== false ? 'checked' : ''}>
+              <span class="switch-slider"></span>
+            </div>
+          </label>
 
-        <div class="form-row">
-          <span><strong>${t('rule_mount_mode')}</strong></span>
-          <select id="mode_${uid}">
-            ${p.filesystem === 'ufs' ? `
-            <option value="ro" selected>Read-Only (UFS: Hanya Baca / Cant Write)</option>
-            ` : `
-            <option value="rw" ${(r.mount_mode || 'rw') === 'rw' ? 'selected' : ''}>${t('rule_mode_rw')}</option>
-            <option value="ro" ${r.mount_mode === 'ro' ? 'selected' : ''}>${t('rule_mode_ro')}</option>
-            `}
-          </select>
-        </div>
-
-        <div class="form-row">
-          <span><strong>${t('rule_naming_mode')}</strong></span>
-          <select id="naming_${uid}">
-            <option value="auto_gparted" ${(r.naming_mode || 'auto_gparted') === 'auto_gparted' ? 'selected' : ''}>
-              ${t('rule_naming_auto')}
-            </option>
-            <option value="custom" ${r.naming_mode === 'custom' ? 'selected' : ''}>
-              ${t('rule_naming_custom')}
-            </option>
-          </select>
-        </div>
-
-        <div class="form-row">
-          <span><strong>${t('rule_custom_name')}</strong> ${t('rule_custom_name_hint')}</span>
-          <input type="text" id="cname_${uid}" placeholder="e.g. Windows_OS / Linux_Root" value="${r.custom_name || ''}" style="width:220px;">
-        </div>
-
-        <div class="form-row">
-          <span><strong>${t('rule_anti_junk')}</strong></span>
-          <input type="checkbox" id="junk_${uid}" ${r.anti_macos_junk !== false ? 'checked' : ''}>
-        </div>
-
-        ${isLinux ? `
-        <div class="form-row">
-          <span><strong>${t('rule_fsck_premount')}</strong></span>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <label style="font-size:11.5px;"><input type="checkbox" id="fsck_${uid}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck</label>
-            <input type="number" id="uid_${uid}" value="${r.linux_uid || 1000}" style="width:70px;" title="Linux UID">
-            <input type="number" id="gid_${uid}" value="${r.linux_gid || 1000}" style="width:70px;" title="Linux GID">
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>${t('rule_mount_mode')}</strong>
+            </div>
+            <select class="ui-select" id="mode_${uid}">
+              ${isUfsLocked ? `
+              <option value="ro" selected>${t('rule_mode_ro')}</option>
+              ` : `
+              <option value="rw" ${(r.mount_mode || 'rw') === 'rw' ? 'selected' : ''}>${t('rule_mode_rw')}</option>
+              <option value="ro" ${r.mount_mode === 'ro' ? 'selected' : ''}>${t('rule_mode_ro')}</option>
+              `}
+            </select>
           </div>
-        </div>
-        ` : ''}
 
-        <div style="margin-top:10px;text-align:right;">
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>${t('rule_naming_mode')}</strong>
+            </div>
+            <select class="ui-select" id="naming_${uid}" onchange="toggleCustomNameInput('${uid}')">
+              <option value="auto_gparted" ${namingMode === 'auto_gparted' ? 'selected' : ''}>${t('rule_naming_auto')}</option>
+              <option value="custom" ${namingMode === 'custom' ? 'selected' : ''}>${t('rule_naming_custom')}</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>${t('rule_custom_name')}</strong>
+              <span>${t('rule_custom_name_hint')}</span>
+            </div>
+            <input type="text" class="ui-input" id="cname_${uid}" placeholder="e.g. WINDOWS_11 / FREEBSD" value="${escapeHtml(r.custom_name || '')}" style="width:220px;" ${namingMode !== 'custom' ? 'disabled' : ''}>
+          </div>
+
+          <label class="toggle-row">
+            <div class="toggle-row-text">
+              <strong>${t('rule_anti_junk')}</strong>
+            </div>
+            <div class="switch-wrap">
+              <input type="checkbox" id="junk_${uid}" ${r.anti_macos_junk !== false ? 'checked' : ''}>
+              <span class="switch-slider"></span>
+            </div>
+          </label>
+
+          ${isLinux ? `
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>${t('rule_fsck_premount')}</strong>
+              <span>${t('rule_uid_gid')}</span>
+            </div>
+            <div class="linux-inline-controls">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+                <input type="checkbox" id="fsck_${uid}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck
+              </label>
+              <input type="number" class="ui-input" id="uid_${uid}" value="${r.linux_uid || 1000}" style="width:74px;" title="Linux UID">
+              <input type="number" class="ui-input" id="gid_${uid}" value="${r.linux_gid || 1000}" style="width:74px;" title="Linux GID">
+            </div>
+          </div>
+          ` : ''}
+        </div>
+
+        <div class="rule-card-footer">
           <button class="btn btn-primary" onclick="savePartitionRule('${uid}', '${p.filesystem}')">${t('btn_save_rule')}</button>
         </div>
       </div>
@@ -317,55 +515,90 @@ function renderEngines(data) {
   const cards = [
     {
       title: '1. macFUSE Kernel Layer (v5.5.0)',
-      ok: eng.macfuse && eng.macfuse.installed,
+      ok: Boolean(eng.macfuse && eng.macfuse.installed && !eng.macfuse.needs_reboot),
       badge: eng.macfuse && eng.macfuse.installed ? (currentLang === 'id' ? 'Aktif' : 'Active') : 'vendor/macfuse.dmg',
+      binary: eng.macfuse && eng.macfuse.path ? eng.macfuse.path : '/Library/Filesystems/macfuse.fs',
       desc: eng.macfuse ? eng.macfuse.description : '',
-      actionBtn: (eng.macfuse && eng.macfuse.installed) ? '' : `<button class="btn btn-primary" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
+      actionBtn: (eng.macfuse && eng.macfuse.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
     },
     {
       title: '2. Direct NTFS Engine (ntfs-3g + ntfsprogs)',
-      ok: eng.ntfs_engine && eng.ntfs_engine.installed,
+      ok: Boolean(eng.ntfs_engine && eng.ntfs_engine.installed),
       badge: eng.ntfs_engine && eng.ntfs_engine.installed ? (currentLang === 'id' ? 'Full R/W Teruji' : 'Full R/W Verified') : 'Missing',
-      desc: `Binary: ${eng.ntfs_engine && eng.ntfs_engine.binary ? eng.ntfs_engine.binary : '-'} | Auto-detects Windows Fast Startup (ntfs-3g.probe) & journal recovery (ntfsfix). Verified read-write mount on Windows partitions.`,
+      binary: eng.ntfs_engine && eng.ntfs_engine.binary ? eng.ntfs_engine.binary : '-',
+      desc: currentLang === 'id'
+        ? 'Deteksi otomatis Windows Fast Startup (ntfs-3g.probe) & pemulihan journal (ntfsfix). Teruji Read-Write pada partisi Windows.'
+        : 'Auto-detects Windows Fast Startup (ntfs-3g.probe) & journal recovery (ntfsfix). Verified Read-Write mount on Windows partitions.',
       actionBtn: ''
     },
     {
       title: '3. Direct EXT2/3/4 Engine (e2fsprogs + fuse2fs)',
-      ok: eng.ext4_engine && eng.ext4_engine.installed,
-      badge: eng.ext4_engine && eng.ext4_engine.fuse2fs_binary ? (currentLang === 'id' ? 'Full R/W Teruji (fuse2fs Aktif)' : 'Full R/W Verified (fuse2fs Active)') : 'e2fsck Ready',
+      ok: Boolean(eng.ext4_engine && eng.ext4_engine.installed),
+      badge: eng.ext4_engine && eng.ext4_engine.fuse2fs_binary ? (currentLang === 'id' ? 'Full R/W Teruji' : 'Full R/W Verified') : 'e2fsck Ready',
+      binary: eng.ext4_engine && eng.ext4_engine.binary ? eng.ext4_engine.binary : '-',
       desc: eng.ext4_engine ? eng.ext4_engine.description : '',
-      actionBtn: (eng.ext4_engine && eng.ext4_engine.fuse2fs_binary) ? '' : `<button class="btn btn-success" onclick="compileFuse2fs()">${t('engine_fuse2fs_btn')}</button>`
+      actionBtn: (eng.ext4_engine && eng.ext4_engine.fuse2fs_binary) ? '' : `<button class="btn btn-success btn-sm" onclick="compileFuse2fs()">${t('engine_fuse2fs_btn')}</button>`
     },
     {
-      title: '4. OpenZFS Kernel Pool Engine (ZFS)',
-      ok: eng.zfs_engine && eng.zfs_engine.installed,
-      badge: eng.zfs_engine && eng.zfs_engine.installed ? (currentLang === 'id' ? 'zpool Siap' : 'zpool Ready') : (currentLang === 'id' ? 'Opsional (Perlu Instalasi)' : 'Optional (Requires Install)'),
+      title: '4. Native FreeBSD UFS2 Engine (fuse-ufs)',
+      ok: Boolean(eng.ufs_engine && eng.ufs_engine.installed),
+      badge: eng.ufs_engine && eng.ufs_engine.installed ? (currentLang === 'id' ? 'Full R/W Teruji' : 'Full R/W Verified') : 'Missing',
+      binary: eng.ufs_engine && eng.ufs_engine.binary ? eng.ufs_engine.binary : '-',
+      desc: currentLang === 'id'
+        ? 'Porting native macOS untuk fuse-ufs (FreeBSD UFS1/UFS2) dengan Read-Write penuh, Finder Desktop presence, dan probe superblock.'
+        : 'Native custom macOS port of fuse-ufs (FreeBSD UFS1/UFS2) with full Read-Write, Finder Desktop visibility, and superblock probing.',
+      actionBtn: ''
+    },
+    {
+      title: '5. OpenZFS Kernel Pool Engine (ZFS)',
+      ok: Boolean(eng.zfs_engine && eng.zfs_engine.installed),
+      badge: eng.zfs_engine && eng.zfs_engine.installed ? (currentLang === 'id' ? 'zpool Siap' : 'zpool Ready') : (currentLang === 'id' ? 'Opsional' : 'Optional'),
+      binary: eng.zfs_engine && eng.zfs_engine.binary ? eng.zfs_engine.binary : 'Not Installed',
       desc: currentLang === 'id'
         ? 'Dukungan pool ZFS native via OpenZFS on OS X (zpool import/export). Memerlukan paket OpenZFS terpisah.'
         : 'Native ZFS storage pool support via OpenZFS on OS X (zpool import/export). Requires separate OpenZFS package.',
-      actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
-    },
-    {
-      title: '5. Native FreeBSD UFS2 Engine (fuse-ufs)',
-      ok: eng.ufs_engine && eng.ufs_engine.installed,
-      badge: eng.ufs_engine && eng.ufs_engine.installed ? (currentLang === 'id' ? 'Full R/W Teruji (Native FUSE)' : 'Full R/W Verified (Native FUSE)') : 'Missing',
-      desc: eng.ufs_engine && eng.ufs_engine.installed
-        ? `Binary: ${eng.ufs_engine.binary} | Native custom port of fuse-ufs (FreeBSD UFS1/UFS2) with full Read-Write and directory ops compiled specifically for macOS.`
-        : (currentLang === 'id' ? 'Driver UFS FUSE native belum terpasang.' : 'Native FUSE UFS driver not installed.'),
-      actionBtn: ''
+      actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
     }
   ];
 
   grid.innerHTML = cards.map(c => `
     <div class="engine-card">
-      <h3>
-        <span>${c.title}</span>
+      <div class="engine-card-head">
+        <h3>${c.title}</h3>
         <span class="pill"><span class="dot ${c.ok ? 'green' : 'amber'}"></span> ${c.badge}</span>
-      </h3>
-      <p>${c.desc}</p>
-      ${c.actionBtn ? `<div style="margin-top:6px;">${c.actionBtn}</div>` : ''}
+      </div>
+      <p>${escapeHtml(c.desc)}</p>
+      <div class="engine-binary-path" title="${escapeHtml(c.binary)}">${escapeHtml(c.binary)}</div>
+      ${c.actionBtn ? `<div>${c.actionBtn}</div>` : ''}
     </div>
   `).join('');
+}
+
+let _cachedLogs = [];
+
+function renderLogLines(logs) {
+  const logEl = document.getElementById('logConsole');
+  if (!logEl) return;
+  const filter = (document.getElementById('logFilterInput')?.value || '').trim().toLowerCase();
+  const filtered = filter ? logs.filter(l => l.toLowerCase().includes(filter)) : logs;
+
+  if (filtered.length === 0) {
+    logEl.textContent = t('log_empty');
+    return;
+  }
+
+  logEl.innerHTML = filtered.map(line => {
+    let cls = 'log-line-info';
+    if (line.includes('[ERROR]')) cls = 'log-line-error';
+    else if (line.includes('[WARN]')) cls = 'log-line-warn';
+    else if (line.includes('SUKSES') || line.includes('[INSTALLER]')) cls = 'log-line-ok';
+    return `<div class="${cls}">${escapeHtml(line)}</div>`;
+  }).join('');
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function filterLogs() {
+  renderLogLines(_cachedLogs);
 }
 
 function renderGuardAndLogs(data) {
@@ -374,48 +607,62 @@ function renderGuardAndLogs(data) {
   document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
   document.getElementById('chkAntiJunk').checked = g.anti_macos_junk !== false;
 
-  const logs = data.recent_logs || [];
-  const logEl = document.getElementById('logConsole');
-  logEl.textContent = logs.length > 0 ? logs.join('\n') : t('log_empty');
-  logEl.scrollTop = logEl.scrollHeight;
+  _cachedLogs = data.recent_logs || [];
+  renderLogLines(_cachedLogs);
 }
 
 // User Actions
 async function mountPart(id, mode) {
   showToast(`${mode.toUpperCase()} Mount: ${id}...`);
   const res = await callApi('mount', { id, mode });
-  showToast(res.message || 'Mount selesai.');
+  showToast(res.message || 'Mount complete.');
   await refreshStatus();
 }
 
 async function unmountPart(id, force = false) {
   showToast(`Safe Unmounting: ${id}...`);
   const res = await callApi('unmount', { id, force });
-  showToast(res.message || 'Unmount selesai.');
+  showToast(res.message || 'Unmount complete.');
   await refreshStatus();
 }
 
 async function triggerMountAll() {
-  showToast('Memulai auto-mount semua partisi...');
+  showToast('Mounting all configured partitions...');
   const res = await callApi('mount_all');
-  showToast(res.message || 'Mount All selesai.');
+  showToast(res.message || 'Mount All complete.');
   await refreshStatus();
 }
 
 async function triggerUnmountAll() {
-  showToast('Memulai safe-unmount semua partisi (Flush buffers)...');
+  showToast('Safe unmounting all partitions & flushing buffers...');
   const res = await callApi('unmount_all', { shutdown: false });
-  showToast(res.message || 'Unmount All selesai.');
+  showToast(res.message || 'Unmount All complete.');
   await refreshStatus();
 }
 
 async function checkHealth(id, bsd) {
-  showToast(`Memeriksa kesehatan filesystem ${bsd}...`);
+  showToast(`Inspecting filesystem health for ${bsd}...`);
   const res = await callApi('health', { id });
   if (res.clean) {
-    alert(`[HEALTH CHECK OK]\nPartisi ${bsd} dalam keadaan BERSIH (Clean Journal).\nTidak ada indikasi filesystem corrupt.`);
+    openModal(
+      `Health Check — /dev/${bsd}`,
+      'CLEAN JOURNAL',
+      'ok',
+      `<p>${currentLang === 'id'
+        ? `Partisi <strong>/dev/${escapeHtml(bsd)}</strong> dalam keadaan <strong>BERSIH</strong>. Tidak ada indikasi journal kotor atau korupsi filesystem.`
+        : `Partition <strong>/dev/${escapeHtml(bsd)}</strong> is <strong>CLEAN</strong>. No dirty journal or filesystem corruption detected.`}</p>
+       <div class="modal-pre">${escapeHtml(res.message || 'Probe passed with exit code 0.')}</div>`
+    );
   } else {
-    alert(`[HEALTH CHECK PERHATIAN]\nPartisi ${bsd}: ${res.message || 'Status dirty/memerlukan pengecekan fsck'}`);
+    openModal(
+      `Health Check — /dev/${bsd}`,
+      'ATTENTION',
+      'warn',
+      `<p>${currentLang === 'id'
+        ? `Status inspeksi untuk <strong>/dev/${escapeHtml(bsd)}</strong>:`
+        : `Inspection result for <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
+       <div class="modal-pre">${escapeHtml(res.message || 'Dirty state / fsck recommended.')}</div>`
+    );
   }
 }
 
@@ -423,10 +670,25 @@ async function checkLockingApps(id, bsd) {
   const res = await callApi('lsof', { id });
   const locks = res.locks || [];
   if (locks.length === 0) {
-    alert(`[LSOF CHECK]\nTidak ada aplikasi yang menahan/mengunci file di ${bsd}.\nPartisi aman untuk di-unmount kapan saja.`);
+    openModal(
+      `Active File Locks — /dev/${bsd}`,
+      'NO LOCKS',
+      'ok',
+      `<p>${currentLang === 'id'
+        ? `Tidak ada aplikasi atau proses yang menahan file di <strong>/dev/${escapeHtml(bsd)}</strong>. Partisi aman untuk di-unmount kapan saja.`
+        : `No applications or processes are holding open files on <strong>/dev/${escapeHtml(bsd)}</strong>. Safe to unmount anytime.`}</p>`
+    );
   } else {
-    const list = locks.map(l => `- PID ${l.pid} (${l.command}) akses: ${l.name}`).join('\n');
-    alert(`[PERINGATAN PROSES MENAHAN DISK]\nBeberapa proses sedang mengakses ${bsd}:\n${list}\n\nUnmount mungkin tertahan jika proses ini belum selesai.`);
+    const list = locks.map(l => `PID ${l.pid} (${l.command}) -> ${l.name}`).join('\n');
+    openModal(
+      `Active File Locks — /dev/${bsd}`,
+      `${locks.length} LOCK(S)`,
+      'warn',
+      `<p>${currentLang === 'id'
+        ? `Proses berikut sedang mengakses <strong>/dev/${escapeHtml(bsd)}</strong>:`
+        : `The following processes currently hold open handles on <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
+       <div class="modal-pre">${escapeHtml(list)}</div>`
+    );
   }
 }
 
@@ -451,7 +713,7 @@ async function savePartitionRule(gpt_uuid, filesystem) {
   };
 
   const res = await callApi('save_rule', { gpt_uuid, rule });
-  showToast(res.message || 'Aturan disimpan!');
+  showToast(res.message || 'Rule saved!');
   await refreshStatus();
 }
 
@@ -463,54 +725,48 @@ async function saveGlobalToggles() {
     disable_spotlight_indexing: document.getElementById('chkAntiJunk').checked
   };
   const res = await callApi('save_global', { global_settings });
-  showToast(res.message || 'Global settings disimpan!');
+  showToast(res.message || 'Global settings saved!');
 }
 
 async function runOneClickSetup() {
-  showToast('Membuka dialog Administrator macOS untuk memasang macFUSE, Drivers & Root Daemon...', 8000);
+  showToast('Opening macOS Administrator prompt to install drivers & Root Daemon...', 8000);
   const res = await callApi('install_system');
-  showToast(res.message || 'Proses selesai.', 6000);
+  showToast(res.message || 'Setup complete.', 6000);
   setTimeout(refreshStatus, 2000);
 }
 
 async function compileFuse2fs() {
-  showToast('Menyiapkan kompilasi fuse2fs (e2fsprogs) untuk EXT4 Read-Write...', 8000);
+  showToast('Preparing fuse2fs (e2fsprogs) compilation for EXT4 Read-Write...', 8000);
   const res = await callApi('compile_fuse2fs');
-  alert(res.message || 'Proses selesai.');
+  openModal('fuse2fs Build Output', res.success ? 'SUCCESS' : 'INFO', res.success ? 'ok' : 'warn', `<div class="modal-pre">${escapeHtml(res.message || 'Done.')}</div>`);
   await refreshStatus();
 }
 
 async function installOpenZFS() {
-  showToast('Mengunduh & memasang OpenZFS on OS X (Monterey)...', 8000);
+  showToast('Installing OpenZFS on OS X...', 8000);
   const res = await callApi('install_openzfs');
-  alert(res.message || 'Proses selesai.');
+  openModal('OpenZFS Installation', res.success ? 'SUCCESS' : 'INFO', res.success ? 'ok' : 'warn', `<div class="modal-pre">${escapeHtml(res.message || 'Done.')}</div>`);
   await refreshStatus();
 }
 
-// Theme Switcher Management (Default: Light Theme)
+// Theme Switcher (Default: Dark — Obsidian)
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('unimount_theme', theme);
   const btn = document.getElementById('themeToggleBtn');
   if (btn) {
-    if (theme === 'dark') {
-      btn.innerHTML = t('theme_dark');
-      btn.title = t('theme_tooltip_dark');
-    } else {
-      btn.innerHTML = t('theme_light');
-      btn.title = t('theme_tooltip_light');
-    }
+    btn.title = theme === 'dark' ? t('theme_tooltip_dark') : t('theme_tooltip_light');
   }
 }
 
 function toggleTheme() {
-  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  const current = document.documentElement.getAttribute('data-theme') || 'dark';
   const next = current === 'dark' ? 'light' : 'dark';
   applyTheme(next);
 }
 
 function initTheme() {
-  const saved = localStorage.getItem('unimount_theme') || 'light';
+  const saved = localStorage.getItem('unimount_theme') || 'dark';
   applyTheme(saved);
 }
 
@@ -518,6 +774,7 @@ window.addEventListener('DOMContentLoaded', () => {
   initTheme();
   const savedLang = localStorage.getItem('unimount_lang') || 'en';
   setLanguage(savedLang);
+  switchTab('disks');
   refreshStatus();
   setInterval(refreshStatus, 6000);
 });

@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <title>UniMount by Mosyans</title>
   <script>
     (function() {
-      var saved = localStorage.getItem('unimount_theme') || 'light';
+      var saved = localStorage.getItem('unimount_theme') || 'dark';
       document.documentElement.setAttribute('data-theme', saved);
       var savedLang = localStorage.getItem('unimount_lang') || 'en';
       document.documentElement.setAttribute('lang', savedLang);
@@ -15,116 +15,243 @@
   <script src="i18n.js"></script>
 </head>
 <body>
-  <!-- Header -->
-  <header class="app-header">
-    <div class="brand-box">
-      <div class="brand-logo-box">
-        <img class="brand-logo-img light-logo-only" src="logo_light.png" alt="UniMount Logo Light">
-        <img class="brand-logo-img dark-logo-only" src="logo_dark.png" alt="UniMount Logo Dark">
-      </div>
-      <div class="brand-title">
-        <h1>UniMount <span style="font-weight:400;font-size:13px;color:#2563eb;">by Mosyans</span></h1>
-        <p data-i18n="app_subtitle">Universal Auto-Mount (NTFS • EXT4/3/2 • exFAT) &amp; Safe Shutdown Guard</p>
-      </div>
-    </div>
-    <div class="header-actions">
-      <!-- Language Selector -->
-      <div class="lang-selector-wrap" title="Change Interface Language / Ganti Bahasa">
-        <span class="lang-icon">🌐</span>
-        <select id="langSelect" class="lang-select" onchange="setLanguage(this.value)">
-          <option value="en">EN</option>
-          <option value="id">ID</option>
-        </select>
-      </div>
+  <div class="app-shell">
+    <!-- Left macOS Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-traffic-space"></div>
 
-      <button class="btn btn-theme-toggle" id="themeToggleBtn" onclick="toggleTheme()" data-i18n="theme_light" title="Toggle Theme">☀️ Light</button>
-      <button class="btn btn-success" onclick="triggerMountAll()" data-i18n="btn_mount_all">▶ Mount All (R/W)</button>
-      <button class="btn btn-amber" onclick="triggerUnmountAll()" data-i18n="btn_unmount_all">⏹ Safe Unmount All</button>
-      <button class="btn" onclick="refreshStatus()" data-i18n="btn_refresh">↻ Refresh</button>
-    </div>
-  </header>
+      <nav class="sidebar-nav" aria-label="Main Navigation">
+        <button class="nav-item active" data-tab="disks" onclick="switchTab('disks', this)">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+            <line x1="3" y1="14" x2="21" y2="14"></line>
+            <circle cx="7" cy="17" r="1"></circle>
+            <circle cx="11" cy="17" r="1"></circle>
+          </svg>
+          <span data-i18n="tab_disks">Disks &amp; Partitions</span>
+        </button>
 
-  <!-- Live System Status Strip -->
-  <div class="status-strip">
-    <div class="status-pills" id="statusPills">
-      <span class="pill"><span class="dot gray"></span> <span data-i18n="status_loading">Loading system status...</span></span>
-    </div>
-    <div style="font-size:11px;color:#94a3b8;" id="lastScanTime">-</div>
-  </div>
+        <button class="nav-item" data-tab="rules" onclick="switchTab('rules', this)">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span data-i18n="tab_rules">Auto-Mount &amp; Naming</span>
+        </button>
 
-  <!-- Navigation Tabs -->
-  <nav class="nav-tabs">
-    <button class="tab-btn active" onclick="switchTab('disks', this)" data-i18n="tab_disks">💿 Disks &amp; Partitions</button>
-    <button class="tab-btn" onclick="switchTab('rules', this)" data-i18n="tab_rules">⚙️ Auto-Mount &amp; GParted Naming</button>
-    <button class="tab-btn" onclick="switchTab('engines', this)" data-i18n="tab_engines">🚀 Multi-Engine &amp; Drivers</button>
-    <button class="tab-btn" onclick="switchTab('guard', this)" data-i18n="tab_guard">🛡️ Shutdown Guard &amp; Safety Logs</button>
-  </nav>
+        <button class="nav-item" data-tab="engines" onclick="switchTab('engines', this)">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+            <rect x="9" y="9" width="6" height="6"></rect>
+            <line x1="9" y1="1" x2="9" y2="4"></line>
+            <line x1="15" y1="1" x2="15" y2="4"></line>
+            <line x1="9" y1="20" x2="9" y2="23"></line>
+            <line x1="15" y1="20" x2="15" y2="23"></line>
+            <line x1="20" y1="9" x2="23" y2="9"></line>
+            <line x1="20" y1="14" x2="23" y2="14"></line>
+            <line x1="1" y1="9" x2="4" y2="9"></line>
+            <line x1="1" y1="14" x2="4" y2="14"></line>
+          </svg>
+          <span data-i18n="tab_engines">Engines &amp; Drivers</span>
+        </button>
 
-  <!-- Main Content Area -->
-  <main class="main-content">
-    <!-- TAB 1: DISKS & PARTITIONS -->
-    <section id="tab-disks" class="tab-pane active">
-      <div id="setupBanner"></div>
-      <div class="partition-grid" id="partitionList">
-        <div class="part-card" data-i18n="scanning_partitions">Scanning GPT partitions &amp; Superblock headers...</div>
-      </div>
-    </section>
+        <button class="nav-item" data-tab="guard" onclick="switchTab('guard', this)">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+          <span data-i18n="tab_guard">Safety Guard &amp; Logs</span>
+        </button>
+      </nav>
 
-    <!-- TAB 2: AUTO-MOUNT & GPARTED NAMING RULES -->
-    <section id="tab-rules" class="tab-pane">
-      <div class="alert-banner" style="background:rgba(59,130,246,0.12);border-color:rgba(59,130,246,0.35);color:#bfdbfe;">
-        <div data-i18n-html="rules_banner">
-          <strong>🔗 Automatic GParted Sync (GPT UUID Binding):</strong> All rules are bound to the partition's unique <code>GPT UUID</code>. When naming is set to <strong>Auto-Sync with GParted</strong>, renaming partitions in GParted will automatically reflect under <code>/Volumes/</code> on next mount!
-        </div>
-      </div>
-      <div id="rulesContainer"></div>
-    </section>
-
-    <!-- TAB 3: MULTI-ENGINE & DRIVERS -->
-    <section id="tab-engines" class="tab-pane">
-      <div class="rule-box" id="engineSetupBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
-        <div>
-          <h3 style="font-size:14.5px;margin-bottom:4px;" data-i18n="engine_banner_title">⚡ 1-Click Installer: Bundled Drivers + Permanent Root LaunchDaemon</h3>
-          <p style="font-size:12px;color:#94a3b8;" data-i18n="engine_banner_desc">
-            Install macFUSE 5.5.0, ntfs-3g (Read-Write), e2fsprogs (e2fsck/fuse2fs), and enable /Library/LaunchDaemons/com.mosyans.unimountd.plist so auto-mount on boot and clean unmount on shutdown run permanently without password prompts.
-          </p>
-        </div>
-        <button class="btn btn-primary" id="btnEngineSetup" style="white-space:nowrap;padding:10px 16px;" onclick="runOneClickSetup()" data-i18n="banner_setup_btn">
-          🔐 Install Drivers &amp; Enable Daemon
+      <div class="sidebar-footer">
+        <button class="daemon-pill-card" id="sidebarStatusCard" onclick="switchTab('engines')" title="View Engine & Daemon Status">
+          <span class="status-dot green" id="sidebarStatusDot"></span>
+          <span class="daemon-pill-text" id="sidebarDaemonText" data-i18n="status_loading">Loading system status...</span>
         </button>
       </div>
+    </aside>
 
-      <div class="engine-grid" id="engineGrid"></div>
-    </section>
+    <!-- Main Workspace -->
+    <div class="main-wrapper">
+      <!-- Unified Topbar -->
+      <header class="topbar">
+        <div class="topbar-brand">
+          <div class="brand-logo-wrap">
+            <img class="brand-logo light-logo-only" src="logo_light.png" alt="UniMount">
+            <img class="brand-logo dark-logo-only" src="logo_dark.png" alt="UniMount">
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">UniMount</span>
+            <span class="brand-author">by Mosyans</span>
+          </div>
+        </div>
 
-    <!-- TAB 4: SHUTDOWN GUARD & SAFETY LOGS -->
-    <section id="tab-guard" class="tab-pane">
-      <div class="rule-box">
-        <h3 style="font-size:14px;margin-bottom:8px;" data-i18n="guard_title">🛡️ Boot Auto-Mount &amp; Safe Shutdown Guard Configuration</h3>
-        <div class="form-row">
-          <span data-i18n-html="guard_chk_boot"><strong>Auto-Mount on System Startup (Boot)</strong> — Runs automatically via LaunchDaemon before/during login</span>
-          <input type="checkbox" id="chkBootMount" onchange="saveGlobalToggles()">
+        <div class="topbar-controls">
+          <div class="lang-pill" title="Change Interface Language / Ganti Bahasa">
+            <select id="langSelect" class="lang-select" onchange="setLanguage(this.value)">
+              <option value="en">EN</option>
+              <option value="id">ID</option>
+            </select>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </div>
+
+          <button class="theme-switch-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Toggle Light/Dark Theme">
+            <span class="theme-icon-sun">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4"></circle>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+              </svg>
+            </span>
+            <span class="theme-icon-contrast">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"></path>
+              </svg>
+            </span>
+          </button>
         </div>
-        <div class="form-row">
-          <span data-i18n-html="guard_chk_shutdown"><strong>Safe Auto-Unmount on Restart / Shut Down</strong> — Traps <code>SIGTERM</code> + <code>/bin/sync</code> + <code>ExitTimeOut=45s</code></span>
-          <input type="checkbox" id="chkShutdownUnmount" onchange="saveGlobalToggles()">
+      </header>
+
+      <!-- Scrollable Content -->
+      <main class="content-scroll">
+        <!-- Page Header -->
+        <div class="page-header">
+          <div class="page-title-group">
+            <h1 id="pageTitle" data-i18n="tab_disks">Disks &amp; Partitions</h1>
+            <span class="scan-timestamp" id="lastScanTime">-</span>
+          </div>
+          <div class="page-actions" id="pageActions">
+            <button class="btn btn-primary" onclick="triggerMountAll()" data-i18n="btn_mount_all">Mount All</button>
+            <button class="btn btn-secondary" onclick="triggerUnmountAll()" data-i18n="btn_unmount_all">Safe Unmount</button>
+            <button class="btn btn-icon" onclick="refreshStatus()" title="Refresh Status">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+              </svg>
+            </button>
+          </div>
         </div>
-        <div class="form-row">
-          <span data-i18n-html="guard_chk_antijunk"><strong>Auto-Refresh &amp; Anti-macOS Junk Protection</strong> (Blocks <code>.Spotlight-V100</code>, <code>.Trashes</code>, and <code>._*</code> AppleDouble)</span>
-          <input type="checkbox" id="chkAntiJunk" onchange="saveGlobalToggles()">
+
+        <!-- Dynamic Setup / Reboot Alert Banner -->
+        <div id="setupBanner"></div>
+
+        <!-- TAB 1: DISKS & PARTITIONS -->
+        <section id="tab-disks" class="tab-pane active">
+          <div class="partition-grid" id="partitionList">
+            <div class="empty-card" data-i18n="scanning_partitions">Scanning GPT partitions &amp; Superblock headers...</div>
+          </div>
+        </section>
+
+        <!-- TAB 2: AUTO-MOUNT & NAMING -->
+        <section id="tab-rules" class="tab-pane">
+          <div class="info-banner">
+            <svg class="banner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+            </svg>
+            <div data-i18n-html="rules_banner">
+              <strong>Automatic GParted Sync (GPT UUID Binding):</strong> All rules are bound to the partition's unique <code>GPT UUID</code>. When naming is set to <strong>Auto-Sync with GParted</strong>, renaming partitions in GParted automatically reflects under <code>/Volumes/</code> on next mount.
+            </div>
+          </div>
+          <div class="rules-list" id="rulesContainer"></div>
+        </section>
+
+        <!-- TAB 3: ENGINES & DRIVERS -->
+        <section id="tab-engines" class="tab-pane">
+          <div class="setup-card" id="engineSetupBox">
+            <div class="setup-card-text">
+              <h3 data-i18n="engine_banner_title">1-Click Installer: Bundled Drivers &amp; Root LaunchDaemon</h3>
+              <p data-i18n="engine_banner_desc">
+                Install macFUSE 5.5.0, ntfs-3g (R/W), e2fsprogs (e2fsck/fuse2fs), native fuse-ufs (UFS2 R/W), and enable /Library/LaunchDaemons/com.mosyans.unimountd.plist for passwordless boot auto-mount and safe shutdown.
+              </p>
+            </div>
+            <button class="btn btn-primary" id="btnEngineSetup" onclick="runOneClickSetup()" data-i18n="banner_setup_btn">
+              Install Drivers &amp; Enable Daemon
+            </button>
+          </div>
+
+          <div class="status-pills-wrap" id="statusPills"></div>
+          <div class="engine-grid" id="engineGrid"></div>
+        </section>
+
+        <!-- TAB 4: SAFETY GUARD & LOGS -->
+        <section id="tab-guard" class="tab-pane">
+          <div class="settings-card">
+            <div class="settings-card-header">
+              <h3 data-i18n="guard_title">Boot Auto-Mount &amp; Safe Shutdown Guard</h3>
+            </div>
+            <div class="settings-rows">
+              <label class="toggle-row">
+                <div class="toggle-row-text" data-i18n-html="guard_chk_boot">
+                  <strong>Auto-Mount on System Startup (Boot)</strong>
+                  <span>Runs automatically via LaunchDaemon before/during login</span>
+                </div>
+                <div class="switch-wrap">
+                  <input type="checkbox" id="chkBootMount" onchange="saveGlobalToggles()">
+                  <span class="switch-slider"></span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
+                <div class="toggle-row-text" data-i18n-html="guard_chk_shutdown">
+                  <strong>Safe Auto-Unmount on Restart / Shut Down</strong>
+                  <span>Traps <code>SIGTERM</code> + <code>/bin/sync</code> + <code>ExitTimeOut=45s</code></span>
+                </div>
+                <div class="switch-wrap">
+                  <input type="checkbox" id="chkShutdownUnmount" onchange="saveGlobalToggles()">
+                  <span class="switch-slider"></span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
+                <div class="toggle-row-text" data-i18n-html="guard_chk_antijunk">
+                  <strong>Anti-macOS Junk &amp; Spotlight Protection</strong>
+                  <span>Blocks <code>.Spotlight-V100</code>, <code>.Trashes</code>, and <code>._*</code> AppleDouble files</span>
+                </div>
+                <div class="switch-wrap">
+                  <input type="checkbox" id="chkAntiJunk" onchange="saveGlobalToggles()">
+                  <span class="switch-slider"></span>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div class="log-section">
+            <div class="log-header">
+              <h3 data-i18n="guard_audit_title">Real-Time Audit Log (/var/log/unimountd.log)</h3>
+              <div class="log-actions">
+                <input type="text" id="logFilterInput" class="log-filter-input" placeholder="Filter logs..." oninput="filterLogs()">
+                <button class="btn btn-secondary btn-sm" onclick="refreshStatus()" data-i18n="btn_reload_log">Reload Logs</button>
+                <button class="btn btn-amber btn-sm" onclick="triggerUnmountAll()" data-i18n="btn_simulate_shutdown">Simulate Safe-Unmount</button>
+              </div>
+            </div>
+            <div class="log-console" id="logConsole" data-i18n="log_empty">No logs recorded yet.</div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- In-App macOS Modal Sheet -->
+  <div class="modal-overlay" id="modalOverlay" onclick="if(event.target === this) closeModal()">
+    <div class="modal-sheet" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span class="modal-badge" id="modalBadge">INFO</span>
+          <h3 id="modalTitle">System Information</h3>
         </div>
+        <button class="modal-close-btn" onclick="closeModal()" aria-label="Close">&times;</button>
       </div>
-
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-        <h3 style="font-size:13.5px;" data-i18n="guard_audit_title">📜 Real-Time Audit Log (/var/log/unimountd.log)</h3>
-        <div class="btn-group">
-          <button class="btn" onclick="refreshStatus()" data-i18n="btn_reload_log">↻ Reload Logs</button>
-          <button class="btn btn-amber" onclick="triggerUnmountAll()" data-i18n="btn_simulate_shutdown">🧪 Simulate Safe-Unmount Now</button>
-        </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" onclick="closeModal()" data-i18n="btn_close">Done</button>
       </div>
-      <div class="log-console" id="logConsole" data-i18n="log_empty">No logs recorded yet.</div>
-    </section>
-  </main>
+    </div>
+  </div>
 
   <div class="toast-box" id="toastBox"></div>
 
