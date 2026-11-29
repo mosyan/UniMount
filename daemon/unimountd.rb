@@ -75,6 +75,69 @@ module UniMount
     Process.uid.zero?
   end
 
+  DAEMON_PID_FILE = '/tmp/unimountd.pid'
+  LIVE_STATE_PATHS = [
+    File.join(PROJECT_ROOT, 'app', 'ui', 'live_state.js'),
+    '/Applications/UniMount.app/Contents/Resources/app/ui/live_state.js',
+    '/Users/mosyans/Sites/UniMount/app/ui/live_state.js'
+  ].freeze
+
+  def self.process_alive?(pid)
+    return false if pid.nil? || pid <= 0
+    Process.kill(0, pid)
+    true
+  rescue Errno::EPERM
+    # Process exists and is running, but owned by another user (e.g. root)
+    true
+  rescue Errno::ESRCH
+    false
+  rescue StandardError
+    false
+  end
+
+  def self.detect_daemon_status
+    plist_installed = File.exist?('/Library/LaunchDaemons/com.mosyans.unimountd.plist')
+
+    pid = nil
+    is_root = false
+    if File.exist?(DAEMON_PID_FILE)
+      lines = File.read(DAEMON_PID_FILE).split("\n")
+      cand_pid = lines[0].to_i
+      cand_user = lines[1]
+      if cand_pid > 0 && process_alive?(cand_pid)
+        pid = cand_pid
+        is_root = (cand_user == 'root')
+      end
+    end
+
+    if !pid && File.exist?(SYSTEM_LOG_PATH)
+      begin
+        last_start = `tail -n 50 #{SYSTEM_LOG_PATH} 2>/dev/null | grep -E 'UniMount Daemon \\(unimountd\\) dimulai' | tail -n 1`.strip
+        if last_start =~ /PID:\s*(\d+).*UID:\s*(\d+)/
+          cand_pid = Regexp.last_match(1).to_i
+          cand_uid = Regexp.last_match(2).to_i
+          if cand_pid > 0 && process_alive?(cand_pid)
+            pid = cand_pid
+            is_root = (cand_uid == 0)
+            File.write(DAEMON_PID_FILE, "#{pid}\n#{is_root ? 'root' : 'user'}\n#{Time.now.to_i}") rescue nil
+            File.chmod(0o666, DAEMON_PID_FILE) rescue nil
+          end
+        end
+      rescue StandardError
+      end
+    end
+
+    running = !pid.nil?
+    is_root = true if root?
+
+    {
+      'plist_installed' => plist_installed,
+      'running' => running,
+      'running_as_root' => (running && is_root) || root?,
+      'daemon_pid' => pid || (root? ? Process.pid : nil)
+    }
+  end
+
   def self.log_path
     if root? && File.writable?(File.dirname(SYSTEM_LOG_PATH))
       SYSTEM_LOG_PATH
@@ -181,8 +244,7 @@ module UniMount
     qemu = find_bin(['qemu-system-x86_64'])
     bfs_fuse = find_bin(['bfs_fuse', 'mount_bfs'])
     hv_support = `/usr/sbin/sysctl -n kern.hv_support 2>/dev/null`.strip == '1'
-    daemon_plist = File.exist?('/Library/LaunchDaemons/com.mosyans.unimountd.plist')
-    daemon_running = system('/bin/launchctl list com.mosyans.unimountd >/dev/null 2>&1')
+    daemon_status = detect_daemon_status
 
     {
       'macfuse' => {
@@ -232,9 +294,9 @@ module UniMount
         'description' => "Micro-Linux HVF Bridge & Haiku BFS Engine (Hardware HVF: #{hv_support ? 'Aktif' : 'Nonaktif'})"
       },
       'system_daemon' => {
-        'plist_installed' => daemon_plist,
-        'running' => daemon_running,
-        'running_as_root' => root?
+        'plist_installed' => daemon_status['plist_installed'],
+        'running' => daemon_status['running'],
+        'running_as_root' => daemon_status['running_as_root']
       }
     }
   end
@@ -475,9 +537,14 @@ module UniMount
     ioreg_map = fetch_ioreg_gpt_metadata
     active_mounts = fetch_active_mounts
 
-    list_json, = Open3.capture2('/bin/sh', '-c', '/usr/sbin/diskutil list -plist | /usr/bin/plutil -convert json -o - -')
-    list_data = JSON.parse(list_json)
-    all_bsd = list_data['AllDisks'] || []
+    list_json, st_list = Open3.capture2('/bin/sh', '-c', '/usr/sbin/diskutil list -plist 2>/dev/null | /usr/bin/plutil -convert json -o - - 2>/dev/null')
+    list_data = (JSON.parse(list_json) rescue {}) || {}
+    all_bsd = (list_data.is_a?(Hash) ? list_data['AllDisks'] : nil) || []
+
+    # Fallback to /dev/disk* if diskutil list returned nothing
+    if all_bsd.empty?
+      all_bsd = (Dir.glob('/dev/disk*s*') rescue []).map { |p| File.basename(p) }.sort
+    end
 
     partitions = []
 
@@ -493,10 +560,8 @@ module UniMount
       # Fast-skip EFI, APFS container, and all Swap/Boot slices via IORegistry GUID
       next if IGNORED_GPT_KINDS.include?(gpt_kind)
 
-      info_json, st = Open3.capture2('/bin/sh', '-c', "/usr/sbin/diskutil info -plist #{bsd} | /usr/bin/plutil -convert json -o - -")
-      next unless st.success?
-
-      info = JSON.parse(info_json)
+      info_json, st = Open3.capture2('/bin/sh', '-c', "/usr/sbin/diskutil info -plist #{bsd} 2>/dev/null | /usr/bin/plutil -convert json -o - - 2>/dev/null")
+      info = (st.success? ? (JSON.parse(info_json) rescue {}) : {}) || {}
       content_type = info['Content'].to_s
       content_lower = content_type.downcase
       fs_type_diskutil = info['FilesystemType'].to_s.downcase
@@ -1311,6 +1376,9 @@ module UniMount
     log('INFO', "UniMount Daemon (unimountd) dimulai (PID: #{Process.pid}, UID: #{Process.uid})")
     log('INFO', '=================================================================')
 
+    File.write(DAEMON_PID_FILE, "#{Process.pid}\n#{root? ? 'root' : 'user'}\n#{Time.now.to_i}") rescue nil
+    File.chmod(0o666, DAEMON_PID_FILE) rescue nil
+
     # Perform Startup Auto-Mount in a background thread ONLY when running as Root LaunchDaemon
     if root?
       Thread.new do
@@ -1336,6 +1404,7 @@ module UniMount
       next if shutting_down
 
       shutting_down = true
+      File.delete(DAEMON_PID_FILE) rescue nil
       log('INFO', "[SHUTDOWN-GUARD] Menerima sinyal #{sig} dari sistem/launchd!")
       begin
         unmount_all_managed(shutdown_mode: true)
@@ -1389,11 +1458,12 @@ module UniMount
   def self.handle_action(action, payload = {})
     case action
     when 'status'
+      daemon_status = detect_daemon_status
       cfg = load_config
       {
         success: true,
-        daemon_pid: Process.pid,
-        running_as_root: root?,
+        daemon_pid: daemon_status['daemon_pid'] || Process.pid,
+        running_as_root: daemon_status['running_as_root'],
         timestamp: Time.now.iso8601,
         config: cfg,
         engines: detect_engines,
@@ -1500,11 +1570,29 @@ module UniMount
     state = handle_action('status')
     state[:last_event] = last_event if last_event
     js_content = "window.__UNIMOUNT_RECEIVE_STATE__(#{JSON.generate(state)});\n"
-    tmp_path = "#{LIVE_STATE_JS_PATH}.tmp.#{Process.pid}"
-    File.write(tmp_path, js_content)
-    File.chmod(0o666, tmp_path) rescue nil
-    FileUtils.mv(tmp_path, LIVE_STATE_JS_PATH)
-    File.chmod(0o666, LIVE_STATE_JS_PATH) rescue nil
+
+    targets = LIVE_STATE_PATHS.select do |path|
+      dir = File.dirname(path)
+      Dir.exist?(dir)
+    end.uniq
+
+    targets.each do |target_path|
+      begin
+        if File.exist?(target_path) && File.writable?(target_path)
+          File.write(target_path, js_content)
+          File.chmod(0o666, target_path) rescue nil
+        else
+          tmp_path = "/tmp/unimount_live_#{Process.pid}_#{rand(10000)}.tmp"
+          File.write(tmp_path, js_content)
+          File.chmod(0o666, tmp_path) rescue nil
+          (FileUtils.cp(tmp_path, target_path) rescue FileUtils.mv(tmp_path, target_path)) rescue nil
+          File.chmod(0o666, target_path) rescue nil
+          File.delete(tmp_path) rescue nil
+        end
+      rescue StandardError => e
+        log('WARN', "Gagal menulis live_state.js ke #{target_path}: #{e.message}")
+      end
+    end
     state
   rescue StandardError => e
     log('WARN', "Gagal menulis live_state.js: #{e.message}")

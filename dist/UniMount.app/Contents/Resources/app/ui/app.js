@@ -99,8 +99,13 @@ function renderHeaderStatus(data) {
   const fuse2fsOk = eng.ext4_engine && eng.ext4_engine.fuse2fs_binary;
   const hvOk = eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready;
 
+  const daemonActive = Boolean(
+    data.running_as_root === true || 
+    (sys && (sys.running === true || sys.running_as_root === true))
+  );
+
   const pills = [];
-  if (data.running_as_root || sys.running) {
+  if (daemonActive) {
     pills.push(`<span class="pill"><span class="dot green"></span> ${t('status_root_daemon')}</span>`);
   } else {
     pills.push(`<span class="pill"><span class="dot amber"></span> ${t('status_user_mode')}</span>`);
@@ -120,7 +125,6 @@ function renderHeaderStatus(data) {
 
   const banner = document.getElementById('setupBanner');
   const engineSetupBox = document.getElementById('engineSetupBox');
-  const daemonActive = data.running_as_root === true || (sys && sys.running === true);
 
   if (!daemonActive || !macfuseOk || !sys.plist_installed) {
     banner.innerHTML = `

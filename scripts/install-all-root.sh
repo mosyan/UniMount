@@ -88,4 +88,20 @@ chmod 644 "$PLIST_DST"
 
 /bin/launchctl bootstrap system "$PLIST_DST" 2>/dev/null || /bin/launchctl load -w "$PLIST_DST"
 log_msg "Root LaunchDaemon (com.mosyans.unimountd) telah aktif permanen!"
+
+# Allow LaunchDaemon a moment to spawn and sync live_state.js
+sleep 1
+DAEMON_PID=$(/usr/bin/pgrep -f 'unimountd\.rb --daemon' | head -n 1 || true)
+if [ -n "$DAEMON_PID" ]; then
+    echo -e "$DAEMON_PID\nroot\n$(date +%s)" > /tmp/unimountd.pid
+    chmod 666 /tmp/unimountd.pid || true
+fi
+
+/usr/bin/ruby "$PROJECT_ROOT/daemon/unimountd.rb" write-state >/dev/null 2>&1 || true
+
+if [ -d "/Applications/UniMount.app/Contents/Resources/app/ui" ]; then
+    cp -f "$PROJECT_ROOT/app/ui/live_state.js" "/Applications/UniMount.app/Contents/Resources/app/ui/live_state.js" 2>/dev/null || true
+    chmod 666 "/Applications/UniMount.app/Contents/Resources/app/ui/live_state.js" 2>/dev/null || true
+fi
+
 exit 0
