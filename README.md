@@ -104,7 +104,18 @@ sequenceDiagram
 
 ## 🚀 Getting Started
 
-### Prerequisites
+### 📦 Downloads (Pre-built Releases)
+
+Download the latest ready-to-use release from GitHub Releases:
+
+| Package Format | Filename | Target Audience | Description |
+| :--- | :--- | :--- | :--- |
+| **Disk Image (DMG)** | `UniMount-1.0.0.dmg` | Standard macOS Users | Drag-and-drop bundle with embedded offline drivers and in-app driver setup wizard. |
+| **macOS Installer (PKG)** | `UniMount-1.0.0.pkg` | Beginners & Automated Setup | Standard Apple installer with automatic root driver linking and LaunchDaemon registration. |
+
+---
+
+### Building from Source & Developer Setup
 
 - **macOS:** macOS Monterey (12.x) or later (`x86_64` or `arm64`)
 - **FUSE Runtime:** [macFUSE](https://osxfuse.github.io/) 4.x or 5.x installed
