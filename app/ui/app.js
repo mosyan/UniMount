@@ -776,5 +776,5 @@ window.addEventListener('DOMContentLoaded', () => {
   setLanguage(savedLang);
   switchTab('disks');
   refreshStatus();
-  setInterval(refreshStatus, 6000);
+  setInterval(refreshStatus, 10000);
 });

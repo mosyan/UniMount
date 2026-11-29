@@ -28,16 +28,45 @@ const DAEMON_SCRIPT = PROJECT_ROOT + '/daemon/unimountd.rb';
 const UI_HTML_PATH = PROJECT_ROOT + '/app/ui/index.html';
 const CMD_TMP_FILE = '/tmp/unimount_ui_cmd.json';
 
-function syncStateFromDaemonOrLocal() {
-  // Prefer Root LaunchDaemon on 127.0.0.1:19845 with 15s timeout; fallback to local script
-  $.system("/usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1");
+let syncInFlight = false;
+
+function runAsyncShell(cmd, onDone) {
+  try {
+    const task = $.NSTask.alloc.init;
+    task.setLaunchPath($('/bin/sh'));
+    task.setArguments($(['-c', cmd]));
+    task.setStandardOutput($.NSFileHandle.fileHandleWithNullDevice);
+    task.setStandardError($.NSFileHandle.fileHandleWithNullDevice);
+    task.setTerminationHandler(function(t) {
+      if (onDone) {
+        $.NSOperationQueue.mainQueue.addOperationWithBlock(function() {
+          onDone(t.terminationStatus);
+        });
+      }
+    });
+    task.launch;
+  } catch (e) {
+    if (onDone) onDone(-1);
+  }
 }
 
-function sendCmdToDaemonOrLocal(cmdFile) {
-  $.system("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1");
+function syncStateFromDaemonOrLocal(onDone) {
+  if (syncInFlight) {
+    if (onDone) onDone();
+    return;
+  }
+  syncInFlight = true;
+  const cmd = "/usr/bin/curl -sf --max-time 8 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1";
+  runAsyncShell(cmd, function() {
+    syncInFlight = false;
+    if (onDone) onDone();
+  });
 }
 
-syncStateFromDaemonOrLocal();
+function sendCmdToDaemonOrLocal(cmdFile, onDone) {
+  const cmd = "/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1";
+  runAsyncShell(cmd, onDone);
+}
 
 const app = $.NSApplication.sharedApplication;
 app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
@@ -95,6 +124,11 @@ webView.loadFileURLAllowingReadAccessToURL(fileURL, dirURL);
 
 mainWindow.setContentView(webView);
 
+// Kick off initial non-blocking state sync after window displays immediately
+syncStateFromDaemonOrLocal(function() {
+  webView.evaluateJavaScriptCompletionHandler($('if (typeof refreshStatus === "function") refreshStatus();'), null);
+});
+
 let tickCounter = 0;
 let busyExecuting = false;
 
@@ -105,41 +139,45 @@ ObjC.registerSubclass({
     'pollBridgeTimer:': {
       types: ['void', ['id']],
       implementation: function(timer) {
-        if (busyExecuting) return;
-        const currentTitle = ObjC.unwrap(webView.title) || '';
-        if (currentTitle.indexOf('CMD:') === 0) {
-          busyExecuting = true;
-          const cmdJson = currentTitle.substring(4);
-          webView.evaluateJavaScriptCompletionHandler($("document.title = 'UniMount by Mosyans';"), null);
+        if (!busyExecuting) {
+          const currentTitle = ObjC.unwrap(webView.title) || '';
+          if (currentTitle.indexOf('CMD:') === 0) {
+            busyExecuting = true;
+            const cmdJson = currentTitle.substring(4);
+            webView.evaluateJavaScriptCompletionHandler($("document.title = 'UniMount by Mosyans';"), null);
 
-          // Parse {id, action, payload} and flatten for HTTP API or exec-file
-          let flattened = cmdJson;
-          try {
-            const parsed = JSON.parse(cmdJson);
-            const merged = Object.assign({}, parsed.payload || {}, {
-              id: parsed.payload && parsed.payload.id ? parsed.payload.id : parsed.id,
-              req_id: parsed.id,
-              action: parsed.action,
-              payload: parsed.payload || {}
+            let flattened = cmdJson;
+            try {
+              const parsed = JSON.parse(cmdJson);
+              const merged = Object.assign({}, parsed.payload || {}, {
+                id: parsed.payload && parsed.payload.id ? parsed.payload.id : parsed.id,
+                req_id: parsed.id,
+                action: parsed.action,
+                payload: parsed.payload || {}
+              });
+              flattened = JSON.stringify(merged);
+            } catch (e) {}
+
+            const nsStr = $(flattened);
+            nsStr.writeToFileAtomicallyEncodingError($(CMD_TMP_FILE), true, $.NSUTF8StringEncoding, null);
+            sendCmdToDaemonOrLocal(CMD_TMP_FILE, function() {
+              syncStateFromDaemonOrLocal(function() {
+                webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+                busyExecuting = false;
+              });
             });
-            flattened = JSON.stringify(merged);
-          } catch (e) {}
-
-          const nsStr = $(flattened);
-          nsStr.writeToFileAtomicallyEncodingError($(CMD_TMP_FILE), true, $.NSUTF8StringEncoding, null);
-          sendCmdToDaemonOrLocal(CMD_TMP_FILE);
-          syncStateFromDaemonOrLocal();
-
-          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
-          busyExecuting = false;
-          return;
+            return;
+          }
         }
 
         tickCounter++;
-        updateDockIconForTheme();
         if (tickCounter % 20 === 0) {
-          syncStateFromDaemonOrLocal();
-          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          updateDockIconForTheme();
+        }
+        if (tickCounter % 48 === 0 && !busyExecuting) {
+          syncStateFromDaemonOrLocal(function() {
+            webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          });
         }
       }
     },
@@ -153,31 +191,36 @@ ObjC.registerSubclass({
     'mountAllAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        $.system("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1");
-        syncStateFromDaemonOrLocal();
-        webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
         mainWindow.makeKeyAndOrderFront(null);
+        runAsyncShell("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1", function() {
+          syncStateFromDaemonOrLocal(function() {
+            webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          });
+        });
       }
     },
     'unmountAllAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        $.system("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1");
-        syncStateFromDaemonOrLocal();
-        webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        runAsyncShell("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1", function() {
+          syncStateFromDaemonOrLocal(function() {
+            webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          });
+        });
       }
     },
     'refreshAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        syncStateFromDaemonOrLocal();
-        webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        syncStateFromDaemonOrLocal(function() {
+          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        });
       }
     },
     'openVolumesAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        $.system('/usr/bin/open /Volumes');
+        runAsyncShell('/usr/bin/open /Volumes');
       }
     },
     'showDisksTab:': {

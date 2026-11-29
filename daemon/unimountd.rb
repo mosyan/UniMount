@@ -227,12 +227,20 @@ module UniMount
     nil
   end
 
-  def self.detect_engines
+  def self.detect_engines(force_refresh: false)
+    if !force_refresh && @engines_cache && @engines_cache_at && (Time.now - @engines_cache_at) < 45
+      return @engines_cache
+    end
+
     macfuse_fs = Dir.exist?('/Library/Filesystems/macfuse.fs') || Dir.exist?('/Library/Filesystems/osxfuse.fs')
-    macfuse_kext_loaded = macfuse_fs && system('/usr/sbin/kextstat 2>/dev/null | grep -qi fuse')
+    macfuse_kext_loaded = macfuse_fs && (
+      File.exist?('/dev/macfuse0') ||
+      system('/sbin/mount 2>/dev/null | grep -qi macfuse') ||
+      system('/usr/sbin/kextstat -b io.macfuse.filesystems.macfuse 2>/dev/null | grep -qi macfuse')
+    )
     if macfuse_fs && !macfuse_kext_loaded && root? && File.executable?('/Library/Filesystems/macfuse.fs/Contents/Resources/load_macfuse')
       system('/Library/Filesystems/macfuse.fs/Contents/Resources/load_macfuse', out: File::NULL, err: File::NULL)
-      macfuse_kext_loaded = system('/usr/sbin/kextstat 2>/dev/null | grep -qi fuse')
+      macfuse_kext_loaded = File.exist?('/dev/macfuse0') || system('/usr/sbin/kextstat -b io.macfuse.filesystems.macfuse 2>/dev/null | grep -qi macfuse')
     end
     ntfs3g = find_bin(['ntfs-3g'])
     ntfsprobe = find_bin(['ntfs-3g.probe'])
@@ -307,7 +315,10 @@ module UniMount
         'running' => daemon_status['running'],
         'running_as_root' => daemon_status['running_as_root']
       }
-    }
+    }.tap do |res|
+      @engines_cache = res
+      @engines_cache_at = Time.now
+    end
   end
 
   # ---------------------------------------------------------------------------
@@ -550,11 +561,31 @@ module UniMount
     list_data = (JSON.parse(list_json) rescue {}) || {}
     all_bsd = (list_data.is_a?(Hash) ? list_data['AllDisks'] : nil) || []
 
+    plist_part_map = {}
+    ((list_data.is_a?(Hash) ? list_data['AllDisksAndPartitions'] : nil) || []).each do |disk_obj|
+      (disk_obj['Partitions'] || []).each do |part_obj|
+        dev_id = part_obj['DeviceIdentifier']
+        plist_part_map[dev_id] = part_obj if dev_id
+      end
+    end
+
+    df_map = {}
+    df_all, df_all_st = Open3.capture2('/bin/df', '-k')
+    if df_all_st.success?
+      df_all.lines.drop(1).each do |line|
+        cols = line.strip.split(/\s+/)
+        next if cols.size < 6
+        mp = cols[8..-1]&.join(' ') || cols.last
+        df_map[mp] = cols[3].to_i * 1024 if mp
+      end
+    end
+
     # Fallback to /dev/disk* if diskutil list returned nothing
     if all_bsd.empty?
       all_bsd = (Dir.glob('/dev/disk*s*') rescue []).map { |p| File.basename(p) }.sort
     end
 
+    @raw_sb_cache ||= {}
     partitions = []
 
     all_bsd.each do |bsd|
@@ -569,8 +600,11 @@ module UniMount
       # Fast-skip EFI, APFS container, and all Swap/Boot slices via IORegistry GUID
       next if IGNORED_GPT_KINDS.include?(gpt_kind)
 
-      info_json, st = Open3.capture2('/bin/sh', '-c', "/usr/sbin/diskutil info -plist #{bsd} 2>/dev/null | /usr/bin/plutil -convert json -o - - 2>/dev/null")
-      info = (st.success? ? (JSON.parse(info_json) rescue {}) : {}) || {}
+      info = plist_part_map[bsd]
+      unless info
+        info_json, st = Open3.capture2('/bin/sh', '-c', "/usr/sbin/diskutil info -plist #{bsd} 2>/dev/null | /usr/bin/plutil -convert json -o - - 2>/dev/null")
+        info = (st.success? ? (JSON.parse(info_json) rescue {}) : {}) || {}
+      end
       content_type = info['Content'].to_s
       content_lower = content_type.downcase
       fs_type_diskutil = info['FilesystemType'].to_s.downcase
@@ -587,11 +621,17 @@ module UniMount
 
       # 2. Filter out partitions smaller than 2 GB (prevent listing small recovery/MSR/firmware slices)
       mount_entry = active_mounts[bsd]
-      is_mounted = !mount_entry.nil? || info['Mounted'] == true
+      is_mounted = !mount_entry.nil? || info['Mounted'] == true || !info['MountPoint'].to_s.empty?
       next if size_bytes < MIN_LISTABLE_SIZE_BYTES && !is_mounted
 
-      # Inspect raw superblock if root or readable
-      raw_sb = inspect_raw_superblock(bsd)
+      # Inspect raw superblock if root or readable (cached for 60s)
+      sb_entry = @raw_sb_cache[bsd]
+      if sb_entry && (Time.now - sb_entry[:at]) < 60
+        raw_sb = sb_entry[:data]
+      else
+        raw_sb = inspect_raw_superblock(bsd)
+        @raw_sb_cache[bsd] = { data: raw_sb, at: Time.now }
+      end
 
       # Determine exact filesystem type
       detected_fs = if raw_sb && raw_sb[:fs]
@@ -654,12 +694,7 @@ module UniMount
 
       free_bytes = info['FreeSpace'] || 0
       if is_mounted && !mount_point.empty? && free_bytes.zero?
-        df_out, df_st = Open3.capture2('/bin/df', '-k', mount_point)
-        if df_st.success? && (df_line = df_out.lines[1])
-          cols = df_line.strip.split(/\s+/)
-          avail_kb = cols[3].to_i
-          free_bytes = avail_kb * 1024 if avail_kb.positive?
-        end
+        free_bytes = df_map[mount_point] || 0
       end
 
       part_hash = {
