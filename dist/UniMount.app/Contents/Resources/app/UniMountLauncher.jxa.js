@@ -29,12 +29,12 @@ const UI_HTML_PATH = PROJECT_ROOT + '/app/ui/index.html';
 const CMD_TMP_FILE = '/tmp/unimount_ui_cmd.json';
 
 function syncStateFromDaemonOrLocal() {
-  // Prefer Root LaunchDaemon on 127.0.0.1:19845 if running; fallback to local script
-  $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1");
+  // Prefer Root LaunchDaemon on 127.0.0.1:19845 with 15s timeout; fallback to local script
+  $.system("/usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1");
 }
 
 function sendCmdToDaemonOrLocal(cmdFile) {
-  $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1");
+  $.system("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1");
 }
 
 syncStateFromDaemonOrLocal();
@@ -147,7 +147,7 @@ ObjC.registerSubclass({
     'mountAllAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1");
+        $.system("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1");
         syncStateFromDaemonOrLocal();
         webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
         mainWindow.makeKeyAndOrderFront(null);
@@ -156,7 +156,7 @@ ObjC.registerSubclass({
     'unmountAllAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        $.system("/usr/bin/curl -sf -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1");
+        $.system("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1");
         syncStateFromDaemonOrLocal();
         webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
       }

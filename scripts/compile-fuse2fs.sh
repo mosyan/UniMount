@@ -11,6 +11,4 @@ if [ -x "$VENDOR_FUSE2FS" ]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [COMPILER] SUKSES! /usr/local/sbin/fuse2fs (EXT4 Read-Write) berhasil dipasang." | tee -a "$LOG_FILE"
 fi
 
-# Trigger launchd KeepAlive respawn of unimountd in background after 0.5s so it loads latest unimountd.rb
-(sleep 0.5 && pkill -9 -f "unimountd.rb --daemon") >/dev/null 2>&1 &
 exit 0
