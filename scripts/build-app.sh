@@ -72,16 +72,8 @@ echo -n "APPL????" > "$DIST_APP/Contents/PkgInfo"
 if [ -w "/Applications" ]; then
     rm -rf "$APPLICATIONS_APP"
     cp -R "$DIST_APP" "$APPLICATIONS_APP"
-
-    # Stamp custom icon attribute via Cocoa NSWorkspace
-    if [ -f "$PROJECT_ROOT/app/resources/AppIcon.icns" ]; then
-        /usr/bin/osascript -l JavaScript -e '
-            ObjC.import("Cocoa");
-            const ws = $.NSWorkspace.sharedWorkspace;
-            const img = $.NSImage.alloc.initWithContentsOfFile("'"$PROJECT_ROOT/app/resources/AppIcon.icns"'");
-            if (img) ws.setIconForFileOptions(img, "/Applications/'"$APP_NAME"'", 0);
-        ' 2>/dev/null || true
-    fi
+    touch "$APPLICATIONS_APP"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APPLICATIONS_APP" 2>/dev/null || true
     echo "[OK] UniMount.app berhasil dipasang di $APPLICATIONS_APP"
 else
     echo "[OK] UniMount.app berhasil dibuat di $DIST_APP"
