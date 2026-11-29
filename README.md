@@ -225,6 +225,23 @@ UniMount/
 
 ---
 
+## 🎗️ Credits & Upstream Engines
+
+UniMount is built upon the foundational work of the open-source filesystem and virtualization community. We gratefully acknowledge and credit the following upstream projects, drivers, and libraries:
+
+| Project / Library | Role in UniMount | Upstream Maintainers | License |
+| :--- | :--- | :--- | :--- |
+| **[macFUSE](https://osxfuse.github.io/)** | VFS Kernel Extension & Userspace Bridge | Benjamin Fleischer & osxfuse Contributors | BSD-like / LGPL |
+| **[ntfs-3g](https://github.com/tuxera/ntfs-3g)** | Third-Generation Read-Write NTFS Driver & `ntfsprogs` | Tuxera, Jean-Pierre André, Erik Larsson | GPLv2 / LGPLv2 |
+| **[e2fsprogs & fuse2fs](https://github.com/tytso/e2fsprogs)** | EXT2/3/4 Tools, Superblock Inspector & FUSE Driver | Theodore Ts'o & Ext4 Community | GPLv2 / LGPLv2 |
+| **[OpenZFS on OS X](https://openzfsonosx.org/)** | Native ZFS Pool Kernel Engine (`zpool` / `zfs`) | Jörgen Lundman & OpenZFS Community | CDDL 1.0 |
+| **[QEMU](https://www.qemu.org/)** | Micro-Linux HVF Bridge Virtualization Engine | Fabrice Bellard & QEMU Contributors | GPLv2 |
+| **Apple WebKit & Cocoa / JXA** | Native Control Center GUI & Runtime Bridge | Apple Inc. | Apple / BSD |
+
+All third-party trademarks, driver binaries, and project names remain the property of their respective owners.
+
+---
+
 ## 📄 License
 
 This project is licensed under the terms of the MIT License. See [LICENSE](LICENSE) for details.
