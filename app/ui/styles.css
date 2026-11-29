@@ -50,12 +50,23 @@ body {
   gap: 12px;
 }
 
+.brand-logo-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .brand-logo-img {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
   object-fit: contain;
-  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s ease;
+}
+
+.brand-logo-img:hover {
+  transform: scale(1.05);
 }
 
 .brand-logo {

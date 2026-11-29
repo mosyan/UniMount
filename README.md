@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="app/ui/logo.png" alt="UniMount Logo" width="220" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="app/ui/logo_dark.png">
+    <img src="app/ui/logo_light.png" alt="UniMount Logo" width="220" />
+  </picture>
 </p>
 
 <h1 align="center">UniMount</h1>

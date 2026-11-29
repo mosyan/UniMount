@@ -12,9 +12,9 @@ rm -rf "$DIST_APP"
 mkdir -p "$DIST_APP/Contents/MacOS"
 mkdir -p "$DIST_APP/Contents/Resources"
 
-# Copy AppIcon.icns
-if [ -f "$PROJECT_ROOT/app/resources/AppIcon.icns" ]; then
-    cp "$PROJECT_ROOT/app/resources/AppIcon.icns" "$DIST_APP/Contents/Resources/AppIcon.icns"
+# Copy AppIcon ICNS variants (default light + dark mode variant)
+if [ -d "$PROJECT_ROOT/app/resources" ]; then
+    cp "$PROJECT_ROOT/app/resources"/AppIcon*.icns "$DIST_APP/Contents/Resources/" 2>/dev/null || true
 fi
 
 # Create executable launcher inside UniMount.app

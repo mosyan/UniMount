@@ -21,12 +21,26 @@ syncStateFromDaemonOrLocal();
 const app = $.NSApplication.sharedApplication;
 app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
 
-// Set native Dock icon dynamically at runtime
-const iconPath = PROJECT_ROOT + '/app/resources/AppIcon.icns';
-const iconImg = $.NSImage.alloc.initWithContentsOfFile($(iconPath));
-if (iconImg) {
-  app.setApplicationIconImage(iconImg);
+// Dynamic Theme-Aware Dock Icon (Default Light, Dark if OS Host Theme is Dark)
+let lastKnownTheme = '';
+function updateDockIconForTheme() {
+  try {
+    const style = $.NSUserDefaults.standardUserDefaults.stringForKey($('AppleInterfaceStyle'));
+    const isDark = !style.isNil() && ObjC.unwrap(style) === 'Dark';
+    const currentTheme = isDark ? 'dark' : 'light';
+    if (currentTheme === lastKnownTheme) return;
+    lastKnownTheme = currentTheme;
+
+    const iconName = isDark ? 'AppIcon_dark.icns' : 'AppIcon_light.icns';
+    const iconPath = PROJECT_ROOT + '/app/resources/' + iconName;
+    const iconImg = $.NSImage.alloc.initWithContentsOfFile($(iconPath));
+    if (iconImg) {
+      app.setApplicationIconImage(iconImg);
+    }
+  } catch(e) {}
 }
+
+updateDockIconForTheme();
 
 const frame = $.NSMakeRect(0, 0, 1080, 740);
 const styleMask = $.NSWindowStyleMaskTitled |
@@ -95,6 +109,7 @@ ObjC.registerSubclass({
         }
 
         tickCounter++;
+        updateDockIconForTheme();
         if (tickCounter % 20 === 0) {
           syncStateFromDaemonOrLocal();
           webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);

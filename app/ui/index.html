@@ -9,7 +9,10 @@
   <!-- Header -->
   <header class="app-header">
     <div class="brand-box">
-      <img class="brand-logo-img" src="logo.png" alt="UniMount Logo">
+      <picture class="brand-logo-box">
+        <source srcset="logo_dark.png" media="(prefers-color-scheme: dark)">
+        <img class="brand-logo-img" src="logo_light.png" alt="UniMount Logo">
+      </picture>
       <div class="brand-title">
         <h1>UniMount <span style="font-weight:400;font-size:13px;color:#60a5fa;">by Mosyans</span></h1>
         <p>Universal Auto-Mount (NTFS • EXT4 • ZFS • Btrfs • Haiku BFS) &amp; Safe Shutdown Guard</p>
