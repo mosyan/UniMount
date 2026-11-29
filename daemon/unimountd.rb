@@ -810,18 +810,13 @@ module UniMount
         FileUtils.touch(no_log) unless File.exist?(no_log)
       end
 
-      # B. Block Finder .Trashes folder by creating a read-only dummy file
-      trashes = File.join(mount_point, '.Trashes')
-      if File.writable?(mount_point) && !File.exist?(trashes)
-        FileUtils.touch(trashes) rescue nil
-        File.chmod(0o000, trashes) rescue nil
-      end
-
-      # C. Block .TemporaryItems folder by creating a read-only dummy file
-      temp_items = File.join(mount_point, '.TemporaryItems')
-      if File.writable?(mount_point) && !File.exist?(temp_items)
-        FileUtils.touch(temp_items) rescue nil
-        File.chmod(0o000, temp_items) rescue nil
+      # Clean up any legacy 0000 dummy files that broke Finder file copy & trash
+      ['.TemporaryItems', '.Trashes'].each do |item|
+        path = File.join(mount_point, item)
+        if File.exist?(path) && !File.directory?(path)
+          File.chmod(0o666, path) rescue nil
+          File.delete(path) rescue nil
+        end
       end
     end
   rescue StandardError => e
@@ -1018,7 +1013,9 @@ module UniMount
         effective_mode,
         'local',
         'allow_other',
-        'noappledouble',
+        'auto_xattr',
+        'defer_permissions',
+        'negative_vncache',
         'windows_names',
         "volname=#{vol_name}"
       ]
@@ -1103,7 +1100,9 @@ module UniMount
           'fakeroot',
           'allow_other',
           'local',
-          'noappledouble',
+          'auto_xattr',
+          'defer_permissions',
+          'negative_vncache',
           "volname=#{vol_name}"
         ]
         spawn_res = spawn_fuse_foreground([fuse2fs, dev, mount_point, '-f', '-o', opts.join(',')], bsd)
