@@ -161,10 +161,55 @@ ObjC.registerSubclass({
         webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
       }
     },
+    'refreshAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        syncStateFromDaemonOrLocal();
+        webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+      }
+    },
     'openVolumesAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
         $.system('/usr/bin/open /Volumes');
+      }
+    },
+    'showDisksTab:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+        webView.evaluateJavaScriptCompletionHandler($("switchTab('disks');"), null);
+      }
+    },
+    'showRulesTab:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+        webView.evaluateJavaScriptCompletionHandler($("switchTab('rules');"), null);
+      }
+    },
+    'showEnginesTab:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+        webView.evaluateJavaScriptCompletionHandler($("switchTab('engines');"), null);
+      }
+    },
+    'showLogsTab:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+        webView.evaluateJavaScriptCompletionHandler($("switchTab('guard');"), null);
+      }
+    },
+    'showAboutAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        app.orderFrontStandardAboutPanel(null);
       }
     },
     'quitAppAction:': {
@@ -200,6 +245,101 @@ ObjC.registerSubclass({
 const delegate = $.UniMountAppDelegate.alloc.init;
 app.setDelegate(delegate);
 mainWindow.setDelegate(delegate);
+
+// Setup Professional macOS System Menu Bar
+function setupApplicationMenuBar() {
+  const mainMenu = $.NSMenu.alloc.init;
+
+  // 1. UniMount App Menu
+  const appMenuItem = $.NSMenuItem.alloc.init;
+  const appMenu = $.NSMenu.alloc.initWithTitle($('UniMount'));
+  
+  const aboutItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('About UniMount'), 'showAboutAction:', '');
+  aboutItem.setTarget(delegate);
+  appMenu.addItem(aboutItem);
+  appMenu.addItem($.NSMenuItem.separatorItem);
+
+  const hideItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Hide UniMount'), 'hide:', 'h');
+  appMenu.addItem(hideItem);
+  const hideOthersItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Hide Others'), 'hideOtherApplications:', '');
+  appMenu.addItem(hideOthersItem);
+  const showAllItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Show All'), 'unhideAllApplications:', '');
+  appMenu.addItem(showAllItem);
+  appMenu.addItem($.NSMenuItem.separatorItem);
+
+  const quitItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Quit UniMount'), 'quitAppAction:', 'q');
+  quitItem.setTarget(delegate);
+  appMenu.addItem(quitItem);
+
+  appMenuItem.setSubmenu(appMenu);
+  mainMenu.addItem(appMenuItem);
+
+  // 2. File Menu
+  const fileMenuItem = $.NSMenuItem.alloc.init;
+  const fileMenu = $.NSMenu.alloc.initWithTitle($('File'));
+  
+  const refreshItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Refresh Disks & Mount Status'), 'refreshAction:', 'r');
+  refreshItem.setTarget(delegate);
+  fileMenu.addItem(refreshItem);
+  fileMenu.addItem($.NSMenuItem.separatorItem);
+
+  const mountItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Mount All Partitions (Read-Write)'), 'mountAllAction:', 'm');
+  mountItem.setTarget(delegate);
+  fileMenu.addItem(mountItem);
+
+  const unmountItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Safe Unmount All (Sync & Flush)'), 'unmountAllAction:', 'u');
+  unmountItem.setTarget(delegate);
+  fileMenu.addItem(unmountItem);
+  fileMenu.addItem($.NSMenuItem.separatorItem);
+
+  const openVolItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Open /Volumes in Finder'), 'openVolumesAction:', 'o');
+  openVolItem.setTarget(delegate);
+  fileMenu.addItem(openVolItem);
+  fileMenu.addItem($.NSMenuItem.separatorItem);
+
+  const closeWinItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Close Window'), 'performClose:', 'w');
+  fileMenu.addItem(closeWinItem);
+
+  fileMenuItem.setSubmenu(fileMenu);
+  mainMenu.addItem(fileMenuItem);
+
+  // 3. View Menu (Quick Jump to Tabs)
+  const viewMenuItem = $.NSMenuItem.alloc.init;
+  const viewMenu = $.NSMenu.alloc.initWithTitle($('View'));
+
+  const viewDisks = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Disks & Partitions'), 'showDisksTab:', '1');
+  viewDisks.setTarget(delegate);
+  viewMenu.addItem(viewDisks);
+
+  const viewRules = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Auto-Mount & Rules'), 'showRulesTab:', '2');
+  viewRules.setTarget(delegate);
+  viewMenu.addItem(viewRules);
+
+  const viewEngines = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Multi-Engine & Drivers'), 'showEnginesTab:', '3');
+  viewEngines.setTarget(delegate);
+  viewMenu.addItem(viewEngines);
+
+  const viewLogs = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Shutdown Guard & Logs'), 'showLogsTab:', '4');
+  viewLogs.setTarget(delegate);
+  viewMenu.addItem(viewLogs);
+
+  viewMenuItem.setSubmenu(viewMenu);
+  mainMenu.addItem(viewMenuItem);
+
+  // 4. Window Menu
+  const winMenuItem = $.NSMenuItem.alloc.init;
+  const winMenu = $.NSMenu.alloc.initWithTitle($('Window'));
+  winMenu.addItem($.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Minimize'), 'performMiniaturize:', 'm'));
+  winMenu.addItem($.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Zoom'), 'performZoom:', ''));
+  winMenu.addItem($.NSMenuItem.separatorItem);
+  winMenu.addItem($.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Bring All to Front'), 'arrangeInFront:', ''));
+  winMenuItem.setSubmenu(winMenu);
+  mainMenu.addItem(winMenuItem);
+
+  app.setMainMenu(mainMenu);
+}
+
+setupApplicationMenuBar();
 
 $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
   0.25,

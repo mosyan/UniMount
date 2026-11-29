@@ -14,8 +14,14 @@ function showToast(msg, duration = 4200) {
 function switchTab(tabId, btnEl) {
   document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
-  document.getElementById('tab-' + tabId).classList.add('active');
-  if (btnEl) btnEl.classList.add('active');
+  const target = document.getElementById('tab-' + tabId);
+  if (target) target.classList.add('active');
+  if (btnEl) {
+    btnEl.classList.add('active');
+  } else {
+    const defaultBtn = document.querySelector(`.tab-btn[onclick*="${tabId}"]`);
+    if (defaultBtn) defaultBtn.classList.add('active');
+  }
 }
 
 function formatBytes(bytes) {
@@ -92,30 +98,33 @@ function renderHeaderStatus(data) {
 
   const pills = [];
   if (data.running_as_root || sys.running) {
-    pills.push(`<span class="pill"><span class="dot green"></span> Root Daemon: Aktif Permanen (Boot &amp; Shutdown Guard ON)</span>`);
+    pills.push(`<span class="pill"><span class="dot green"></span> ${t('status_root_daemon')}</span>`);
   } else {
-    pills.push(`<span class="pill"><span class="dot amber"></span> Mode User (Klik "Install Drivers &amp; Aktifkan Daemon" untuk Auto-Boot)</span>`);
+    pills.push(`<span class="pill"><span class="dot amber"></span> ${t('status_user_mode')}</span>`);
   }
 
-  pills.push(`<span class="pill"><span class="dot ${macfuseOk && !macfuseReboot ? 'green' : 'amber'}"></span> macFUSE: ${macfuseOk ? (macfuseReboot ? 'Terpasang (Butuh 1x Restart Mac)' : 'Aktif') : 'Bundled (Siap Install)'}</span>`);
-  pills.push(`<span class="pill"><span class="dot ${ntfsOk ? 'green' : 'amber'}"></span> NTFS-3G (R/W): ${ntfsOk ? 'Ready' : 'Missing'}</span>`);
-  pills.push(`<span class="pill"><span class="dot ${fuse2fsOk ? 'green' : 'amber'}"></span> EXT4 (${fuse2fsOk ? 'fuse2fs R/W Ready' : 'e2fsck Ready'}): ${extOk ? 'Ready' : 'Missing'}</span>`);
-  pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> Intel HVF: ${hvOk ? 'Aktif' : 'Off'}</span>`);
+  const macfuseText = macfuseOk ? (macfuseReboot ? t('status_macfuse_reboot') : t('status_macfuse_ok')) : t('status_macfuse_bundled');
+  pills.push(`<span class="pill"><span class="dot ${macfuseOk && !macfuseReboot ? 'green' : 'amber'}"></span> ${macfuseText}</span>`);
+  pills.push(`<span class="pill"><span class="dot ${ntfsOk ? 'green' : 'amber'}"></span> ${ntfsOk ? t('status_ntfs_ok') : t('status_ntfs_missing')}</span>`);
+  
+  const extText = fuse2fsOk ? t('status_ext4_ready') : (extOk ? t('status_ext4_e2fsck') : t('status_ext4_missing'));
+  pills.push(`<span class="pill"><span class="dot ${fuse2fsOk ? 'green' : 'amber'}"></span> ${extText}</span>`);
+  pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? t('status_hvf_active') : t('status_hvf_off')}</span>`);
 
   document.getElementById('statusPills').innerHTML = pills.join('');
-  document.getElementById('lastScanTime').textContent = 'Update: ' + new Date().toLocaleTimeString('id-ID');
+  const locTime = new Date().toLocaleTimeString(currentLang === 'id' ? 'id-ID' : 'en-US');
+  document.getElementById('lastScanTime').textContent = t('update_time_prefix') + locTime;
 
   const banner = document.getElementById('setupBanner');
   if (!macfuseOk || !sys.plist_installed) {
     banner.innerHTML = `
       <div class="alert-banner">
         <div>
-          <strong>⚡ Satu Langkah Lagi untuk Auto-Mount Permanen:</strong>
-          Binary <code>ntfs-3g</code>, <code>fuse2fs (EXT4 R/W)</code>, <code>e2fsck</code>, dan installer <code>macFUSE 5.5.0</code> sudah dibundel di dalam project ini.
-          Klik tombol di kanan untuk memasang <code>macFUSE</code> + mengaktifkan <strong>Root LaunchDaemon</strong>!
+          <strong>${t('banner_setup_title')}</strong>
+          ${t('banner_setup_desc')}
         </div>
         <button class="btn btn-primary" style="white-space:nowrap;" onclick="runOneClickSetup()">
-          🔐 Install Drivers &amp; Aktifkan Daemon
+          ${t('banner_setup_btn')}
         </button>
       </div>
     `;
@@ -123,8 +132,8 @@ function renderHeaderStatus(data) {
     banner.innerHTML = `
       <div class="alert-banner" style="background:rgba(16,185,129,0.13);border-color:rgba(16,185,129,0.45);color:#a7f3d0;">
         <div>
-          <strong>✅ Semua Driver (macFUSE 5.5.0 + ntfs-3g R/W + fuse2fs EXT4 R/W) &amp; Root LaunchDaemon Sudah Aktif!</strong><br>
-          Karena macOS Monterey baru saja mendaftarkan kernel extension <code>io.macfuse.filesystems.macfuse.21</code> ke AuxKC kernel, silakan <strong>Restart Mac 1x</strong> agar kernel macOS memuat <code>macFUSE</code> dan langsung menjalankan <strong>Auto-Mount Read-Write</strong> saat nyala!
+          <strong>${t('banner_reboot_title')}</strong><br>
+          ${t('banner_reboot_desc')}
         </div>
       </div>
     `;
@@ -137,26 +146,26 @@ function renderPartitions(data) {
   const list = document.getElementById('partitionList');
   const parts = data.partitions || [];
   if (parts.length === 0) {
-    list.innerHTML = `<div class="part-card">Tidak ada partisi eksternal / non-APFS yang terdeteksi.</div>`;
+    list.innerHTML = `<div class="part-card">${t('no_partitions')}</div>`;
     return;
   }
 
   list.innerHTML = parts.map(p => {
     let statusBadge = '';
     if (p.mounted && p.read_write) {
-      statusBadge = `<span class="pill"><span class="dot green"></span> Mounted Read-Write (${p.mount_point})</span>`;
+      statusBadge = `<span class="pill"><span class="dot green"></span> ${t('mount_rw')} (${p.mount_point})</span>`;
     } else if (p.mounted && p.apple_ro_trap) {
-      statusBadge = `<span class="pill"><span class="dot amber"></span> Apple Read-Only Trap (${p.mount_point}) — Klik Remount R/W</span>`;
+      statusBadge = `<span class="pill"><span class="dot amber"></span> ${t('apple_ro_trap')} (${p.mount_point})</span>`;
     } else if (p.mounted) {
-      statusBadge = `<span class="pill"><span class="dot amber"></span> Mounted Read-Only (${p.mount_point})</span>`;
+      statusBadge = `<span class="pill"><span class="dot amber"></span> ${t('mount_ro')} (${p.mount_point})</span>`;
     } else {
-      statusBadge = `<span class="pill"><span class="dot gray"></span> Unmounted (Target: ${p.target_mount_point})</span>`;
+      statusBadge = `<span class="pill"><span class="dot gray"></span> ${t('unmounted')} (${t('target_prefix')}${p.target_mount_point})</span>`;
     }
 
     const rule = p.rule || {};
     const bootBadge = rule.auto_mount_boot !== false
-      ? `<span class="pill" style="color:#6ee7b7;">⚡ Auto-Boot: ON (${(rule.mount_mode || 'rw').toUpperCase()})</span>`
-      : `<span class="pill" style="color:#94a3b8;">Auto-Boot: OFF</span>`;
+      ? `<span class="pill" style="color:#6ee7b7;">${t('auto_boot_on')} (${(rule.mount_mode || 'rw').toUpperCase()})</span>`
+      : `<span class="pill" style="color:#94a3b8;">${t('auto_boot_off')}</span>`;
 
     return `
       <div class="part-card">
@@ -171,30 +180,30 @@ function renderPartitions(data) {
         </div>
 
         <div class="meta-grid">
-          <div class="meta-item"><strong>Kapasitas:</strong> ${formatBytes(p.size_bytes)} ${p.free_bytes > 0 ? `(Free: ${formatBytes(p.free_bytes)})` : ''}</div>
-          <div class="meta-item"><strong>Target Mount:</strong> <span class="mono">${p.target_mount_point}</span></div>
-          <div class="meta-item"><strong>Sumber Nama:</strong> ${p.naming_source}</div>
-          <div class="meta-item"><strong>GParted GPT Name:</strong> <span class="mono">${p.gpt_name || '-'}</span></div>
-          <div class="meta-item"><strong>Filesystem Label:</strong> <span class="mono">${p.fs_label || '(Kosong)'}</span></div>
-          <div class="meta-item"><strong>GPT Partition UUID:</strong> <span class="mono">${p.gpt_uuid}</span></div>
+          <div class="meta-item"><strong>${t('meta_capacity')}</strong> ${formatBytes(p.size_bytes)} ${p.free_bytes > 0 ? `(${t('meta_free')} ${formatBytes(p.free_bytes)})` : ''}</div>
+          <div class="meta-item"><strong>${t('meta_target_mount')}</strong> <span class="mono">${p.target_mount_point}</span></div>
+          <div class="meta-item"><strong>${t('meta_name_source')}</strong> ${p.naming_source}</div>
+          <div class="meta-item"><strong>${t('meta_gpt_name')}</strong> <span class="mono">${p.gpt_name || '-'}</span></div>
+          <div class="meta-item"><strong>${t('meta_fs_label')}</strong> <span class="mono">${p.fs_label || '-'}</span></div>
+          <div class="meta-item"><strong>${t('meta_gpt_uuid')}</strong> <span class="mono">${p.gpt_uuid}</span></div>
         </div>
 
         <div class="part-actions">
           <div class="btn-group">
             <button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">
-              ${p.mounted && p.apple_ro_trap ? '🔄 Remount Read-Write' : '▶ Mount Read-Write'}
+              ${p.mounted && p.apple_ro_trap ? t('btn_remount_rw') : t('btn_mount_rw')}
             </button>
-            <button class="btn" onclick="mountPart('${p.gpt_uuid}', 'ro')">🔒 Mount Read-Only</button>
+            <button class="btn" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
             <button class="btn btn-danger" ${!p.mounted ? 'disabled' : ''} onclick="unmountPart('${p.gpt_uuid}', false)">
-              ⏹ Stop Mount (Unmount)
+              ${t('btn_unmount')}
             </button>
             <button class="btn" ${!p.mounted ? 'disabled' : ''} onclick="openFinder('${p.mount_point}')">
-              📂 Buka di Finder
+              ${t('btn_open_finder')}
             </button>
           </div>
           <div class="btn-group">
-            <button class="btn" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">🩺 Cek Kesehatan</button>
-            <button class="btn" ${!p.mounted ? 'disabled' : ''} onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">🔍 Cek Pengunci (lsof)</button>
+            <button class="btn" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+            <button class="btn" ${!p.mounted ? 'disabled' : ''} onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
           </div>
         </div>
       </div>
@@ -221,48 +230,43 @@ function renderRules(data) {
         </div>
 
         <div class="form-row">
-          <span><strong>Auto-Mount Saat System Startup (Booting)</strong></span>
+          <span><strong>${t('rule_auto_mount_boot')}</strong></span>
           <input type="checkbox" id="boot_${uid}" ${r.auto_mount_boot !== false ? 'checked' : ''}>
         </div>
 
         <div class="form-row">
-          <span><strong>Mode Mount Default</strong></span>
+          <span><strong>${t('rule_mount_mode')}</strong></span>
           <select id="mode_${uid}">
-            <option value="rw" ${(r.mount_mode || 'rw') === 'rw' ? 'selected' : ''}>Read-Write (Baca &amp; Tulis Penuh)</option>
-            <option value="ro" ${r.mount_mode === 'ro' ? 'selected' : ''}>Read-Only (Aman / Hanya Baca)</option>
+            <option value="rw" ${(r.mount_mode || 'rw') === 'rw' ? 'selected' : ''}>${t('rule_mode_rw')}</option>
+            <option value="ro" ${r.mount_mode === 'ro' ? 'selected' : ''}>${t('rule_mode_ro')}</option>
           </select>
         </div>
 
         <div class="form-row">
-          <span><strong>Mode Penamaan Volume di <code>/Volumes/</code></strong></span>
+          <span><strong>${t('rule_naming_mode')}</strong></span>
           <select id="naming_${uid}">
             <option value="auto_gparted" ${(r.naming_mode || 'auto_gparted') === 'auto_gparted' ? 'selected' : ''}>
-              Otomatis Ikuti Partition Name / Label (GParted Auto-Sync)
+              ${t('rule_naming_auto')}
             </option>
             <option value="custom" ${r.naming_mode === 'custom' ? 'selected' : ''}>
-              Gunakan Nama Kustom Manual
+              ${t('rule_naming_custom')}
             </option>
           </select>
         </div>
 
         <div class="form-row">
-          <span><strong>Nama Kustom Manual</strong> (Opsional, jika pilih mode Kustom atau sebelum rename di GParted)</span>
-          <input type="text" id="cname_${uid}" placeholder="Contoh: Windows_OS / Linux_Root" value="${r.custom_name || ''}" style="width:220px;">
+          <span><strong>${t('rule_custom_name')}</strong> ${t('rule_custom_name_hint')}</span>
+          <input type="text" id="cname_${uid}" placeholder="e.g. Windows_OS / Linux_Root" value="${r.custom_name || ''}" style="width:220px;">
         </div>
 
         <div class="form-row">
-          <span><strong>Safe Read-Only Fallback</strong> (Otomatis turun ke Read-Only jika Windows Hibernate / Disk Dirty)</span>
-          <input type="checkbox" id="fallback_${uid}" ${r.safe_ro_fallback !== false ? 'checked' : ''}>
-        </div>
-
-        <div class="form-row">
-          <span><strong>Matikan Spotlight &amp; Blokir File Sampah macOS</strong> (<code>.metadata_never_index</code> &amp; <code>noappledouble</code>)</span>
+          <span><strong>${t('rule_anti_junk')}</strong></span>
           <input type="checkbox" id="junk_${uid}" ${r.anti_macos_junk !== false ? 'checked' : ''}>
         </div>
 
         ${isLinux ? `
         <div class="form-row">
-          <span><strong>Pre-Mount Journal Check (<code>e2fsck -p</code>) &amp; Linux UID/GID</strong></span>
+          <span><strong>${t('rule_fsck_premount')}</strong></span>
           <div style="display:flex;gap:8px;align-items:center;">
             <label style="font-size:11.5px;"><input type="checkbox" id="fsck_${uid}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck</label>
             <input type="number" id="uid_${uid}" value="${r.linux_uid || 1000}" style="width:70px;" title="Linux UID">
@@ -272,7 +276,7 @@ function renderRules(data) {
         ` : ''}
 
         <div style="margin-top:10px;text-align:right;">
-          <button class="btn btn-primary" onclick="savePartitionRule('${uid}', '${p.filesystem}')">💾 Simpan Pengaturan Partisi Ini</button>
+          <button class="btn btn-primary" onclick="savePartitionRule('${uid}', '${p.filesystem}')">${t('btn_save_rule')}</button>
         </div>
       </div>
     `;
@@ -287,36 +291,36 @@ function renderEngines(data) {
     {
       title: '1. macFUSE Kernel Layer (v5.5.0)',
       ok: eng.macfuse && eng.macfuse.installed,
-      badge: eng.macfuse && eng.macfuse.installed ? 'Terpasang' : 'Bundled di vendor/macfuse.dmg',
+      badge: eng.macfuse && eng.macfuse.installed ? (currentLang === 'id' ? 'Terpasang' : 'Installed') : 'vendor/macfuse.dmg',
       desc: eng.macfuse ? eng.macfuse.description : '',
-      actionBtn: `<button class="btn btn-primary" onclick="runOneClickSetup()">Pasang / Perbarui macFUSE</button>`
+      actionBtn: `<button class="btn btn-primary" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
     },
     {
       title: '2. Direct NTFS Engine (ntfs-3g + ntfsprogs)',
       ok: eng.ntfs_engine && eng.ntfs_engine.installed,
-      badge: eng.ntfs_engine && eng.ntfs_engine.installed ? 'Ready (Bundled 2022.10.3)' : 'Belum Terpasang',
-      desc: `Binary: ${eng.ntfs_engine && eng.ntfs_engine.binary ? eng.ntfs_engine.binary : '-'} | Mendukung deteksi otomatis Windows Fast Startup (ntfs-3g.probe) &amp; perbaikan journal (ntfsfix).`,
+      badge: eng.ntfs_engine && eng.ntfs_engine.installed ? 'Ready (Bundled 2022.10.3)' : 'Missing',
+      desc: `Binary: ${eng.ntfs_engine && eng.ntfs_engine.binary ? eng.ntfs_engine.binary : '-'} | Auto-detects Windows Fast Startup (ntfs-3g.probe) & journal recovery (ntfsfix).`,
       actionBtn: ''
     },
     {
       title: '3. Direct EXT2/3/4 Engine (e2fsprogs + fuse2fs)',
       ok: eng.ext4_engine && eng.ext4_engine.installed,
-      badge: eng.ext4_engine && eng.ext4_engine.fuse2fs_binary ? 'Full R/W (fuse2fs Aktif)' : 'e2fsck Ready + ext4fuse/ext2fuse',
+      badge: eng.ext4_engine && eng.ext4_engine.fuse2fs_binary ? 'Full R/W (fuse2fs Active)' : 'e2fsck Ready + ext4fuse/ext2fuse',
       desc: eng.ext4_engine ? eng.ext4_engine.description : '',
-      actionBtn: `<button class="btn btn-success" onclick="compileFuse2fs()">🔨 Compile &amp; Pasang fuse2fs (EXT4 Full R/W)</button>`
+      actionBtn: `<button class="btn btn-success" onclick="compileFuse2fs()">${t('engine_fuse2fs_btn')}</button>`
     },
     {
       title: '4. OpenZFS Kernel Pool Engine (ZFS)',
       ok: eng.zfs_engine && eng.zfs_engine.installed,
-      badge: eng.zfs_engine && eng.zfs_engine.installed ? 'zpool Ready' : 'Opsional (Monterey pkg)',
-      desc: 'Mendukung auto-import ZFS pool saat startup (zpool import) dan safe export saat shutdown (zpool export).',
-      actionBtn: `<button class="btn" onclick="installOpenZFS()">⬇️ Download &amp; Install OpenZFS Monterey</button>`
+      badge: eng.zfs_engine && eng.zfs_engine.installed ? 'zpool Ready' : 'Optional (Monterey pkg)',
+      desc: 'Auto-import ZFS pools on startup (zpool import) and clean export on shutdown (zpool export).',
+      actionBtn: `<button class="btn" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
     },
     {
-      title: '5. Micro-Linux HVF Bridge &amp; Haiku BFS Engine',
+      title: '5. Micro-Linux HVF Bridge & Haiku BFS Engine',
       ok: eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready,
-      badge: eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready ? 'Hardware HVF Ready (kern.hv_support=1)' : 'Nonaktif',
-      desc: 'Mendukung Btrfs, Haiku OS / BeOS (BFS/BeFS), XFS, F2FS, dan FreeBSD UFS melalui Superblock Scanner &amp; On-Demand Bridge.',
+      badge: eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready ? 'Hardware HVF Ready (kern.hv_support=1)' : 'Disabled',
+      desc: 'Supports Btrfs, Haiku OS / BeOS (BFS/BeFS), XFS, F2FS, and FreeBSD UFS via Superblock Scanner & On-Demand Bridge.',
       actionBtn: ''
     }
   ];
@@ -340,84 +344,83 @@ function renderGuardAndLogs(data) {
   document.getElementById('chkAntiJunk').checked = g.anti_macos_junk !== false;
 
   const logs = data.recent_logs || [];
-  const consoleEl = document.getElementById('logConsole');
-  consoleEl.textContent = logs.length > 0
-    ? logs.join('\n')
-    : '[INFO] Belum ada aktivitas log. Klik Mount atau Install Daemon untuk memulai.';
-  consoleEl.scrollTop = consoleEl.scrollHeight;
+  const logEl = document.getElementById('logConsole');
+  logEl.textContent = logs.length > 0 ? logs.join('\n') : t('log_empty');
+  logEl.scrollTop = logEl.scrollHeight;
 }
 
-async function mountPart(uuid, mode) {
-  showToast(`Sedang memproses mount (${mode.toUpperCase()})...`);
-  const res = await callApi('mount', { id: uuid, mode });
-  showToast(res.message || (res.success ? 'Mount berhasil!' : 'Mount gagal'));
+// User Actions
+async function mountPart(id, mode) {
+  showToast(`${mode.toUpperCase()} Mount: ${id}...`);
+  const res = await callApi('mount', { id, mode });
+  showToast(res.message || 'Mount selesai.');
   await refreshStatus();
 }
 
-async function unmountPart(uuid, force) {
-  showToast('Menjalankan sync & safe unmount...');
-  const res = await callApi('unmount', { id: uuid, force });
-  showToast(res.message || (res.success ? 'Unmount berhasil!' : 'Unmount gagal'));
+async function unmountPart(id, force = false) {
+  showToast(`Safe Unmounting: ${id}...`);
+  const res = await callApi('unmount', { id, force });
+  showToast(res.message || 'Unmount selesai.');
   await refreshStatus();
 }
 
 async function triggerMountAll() {
-  showToast('Me-mount seluruh partisi aktif...');
+  showToast('Memulai auto-mount semua partisi...');
   const res = await callApi('mount_all');
-  showToast(res.message || 'Selesai.');
+  showToast(res.message || 'Mount All selesai.');
   await refreshStatus();
 }
 
 async function triggerUnmountAll() {
-  showToast('Menjalankan /bin/sync & Safe Unmount untuk semua partisi...');
-  const res = await callApi('unmount_all');
-  showToast(res.message || 'Semua partisi berhasil dilepas dengan aman.');
+  showToast('Memulai safe-unmount semua partisi (Flush buffers)...');
+  const res = await callApi('unmount_all', { shutdown: false });
+  showToast(res.message || 'Unmount All selesai.');
   await refreshStatus();
 }
 
-async function openFinder(mp) {
-  if (!mp) return;
-  await callApi('open_finder', { mount_point: mp });
-}
-
-async function checkHealth(uuid, bsd) {
-  showToast(`Memeriksa kesehatan filesystem /dev/${bsd}...`);
-  const res = await callApi('health', { id: uuid });
-  showToast(`[Health /dev/${bsd}] ${res.status || 'OK'}: ${res.message}`, 7000);
-}
-
-async function checkLockingApps(uuid, bsd) {
-  const res = await callApi('lsof', { id: uuid });
-  const locks = res.locks || [];
-  if (locks.length === 0) {
-    showToast(`Tidak ada aplikasi yang mengunci /dev/${bsd}. Aman untuk di-unmount!`, 5000);
+async function checkHealth(id, bsd) {
+  showToast(`Memeriksa kesehatan filesystem ${bsd}...`);
+  const res = await callApi('health', { id });
+  if (res.clean) {
+    alert(`[HEALTH CHECK OK]\nPartisi ${bsd} dalam keadaan BERSIH (Clean Journal).\nTidak ada indikasi filesystem corrupt.`);
   } else {
-    const lines = locks.map(l => `${l.command} (PID ${l.pid})`).join(', ');
-    showToast(`Dikunci oleh: ${lines}`, 8000);
+    alert(`[HEALTH CHECK PERHATIAN]\nPartisi ${bsd}: ${res.message || 'Status dirty/memerlukan pengecekan fsck'}`);
   }
 }
 
-async function savePartitionRule(uuid, fs) {
-  const namingMode = document.getElementById('naming_' + uuid).value;
-  const customName = document.getElementById('cname_' + uuid).value.trim();
+async function checkLockingApps(id, bsd) {
+  const res = await callApi('lsof', { id });
+  const locks = res.locks || [];
+  if (locks.length === 0) {
+    alert(`[LSOF CHECK]\nTidak ada aplikasi yang menahan/mengunci file di ${bsd}.\nPartisi aman untuk di-unmount kapan saja.`);
+  } else {
+    const list = locks.map(l => `- PID ${l.pid} (${l.command}) akses: ${l.name}`).join('\n');
+    alert(`[PERINGATAN PROSES MENAHAN DISK]\nBeberapa proses sedang mengakses ${bsd}:\n${list}\n\nUnmount mungkin tertahan jika proses ini belum selesai.`);
+  }
+}
+
+async function openFinder(mp) {
+  await callApi('open_finder', { mount_point: mp });
+}
+
+async function savePartitionRule(gpt_uuid, filesystem) {
   const rule = {
-    gpt_uuid: uuid,
-    filesystem: fs,
+    gpt_uuid,
+    filesystem,
     enabled: true,
-    auto_mount_boot: document.getElementById('boot_' + uuid).checked,
-    mount_mode: document.getElementById('mode_' + uuid).value,
-    naming_mode: customName.length > 0 && namingMode === 'auto_gparted' ? 'custom' : namingMode,
-    custom_name: customName,
-    safe_ro_fallback: document.getElementById('fallback_' + uuid).checked,
-    anti_macos_junk: document.getElementById('junk_' + uuid).checked,
-    disable_spotlight: document.getElementById('junk_' + uuid).checked,
-    run_fsck_premount: document.getElementById('fsck_' + uuid) ? document.getElementById('fsck_' + uuid).checked : true,
-    linux_uid: document.getElementById('uid_' + uuid) ? parseInt(document.getElementById('uid_' + uuid).value, 10) || 1000 : 1000,
-    linux_gid: document.getElementById('gid_' + uuid) ? parseInt(document.getElementById('gid_' + uuid).value, 10) || 1000 : 1000
+    auto_mount_boot: document.getElementById('boot_' + gpt_uuid).checked,
+    mount_mode: document.getElementById('mode_' + gpt_uuid).value,
+    naming_mode: document.getElementById('naming_' + gpt_uuid).value,
+    custom_name: document.getElementById('cname_' + gpt_uuid).value.trim(),
+    safe_ro_fallback: true,
+    anti_macos_junk: document.getElementById('junk_' + gpt_uuid).checked,
+    run_fsck_premount: document.getElementById('fsck_' + gpt_uuid) ? document.getElementById('fsck_' + gpt_uuid).checked : false,
+    linux_uid: document.getElementById('uid_' + gpt_uuid) ? parseInt(document.getElementById('uid_' + gpt_uuid).value, 10) : 1000,
+    linux_gid: document.getElementById('gid_' + gpt_uuid) ? parseInt(document.getElementById('gid_' + gpt_uuid).value, 10) : 1000
   };
 
-  const res = await callApi('save_rule', { gpt_uuid: uuid, rule });
-  showToast(res.message || 'Pengaturan disimpan!');
+  const res = await callApi('save_rule', { gpt_uuid, rule });
+  showToast(res.message || 'Aturan disimpan!');
   await refreshStatus();
 }
 
@@ -460,11 +463,11 @@ function applyTheme(theme) {
   const btn = document.getElementById('themeToggleBtn');
   if (btn) {
     if (theme === 'dark') {
-      btn.innerHTML = '🌙 Dark';
-      btn.title = 'Beralih ke Light Mode';
+      btn.innerHTML = t('theme_dark');
+      btn.title = t('theme_tooltip_dark');
     } else {
-      btn.innerHTML = '☀️ Light';
-      btn.title = 'Beralih ke Dark Mode';
+      btn.innerHTML = t('theme_light');
+      btn.title = t('theme_tooltip_light');
     }
   }
 }
@@ -480,10 +483,10 @@ function initTheme() {
   applyTheme(saved);
 }
 
-initTheme();
-
 window.addEventListener('DOMContentLoaded', () => {
   initTheme();
+  const savedLang = localStorage.getItem('unimount_lang') || 'en';
+  setLanguage(savedLang);
   refreshStatus();
   setInterval(refreshStatus, 6000);
 });

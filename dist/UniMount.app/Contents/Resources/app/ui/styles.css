@@ -618,3 +618,32 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus {
   justify-content: space-between;
   gap: 12px;
 }
+
+/* Language Selector */
+.lang-selector-wrap {
+  display: flex;
+  align-items: center;
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-border);
+  border-radius: 7px;
+  padding: 0 6px 0 8px;
+  height: 32px;
+  gap: 4px;
+}
+
+.lang-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.lang-select {
+  border: none;
+  background: transparent;
+  color: var(--btn-text);
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+  cursor: pointer;
+  padding: 2px 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}

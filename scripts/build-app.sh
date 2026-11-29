@@ -26,28 +26,21 @@ if [ -d "$PROJECT_ROOT/app/resources" ]; then
     cp "$PROJECT_ROOT/app/resources"/AppIcon*.icns "$DIST_APP/Contents/Resources/" 2>/dev/null || true
 fi
 
-# Create smart executable launcher inside UniMount.app
-cat << 'EOF' > "$DIST_APP/Contents/MacOS/UniMount"
-#!/bin/zsh
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -f "$DIR/Resources/app/UniMountLauncher.jxa.js" ]; then
-    exec /usr/bin/osascript -l JavaScript "$DIR/Resources/app/UniMountLauncher.jxa.js"
-elif [ -f "/Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js" ]; then
-    exec /usr/bin/osascript -l JavaScript "/Users/mosyans/Sites/UniMount/app/UniMountLauncher.jxa.js"
-else
-    exec /usr/bin/osascript -l JavaScript "/Applications/UniMount.app/Contents/Resources/app/UniMountLauncher.jxa.js"
-fi
-EOF
+# Compile Native Mach-O Launcher so macOS Menu Bar shows official "UniMount" (not osascript)
+echo "Mengompilasi Native Mach-O Cocoa Launcher..."
+clang -framework Cocoa -framework WebKit -framework OSAKit -O2 \
+    "$PROJECT_ROOT/app/native/main.m" \
+    -o "$DIST_APP/Contents/MacOS/UniMount"
 chmod +x "$DIST_APP/Contents/MacOS/UniMount"
 
-# Create Info.plist
-cat << 'EOF' > "$DIST_APP/Contents/Info.plist"
+# Create Info.plist with explicit bundle naming & identifier
+cat << 'PLIST_EOF' > "$DIST_APP/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>id</string>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>UniMount by Mosyans</string>
     <key>CFBundleExecutable</key>
@@ -79,7 +72,7 @@ cat << 'EOF' > "$DIST_APP/Contents/Info.plist"
     </dict>
 </dict>
 </plist>
-EOF
+PLIST_EOF
 
 # Create PkgInfo (Essential for macOS LaunchServices to recognize standard GUI bundle)
 echo -n "APPL????" > "$DIST_APP/Contents/PkgInfo"
