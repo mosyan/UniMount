@@ -408,7 +408,7 @@ when 'health', 'doctor'
     else
       puts c('1;36', 'UniMount System Doctor')
       checks.each do |chk|
-        icon = chk[:ok] ? c('32', '[✔]') : (chk[:key] == 'openzfs' || chk[:key] == 'qemu_hvf' ? c('33', '[!]') : c('31', '[✖]'))
+        icon = chk[:ok] ? c('32', '[✔]') : (%w[openzfs qemu_hvf fuse_t macfuse].include?(chk[:key]) ? c('33', '[!]') : c('31', '[✖]'))
         puts format('  %s %-38s %s', icon, chk[:label], chk[:status])
       end
     end
