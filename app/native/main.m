@@ -34,11 +34,19 @@ int main(int argc, const char * argv[]) {
         [script compileAndReturnError:&errorInfo];
         if (errorInfo) {
             NSLog(@"JXA Compile error: %@", errorInfo);
+            NSAlert *alert = [[NSAlert alloc] init];
+            [alert setMessageText:@"UniMount Startup Error (Compile)"];
+            [alert setInformativeText:[NSString stringWithFormat:@"%@", errorInfo]];
+            [alert runModal];
         }
 
         [script executeAndReturnError:&errorInfo];
         if (errorInfo) {
             NSLog(@"JXA Runtime error: %@", errorInfo);
+            NSAlert *alert = [[NSAlert alloc] init];
+            [alert setMessageText:@"UniMount Startup Error (Runtime)"];
+            [alert setInformativeText:[NSString stringWithFormat:@"%@", errorInfo]];
+            [alert runModal];
         }
 
         [app run];

@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -e
 
-PROJECT_ROOT="/Users/mosyans/Sites/UniMount"
+PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENDOR_DIR="$PROJECT_ROOT/vendor"
 LOG_FILE="/var/log/unimountd.log"
 

@@ -28,9 +28,9 @@ if [ -d "$PROJECT_ROOT/app/resources" ]; then
     cp "$PROJECT_ROOT/app/resources"/AppIcon*.icns "$DIST_APP/Contents/Resources/" 2>/dev/null || true
 fi
 
-# Compile Native Mach-O Cocoa Launcher so macOS Menu Bar shows official "UniMount" (not osascript)
-echo "Mengompilasi Native Mach-O Cocoa Launcher (Universal compatibility macOS 11.0+)..."
-clang -framework Cocoa -framework WebKit -framework OSAKit -mmacosx-version-min=11.0 -O2 \
+# Compile Native Mach-O Cocoa Launcher as Universal Binary (Apple Silicon arm64 + Intel x86_64, macOS 11.0+)
+echo "Mengompilasi Native Mach-O Cocoa Launcher (Universal arm64 + x86_64, macOS 11.0+)..."
+clang -arch arm64 -arch x86_64 -framework Cocoa -framework WebKit -framework OSAKit -mmacosx-version-min=11.0 -O2 \
     "$PROJECT_ROOT/app/native/main.m" \
     -o "$DIST_APP/Contents/MacOS/UniMount"
 chmod +x "$DIST_APP/Contents/MacOS/UniMount"
@@ -65,6 +65,13 @@ cat << 'PLIST_EOF' > "$DIST_APP/Contents/Info.plist"
     <string>100</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
+    <key>LSArchitecturePriority</key>
+    <array>
+        <string>arm64</string>
+        <string>x86_64</string>
+    </array>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>UniMount uses macOS automation to open Finder volumes and elevate disk management tasks.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppTransportSecurity</key>
@@ -99,6 +106,10 @@ PLIST_EOF
 
 # Create PkgInfo (Essential for macOS LaunchServices to recognize standard GUI bundle)
 echo -n "APPL????" > "$DIST_APP/Contents/PkgInfo"
+
+# Strip any quarantine flags & apply Ad-Hoc Code Signature (REQUIRED on Apple Silicon M1-M4 / macOS 15-26)
+xattr -cr "$DIST_APP" 2>/dev/null || true
+codesign --force --deep --sign - "$DIST_APP"
 
 # Copy to /Applications if writable or if /Applications/UniMount.app is writable
 if [ -w "/Applications" ]; then
