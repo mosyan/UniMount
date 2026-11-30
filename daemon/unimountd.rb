@@ -184,13 +184,26 @@ module UniMount
     { 'global_settings' => {}, 'partition_rules' => {} }
   end
 
+  CONFIG_MUTEX = Mutex.new
+  IMAGES_MUTEX = Mutex.new
+
+  def self.atomic_write(path, content, chmod_mode: nil)
+    dir = File.dirname(path)
+    FileUtils.mkdir_p(dir)
+    tmp = File.join(dir, ".#{File.basename(path)}.tmp.#{Process.pid}.#{Thread.current.object_id}")
+    File.write(tmp, content)
+    File.chmod(chmod_mode, tmp) if chmod_mode
+    File.rename(tmp, path)
+  rescue StandardError
+    File.delete(tmp) if tmp && File.exist?(tmp) rescue nil
+    raise
+  end
+
   def self.save_config(cfg)
-    # Save to both user config and system config (if root)
-    FileUtils.mkdir_p(File.dirname(USER_CONFIG_PATH))
-    File.write(USER_CONFIG_PATH, JSON.pretty_generate(cfg))
-    if root?
-      FileUtils.mkdir_p(SYSTEM_CONFIG_DIR)
-      File.write(SYSTEM_CONFIG_PATH, JSON.pretty_generate(cfg))
+    CONFIG_MUTEX.synchronize do
+      json = JSON.pretty_generate(cfg)
+      atomic_write(USER_CONFIG_PATH, json)
+      atomic_write(SYSTEM_CONFIG_PATH, json) if root?
     end
     log('INFO', 'Konfigurasi UniMount berhasil disimpan.')
   end
@@ -648,7 +661,8 @@ module UniMount
     ioreg_map = fetch_ioreg_gpt_metadata
     active_mounts = fetch_active_mounts
 
-    list_json, st_list = Open3.capture2('/bin/sh', '-c', '/usr/sbin/diskutil list -plist 2>/dev/null | /usr/bin/plutil -convert json -o - - 2>/dev/null')
+    plist_raw, st_list = Open3.capture2('/usr/sbin/diskutil', 'list', '-plist', err: File::NULL)
+    list_json = st_list.success? ? Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: plist_raw, err: File::NULL).first : '{}'
     list_data = (JSON.parse(list_json) rescue {}) || {}
     all_bsd = (list_data.is_a?(Hash) ? list_data['AllDisks'] : nil) || []
 
@@ -697,7 +711,8 @@ module UniMount
 
       info = plist_part_map[bsd]
       unless info
-        info_json, st = Open3.capture2('/bin/sh', '-c', "/usr/sbin/diskutil info -plist #{bsd} 2>/dev/null | /usr/bin/plutil -convert json -o - - 2>/dev/null")
+        info_plist, st = Open3.capture2('/usr/sbin/diskutil', 'info', '-plist', bsd, err: File::NULL)
+        info_json = st.success? ? Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: info_plist, err: File::NULL).first : '{}'
         info = (st.success? ? (JSON.parse(info_json) rescue {}) : {}) || {}
       end
       content_type = info['Content'].to_s
@@ -1548,6 +1563,11 @@ module UniMount
       end
       system('/bin/sync')
       Dir.rmdir(mp) if !mp.to_s.empty? && Dir.exist?(mp) && Dir.empty?(mp) rescue nil
+      sym = part.dig(:rule, 'symlink_path').to_s.strip
+      if !sym.empty?
+        exp_sym = expand_user_path(sym)
+        File.delete(exp_sym) if !exp_sym.empty? && File.symlink?(exp_sym) rescue nil
+      end
       log('INFO', "SUKSES safe unmount #{bsd} (#{mp}) — Journal bersih.")
       { success: true, message: "Partisi #{bsd} (#{mp}) berhasil di-unmount dengan aman." }
     else
@@ -1942,8 +1962,9 @@ module UniMount
   end
 
   def self.save_mounted_images(items)
-    File.write(MOUNTED_IMAGES_FILE, JSON.pretty_generate(items))
-    File.chmod(0o666, MOUNTED_IMAGES_FILE) rescue nil
+    IMAGES_MUTEX.synchronize do
+      atomic_write(MOUNTED_IMAGES_FILE, JSON.pretty_generate(items), chmod_mode: 0o666)
+    end
   rescue StandardError
     nil
   end
