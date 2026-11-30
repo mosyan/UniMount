@@ -155,7 +155,7 @@ def print_help
 
     #{c('1', 'FORENSIC WRITE-BLOCKER & DISK DOCTOR:')}
       write-blocker <id> <on|off|status>   Toggle 0-bit Strict Read-Only Write-Blocker
-      health, doctor <id>                  Check journal / Windows Fast Startup state
+      doctor [id]                          System diagnostics (no args) or partition health check
       repair <id>                          Safe Check & Repair (ntfsfix -d / e2fsck -p)
       locks <id>                           Show processes locking a volume (lsof)
       kill-eject <id>                      Kill locking processes & force safe eject
@@ -373,9 +373,44 @@ when 'write-blocker'
 when 'health', 'doctor'
   target = ARGV.shift
   if target.to_s.empty?
-    warn 'Usage: unimount doctor <id>'
-    exit EXIT_INVALID_ARGS
+    # Global System Doctor (brew doctor / flutter doctor style)
+    st = api_call('status')
+    eng = st['engines'] || {}
+    sys = eng['system_daemon'] || {}
+    daemon_ok = st['running_as_root'] == true || sys['running_as_root'] == true
+    macfuse_ok = eng.dig('macfuse', 'installed') == true
+    macfuse_reboot = eng.dig('macfuse', 'needs_reboot') == true
+    ntfs_ok = eng.dig('ntfs_engine', 'installed') == true
+    ext4_ok = eng.dig('ext4_engine', 'installed') == true
+    ufs_ok = eng.dig('ufs_engine', 'installed') == true
+    zfs_ok = eng.dig('zfs_engine', 'installed') == true
+    hvf_ok = eng.dig('hvf_bridge_engine', 'hvf_available') == true
+    qemu_ok = eng.dig('hvf_bridge_engine', 'installed') == true
+    fda_ok = File.readable?('/Library/Application Support/com.apple.TCC/TCC.db') || daemon_ok
+
+    checks = [
+      { key: 'daemon', label: 'Root LaunchDaemon (unimountd)', ok: daemon_ok, status: daemon_ok ? "Active (PID #{st['daemon_pid']})" : 'Not running as root (Run: sudo unimount setup)' },
+      { key: 'macfuse', label: 'macFUSE / FUSE Kernel Driver', ok: macfuse_ok && !macfuse_reboot, status: macfuse_reboot ? 'Installed (Reboot Required)' : (macfuse_ok ? 'Ready (macFUSE 5.5.0)' : 'Missing (Run: unimount setup)') },
+      { key: 'ntfs', label: 'NTFS R/W Engine (ntfs-3g)', ok: ntfs_ok, status: ntfs_ok ? 'Ready' : 'Missing' },
+      { key: 'ext4', label: 'EXT2/3/4 R/W Engine (fuse2fs + e2fsck)', ok: ext4_ok, status: ext4_ok ? 'Ready' : 'Missing' },
+      { key: 'ufs', label: 'UFS2 R/W Engine (fuse-ufs)', ok: ufs_ok, status: ufs_ok ? 'Ready' : 'Missing' },
+      { key: 'qemu_hvf', label: 'QEMU & Hardware HVF Bridge', ok: hvf_ok && qemu_ok, status: "HVF: #{hvf_ok ? 'Active' : 'Unavailable'} | QEMU: #{qemu_ok ? 'Installed' : 'Optional (brew install qemu)'}" },
+      { key: 'openzfs', label: 'OpenZFS Pool Engine', ok: zfs_ok, status: zfs_ok ? 'Ready' : 'Optional (not installed)' },
+      { key: 'full_disk_access', label: 'Full Disk Access / Raw Device I/O', ok: fda_ok, status: fda_ok ? 'Granted (Daemon/TCC readable)' : 'Grant Full Disk Access in System Settings -> Privacy & Security' }
+    ]
+
+    if $json_mode
+      puts JSON.pretty_generate({ success: true, checks: checks, all_core_ready: daemon_ok && macfuse_ok && !macfuse_reboot })
+    else
+      puts c('1;36', 'UniMount System Doctor')
+      checks.each do |chk|
+        icon = chk[:ok] ? c('32', '[✔]') : (chk[:key] == 'openzfs' || chk[:key] == 'qemu_hvf' ? c('33', '[!]') : c('31', '[✖]'))
+        puts format('  %s %-38s %s', icon, chk[:label], chk[:status])
+      end
+    end
+    exit(daemon_ok && macfuse_ok && !macfuse_reboot ? EXIT_OK : EXIT_ERROR)
   end
+
   st = api_call('status')
   part = resolve_partition(st, target)
   id = part ? part['gpt_uuid'] : target

@@ -15,17 +15,21 @@ _unimount() {
     'info:Show full metadata and GPT UUID for a partition'
     'mount:Mount a partition (--rw or --ro)'
     'unmount:Safe unmount a partition (--force)'
+    'eject:Alias for unmount'
     'mount-all:Mount all enabled auto-mount partitions'
     'unmount-all:Safe unmount all partitions (--shutdown)'
     'open:Open mounted volume in Finder'
     'write-blocker:Toggle 0-bit Strict Read-Only Write-Blocker'
-    'health:Check filesystem health and Fast Startup state'
-    'doctor:Check filesystem health and Fast Startup state'
+    'health:Check partition health'
+    'doctor:Run system diagnostics or check partition health'
     'repair:Safe Check and Repair (ntfsfix / e2fsck)'
     'locks:Inspect processes locking a volume (lsof)'
     'kill-eject:Kill locking processes and force safe eject'
     'unlock:Unlock BitLocker, LUKS2, or VeraCrypt volume'
-    'image:Mount, unmount, or list disk images and archives'
+    'bench:Run Quick I/O Speed Benchmark per drive'
+    'profile:View or switch Mount Profile (normal|forensic|minimalist)'
+    'debug-bundle:Export logs and diagnostics to .zip'
+    'image:Mount, inspect, convert, or list disk images and archives'
     'rule:List or configure Per-UUID partition rules'
     'guard:View or configure Global Safety Guard'
     'logs:View or stream /var/log/unimountd.log'
@@ -43,15 +47,27 @@ _unimount() {
   fi
 
   case "${words[2]}" in
-    mount|unmount|info|open|write-blocker|health|doctor|repair|locks|kill-eject|unlock)
+    mount|unmount|eject|info|open|write-blocker|health|doctor|repair|locks|kill-eject|unlock|bench)
       _unimount_partitions
+      ;;
+    profile)
+      local -a profs
+      profs=('normal:Auto-mount RW per-UUID' 'forensic:Force Strict Read-Only' 'minimalist:Hide system partitions')
+      _describe 'profile' profs
       ;;
     image)
       local -a img_cmds
-      img_cmds=('mount:Mount image or archive' 'unmount:Unmount mounted image' 'ls:List mounted images' 'engines:Show image engine readiness')
+      img_cmds=(
+        'mount:Mount image or archive (--rw|--ro|--overlay)'
+        'unmount:Unmount mounted image (--discard|--commit)'
+        'inspect:Inspect partition table and metadata inside image'
+        'convert:Convert image format (--to qcow2|raw|vmdk|vdi|iso)'
+        'ls:List mounted images'
+        'engines:Show image engine readiness'
+      )
       if (( CURRENT == 3 )); then
         _describe 'image subcommand' img_cmds
-      elif [[ "${words[3]}" == "mount" ]]; then
+      elif [[ "${words[3]}" == "mount" || "${words[3]}" == "inspect" || "${words[3]}" == "convert" ]]; then
         _files
       fi
       ;;
