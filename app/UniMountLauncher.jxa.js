@@ -29,6 +29,7 @@ const UI_HTML_PATH = PROJECT_ROOT + '/app/ui/index.html';
 const CMD_TMP_FILE = '/tmp/unimount_ui_cmd.json';
 
 let syncInFlight = false;
+const pendingTasks = [];
 
 function runAsyncShell(cmd, onDone) {
   try {
@@ -37,14 +38,10 @@ function runAsyncShell(cmd, onDone) {
     task.setArguments($(['-c', cmd]));
     task.setStandardOutput($.NSFileHandle.fileHandleWithNullDevice);
     task.setStandardError($.NSFileHandle.fileHandleWithNullDevice);
-    task.setTerminationHandler(function(t) {
-      if (onDone) {
-        $.NSOperationQueue.mainQueue.addOperationWithBlock(function() {
-          onDone(t.terminationStatus);
-        });
-      }
-    });
     task.launch;
+    if (onDone) {
+      pendingTasks.push({ task: task, onDone: onDone });
+    }
   } catch (e) {
     if (onDone) onDone(-1);
   }
@@ -139,6 +136,15 @@ ObjC.registerSubclass({
     'pollBridgeTimer:': {
       types: ['void', ['id']],
       implementation: function(timer) {
+        for (let i = pendingTasks.length - 1; i >= 0; i--) {
+          const item = pendingTasks[i];
+          if (!item.task.isRunning) {
+            const st = item.task.terminationStatus;
+            const cb = item.onDone;
+            pendingTasks.splice(i, 1);
+            try { if (cb) cb(st); } catch (e) {}
+          }
+        }
         if (!busyExecuting) {
           const currentTitle = ObjC.unwrap(webView.title) || '';
           if (currentTitle.indexOf('OPEN_URL:') === 0) {
