@@ -31,6 +31,15 @@
           <span data-i18n="tab_disks">Disks &amp; Partitions</span>
         </button>
 
+        <button class="nav-item" data-tab="images" onclick="switchTab('images', this)">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+            <line x1="12" y1="22.08" x2="12" y2="12"></line>
+          </svg>
+          <span data-i18n="tab_images">Images &amp; Archives</span>
+        </button>
+
         <button class="nav-item" data-tab="rules" onclick="switchTab('rules', this)">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
@@ -66,10 +75,19 @@
       </nav>
 
       <div class="sidebar-footer">
-        <button class="daemon-pill-card" id="sidebarStatusCard" onclick="switchTab('engines')" title="View Engine & Daemon Status">
-          <span class="status-dot green" id="sidebarStatusDot"></span>
-          <span class="daemon-pill-text" id="sidebarDaemonText" data-i18n="status_loading">Loading system status...</span>
-        </button>
+        <div class="sidebar-footer-row">
+          <button class="daemon-pill-card" id="sidebarStatusCard" onclick="switchTab('engines')" title="View Engine & Daemon Status">
+            <span class="status-dot green" id="sidebarStatusDot"></span>
+            <span class="daemon-pill-text" id="sidebarDaemonText" data-i18n="status_loading">Loading system status...</span>
+          </button>
+          <button class="about-icon-btn" onclick="openAboutModal()" title="About UniMount">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="16" x2="12" y2="12"></line>
+              <line x1="12" y1="8" x2="12.01" y2="8"></line>
+            </svg>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -144,6 +162,33 @@
           <div class="partition-grid" id="partitionList">
             <div class="empty-card" data-i18n="scanning_partitions">Scanning GPT partitions &amp; Superblock headers...</div>
           </div>
+        </section>
+
+        <!-- TAB 2: IMAGES & ARCHIVES -->
+        <section id="tab-images" class="tab-pane">
+          <div class="image-picker-card">
+            <div class="image-picker-head">
+              <div>
+                <h3 data-i18n="img_picker_title">Mount Disk Image or Archive</h3>
+                <p data-i18n="img_picker_desc">Select any disk image (.dmg, .iso, .img, .raw, .qcow2, .vmdk), compound package (.ipsw, .ova), or archive (.zip, .tar*, .7z, .rar) to mount or browse.</p>
+              </div>
+              <button class="btn btn-secondary" onclick="pickImageFile()" data-i18n="btn_browse_file">Browse File...</button>
+            </div>
+            <div class="image-picker-controls">
+              <input type="text" id="imagePathInput" class="ui-input mono" style="flex:1;" placeholder="/path/to/image.dmg or archive.zip" />
+              <select id="imageModeSelect" class="ui-select" style="width:140px;">
+                <option value="ro">Read-Only</option>
+                <option value="rw">Read-Write</option>
+              </select>
+              <button class="btn btn-primary" onclick="mountSelectedImage()" data-i18n="btn_mount_image">Mount Image</button>
+            </div>
+          </div>
+
+          <h3 class="section-subheading" data-i18n="img_mounted_title">Active Mounted Images &amp; Archives</h3>
+          <div class="mounted-images-grid" id="mountedImagesList"></div>
+
+          <h3 class="section-subheading" style="margin-top:22px;" data-i18n="img_matrix_title">Supported Formats &amp; Engine Matrix</h3>
+          <div class="format-matrix-grid" id="imageFormatsMatrix"></div>
         </section>
 
         <!-- TAB 2: AUTO-MOUNT & NAMING -->

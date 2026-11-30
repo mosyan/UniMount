@@ -1401,3 +1401,219 @@ html[data-theme="light"] .boot-pill.on {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.38);
 }
+
+/* ============================================================================
+ * Sidebar Footer Row & About Button
+ * ============================================================================ */
+
+.sidebar-footer-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.sidebar-footer-row .daemon-pill-card {
+  flex: 1;
+  min-width: 0;
+}
+
+.about-icon-btn {
+  width: 38px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.about-icon-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card-elevated);
+  color: var(--text-primary);
+}
+
+.about-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* ============================================================================
+ * Images & Archives Tab
+ * ============================================================================ */
+
+.image-picker-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 18px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-card);
+}
+
+.image-picker-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.image-picker-head h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.image-picker-head p {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.image-picker-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.section-subheading {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 12px;
+}
+
+.mounted-images-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.format-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.format-cat-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.format-cat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.format-cat-head h4 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.format-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.format-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.format-cat-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* About Modal Hero */
+.about-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 8px 4px;
+}
+
+.about-logo-box {
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+  background: var(--bg-card-elevated);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.about-logo-box img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+}
+
+.about-version-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(96, 150, 248, 0.14);
+  color: var(--accent-blue);
+  border: 1px solid rgba(96, 150, 248, 0.3);
+}
+
+.about-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  max-width: 420px;
+}
+
+.about-creator-box {
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.about-web-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: var(--accent-blue);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  border: none;
+  cursor: pointer;
+}
+
+.about-web-btn:hover {
+  background: var(--accent-blue-hover);
+}

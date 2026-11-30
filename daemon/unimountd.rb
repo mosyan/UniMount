@@ -1061,7 +1061,8 @@ module UniMount
         'defer_permissions',
         'negative_vncache',
         'windows_names',
-        "volname=#{vol_name}"
+        "volname=#{vol_name}",
+        "fsname=ntfs://#{bsd}"
       ]
       opts << 'recover' if effective_mode == 'rw'
 
@@ -1553,8 +1554,14 @@ module UniMount
         config: cfg,
         engines: detect_engines,
         partitions: scan_partitions,
+        image_engines: detect_image_engines,
+        mounted_images: load_mounted_images,
         recent_logs: read_recent_logs(80)
       }
+    when 'mount_image'
+      mount_image_or_archive(payload['file_path'], payload['mode'] || 'ro')
+    when 'unmount_image'
+      unmount_image_or_archive(payload['id'])
     when 'mount'
       mount_partition(payload['id'], payload['mode'])
     when 'unmount'
@@ -1636,6 +1643,342 @@ module UniMount
     else
       { success: false, message: "Action tidak dikenal: #{action}" }
     end
+  end
+
+  MOUNTED_IMAGES_FILE = '/tmp/unimount_mounted_images.json'
+
+  def self.detect_image_engines
+    return @image_engines_cache if @image_engines_cache && @image_engines_cache_at && (Time.now - @image_engines_cache_at) < 45
+
+    res = {
+      'hdiutil' => File.executable?('/usr/bin/hdiutil'),
+      'bsdtar' => File.executable?('/usr/bin/bsdtar'),
+      'qemu_img' => find_bin(['qemu-img']),
+      'fuse_archive' => find_bin(['fuse-archive', 'ratarmount', 'archivemount']),
+      'squashfuse' => find_bin(['squashfuse']),
+      'erofs_fuse' => find_bin(['erofsfuse', 'erofs-fuse']),
+      'wimlib' => find_bin(['wimlib-imagex', 'wimmount']),
+      'optical' => find_bin(['bchunk', 'iat', 'mdf2iso', 'nrg2iso', 'ccd2iso']),
+      'chdman' => find_bin(['chdman']),
+      'ewfmount' => find_bin(['ewfmount']),
+      'affuse' => find_bin(['affuse']),
+      'sevenzip' => find_bin(['7z', '7zz', 'unar'])
+    }
+    @image_engines_cache = res
+    @image_engines_cache_at = Time.now
+    res
+  end
+
+  def self.load_mounted_images
+    return [] unless File.exist?(MOUNTED_IMAGES_FILE)
+
+    items = JSON.parse(File.read(MOUNTED_IMAGES_FILE))
+    return [] unless items.is_a?(Array)
+
+    active_mount_lines = (`/sbin/mount 2>/dev/null` || '').lines
+    valid = items.select do |item|
+      mp = item['mount_point'].to_s
+      next false if mp.empty?
+
+      if item['engine'] == 'bsdtar-extract' || item['engine'] == 'staging-dir'
+        Dir.exist?(mp)
+      else
+        active_mount_lines.any? { |l| l.include?(" on #{mp} ") || l.include?(" on #{mp}\n") }
+      end
+    end
+    save_mounted_images(valid) if valid.size != items.size
+    valid
+  rescue StandardError
+    []
+  end
+
+  def self.save_mounted_images(items)
+    File.write(MOUNTED_IMAGES_FILE, JSON.pretty_generate(items))
+    File.chmod(0o666, MOUNTED_IMAGES_FILE) rescue nil
+  rescue StandardError
+    nil
+  end
+
+  def self.detect_image_format(path)
+    low = path.downcase
+    return 'tar.gz' if low.end_with?('.tar.gz', '.tgz')
+    return 'tar.xz' if low.end_with?('.tar.xz', '.txz')
+    return 'tar.zst' if low.end_with?('.tar.zst', '.tzst')
+    return 'tar.bz2' if low.end_with?('.tar.bz2', '.tbz2')
+    return 'sparseimage' if low.end_with?('.sparseimage', '.sparsebundle')
+
+    File.extname(low).sub(/^\./, '')
+  end
+
+  def self.mount_image_or_archive(file_path, mode = 'ro')
+    path = file_path.to_s.strip
+    return { success: false, message: 'Path file tidak boleh kosong.' } if path.empty?
+    return { success: false, message: "File tidak ditemukan: #{path}" } unless File.exist?(path)
+
+    fmt = detect_image_format(path)
+    img_eng = detect_image_engines
+    id = "img_#{Time.now.to_i}_#{rand(1000)}"
+    base_name = sanitize_volume_name(File.basename(path, File.extname(path)))
+    base_name = "IMAGE_#{Time.now.to_i}" if base_name.empty?
+    staging_dir = "/tmp/unimount_img_staging/#{id}"
+
+    # 1. Native Apple + Raw Disk Images via hdiutil
+    if %w[dmg iso cdr sparseimage img raw dd].include?(fmt)
+      cmd = ['/usr/bin/hdiutil', 'attach', '-plist', '-nobrowse']
+      cmd << '-readonly' if mode != 'rw'
+      cmd.concat(['-imagekey', 'diskimage-class=CRawDiskImage']) if %w[img raw dd].include?(fmt)
+      cmd << path
+
+      out, err, st = Open3.capture3(*cmd)
+      unless st.success?
+        return { success: false, message: "Gagal attach via hdiutil: #{(err + out).strip}" }
+      end
+
+      json_out, = Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: out)
+      plist_data = (JSON.parse(json_out) rescue {}) || {}
+      entities = plist_data['system-entities'] || []
+      mounted_entity = entities.find { |e| e['mount-point'] && !e['mount-point'].empty? }
+      dev_entity = entities.find { |e| e['dev-entry'] } || {}
+      mp = mounted_entity ? mounted_entity['mount-point'] : nil
+      dev_node = dev_entity['dev-entry']
+
+      unless mp
+        return {
+          success: true,
+          dev_node: dev_node,
+          message: "Image ter-attach di #{dev_node || 'device'}, tetapi tidak ada volume macOS native yang otomatis ter-mount (format mungkin Linux/BSD)."
+        }
+      end
+
+      entry = {
+        'id' => id,
+        'file_path' => path,
+        'file_name' => File.basename(path),
+        'format' => fmt.upcase,
+        'engine' => 'hdiutil (Native)',
+        'mount_point' => mp,
+        'dev_node' => dev_node,
+        'mode' => mode == 'rw' ? 'rw' : 'ro',
+        'mounted_at' => Time.now.iso8601
+      }
+      items = load_mounted_images
+      items << entry
+      save_mounted_images(items)
+      log('INFO', "SUKSES mount image #{File.basename(path)} (#{fmt.upcase}) via hdiutil di #{mp}")
+      return { success: true, mount_point: mp, entry: entry, message: "Berhasil mount #{File.basename(path)} di #{mp}" }
+    end
+
+    # 2. Compound Packages: .ipsw & .ova
+    if fmt == 'ipsw'
+      FileUtils.mkdir_p(staging_dir)
+      list_out, _, st_l = Open3.capture3('/usr/bin/bsdtar', '-tvf', path)
+      unless st_l.success?
+        FileUtils.rm_rf(staging_dir)
+        return { success: false, message: 'Gagal membaca isi paket IPSW.' }
+      end
+      dmg_entries = list_out.lines.select { |l| l.strip.end_with?('.dmg') }
+      if dmg_entries.empty?
+        FileUtils.rm_rf(staging_dir)
+        return { success: false, message: 'Tidak ditemukan file .dmg di dalam arsip IPSW.' }
+      end
+      # Pick largest .dmg (typically RootFS)
+      largest_line = dmg_entries.max_by { |l| l.split(/\s+/)[4].to_i }
+      inner_dmg = largest_line.strip.split(/\s+/).last
+      _, err_x, st_x = Open3.capture3('/usr/bin/bsdtar', '-xf', path, '-C', staging_dir, inner_dmg)
+      unless st_x.success?
+        FileUtils.rm_rf(staging_dir)
+        return { success: false, message: "Gagal mengekstrak RootFS DMG dari IPSW: #{err_x}" }
+      end
+      extracted_dmg = File.join(staging_dir, inner_dmg)
+      out_h, err_h, st_h = Open3.capture3('/usr/bin/hdiutil', 'attach', '-plist', '-readonly', extracted_dmg)
+      unless st_h.success?
+        FileUtils.rm_rf(staging_dir)
+        return { success: false, message: "Gagal mount DMG dari IPSW: #{(err_h + out_h).strip}" }
+      end
+      json_out, = Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: out_h)
+      entities = ((JSON.parse(json_out) rescue {}) || {})['system-entities'] || []
+      mounted_entity = entities.find { |e| e['mount-point'] && !e['mount-point'].empty? }
+      dev_entity = entities.find { |e| e['dev-entry'] } || {}
+      mp = mounted_entity ? mounted_entity['mount-point'] : staging_dir
+      entry = {
+        'id' => id,
+        'file_path' => path,
+        'file_name' => File.basename(path),
+        'format' => 'IPSW',
+        'engine' => 'bsdtar + hdiutil',
+        'mount_point' => mp,
+        'dev_node' => dev_entity['dev-entry'],
+        'staging_dir' => staging_dir,
+        'mode' => 'ro',
+        'mounted_at' => Time.now.iso8601
+      }
+      items = load_mounted_images
+      items << entry
+      save_mounted_images(items)
+      log('INFO', "SUKSES mount IPSW #{File.basename(path)} di #{mp}")
+      return { success: true, mount_point: mp, entry: entry, message: "Berhasil mount IPSW di #{mp}" }
+    end
+
+    # 3. Archives (.zip, .tar*, .ova, .7z, .rar)
+    if %w[zip tar tar.gz tar.xz tar.zst tar.bz2 ova 7z rar].include?(fmt)
+      mp = "/Volumes/ARCHIVE_#{base_name}"
+      mp = "/Volumes/ARCHIVE_#{base_name}_#{rand(999)}" if Dir.exist?(mp)
+
+      if img_eng['fuse_archive']
+        FileUtils.mkdir_p(mp)
+        _o, err, st = Open3.capture3(img_eng['fuse_archive'], path, mp)
+        unless st.success?
+          Dir.rmdir(mp) rescue nil
+          return { success: false, message: "Gagal mount archive via #{File.basename(img_eng['fuse_archive'])}: #{err}" }
+        end
+        engine_label = File.basename(img_eng['fuse_archive'])
+      elsif %w[zip tar tar.gz tar.xz tar.bz2 ova].include?(fmt)
+        FileUtils.mkdir_p(mp)
+        _o, err, st = Open3.capture3('/usr/bin/bsdtar', '-xf', path, '-C', mp)
+        unless st.success?
+          FileUtils.rm_rf(mp) rescue nil
+          return { success: false, message: "Gagal membuka archive via bsdtar: #{err}" }
+        end
+        engine_label = 'bsdtar-extract'
+      elsif img_eng['sevenzip']
+        FileUtils.mkdir_p(mp)
+        sz = img_eng['sevenzip']
+        cmd = sz.end_with?('unar') ? [sz, '-o', mp, path] : [sz, 'x', "-o#{mp}", '-y', path]
+        _o, err, st = Open3.capture3(*cmd)
+        unless st.success?
+          FileUtils.rm_rf(mp) rescue nil
+          return { success: false, message: "Gagal membuka #{fmt.upcase}: #{err}" }
+        end
+        engine_label = 'bsdtar-extract'
+      else
+        return {
+          success: false,
+          message: "Format #{fmt.upcase} memerlukan fuse-archive atau 7z/unar terpasang di sistem."
+        }
+      end
+
+      entry = {
+        'id' => id,
+        'file_path' => path,
+        'file_name' => File.basename(path),
+        'format' => fmt.upcase,
+        'engine' => engine_label,
+        'mount_point' => mp,
+        'mode' => 'ro',
+        'mounted_at' => Time.now.iso8601
+      }
+      items = load_mounted_images
+      items << entry
+      save_mounted_images(items)
+      log('INFO', "SUKSES buka archive #{File.basename(path)} di #{mp} (#{engine_label})")
+      return { success: true, mount_point: mp, entry: entry, message: "Archive dibuka (Read-Only) di #{mp}" }
+    end
+
+    # 4. VM Disks (.qcow2, .vmdk, .vdi, .vhd, .vhdx)
+    if %w[qcow2 vmdk vdi vhd vhdx].include?(fmt)
+      unless img_eng['qemu_img']
+        return {
+          success: false,
+          message: "Format VM Disk (#{fmt.upcase}) memerlukan tool 'qemu-img' (dari paket QEMU). Pasang QEMU agar UniMount dapat mengonversi & attach #{fmt.upcase} ke hdiutil."
+        }
+      end
+      FileUtils.mkdir_p(staging_dir)
+      raw_img = File.join(staging_dir, "#{base_name}.img")
+      _o, err_q, st_q = Open3.capture3(img_eng['qemu_img'], 'convert', '-O', 'raw', path, raw_img)
+      unless st_q.success?
+        FileUtils.rm_rf(staging_dir)
+        return { success: false, message: "qemu-img gagal mengonversi #{fmt.upcase}: #{err_q}" }
+      end
+      out_h, err_h, st_h = Open3.capture3('/usr/bin/hdiutil', 'attach', '-plist', '-readonly', '-imagekey', 'diskimage-class=CRawDiskImage', raw_img)
+      unless st_h.success?
+        FileUtils.rm_rf(staging_dir)
+        return { success: false, message: "Gagal attach raw image hasil konversi: #{(err_h + out_h).strip}" }
+      end
+      json_out, = Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: out_h)
+      entities = ((JSON.parse(json_out) rescue {}) || {})['system-entities'] || []
+      mounted_entity = entities.find { |e| e['mount-point'] && !e['mount-point'].empty? }
+      dev_entity = entities.find { |e| e['dev-entry'] } || {}
+      mp = mounted_entity ? mounted_entity['mount-point'] : staging_dir
+      entry = {
+        'id' => id,
+        'file_path' => path,
+        'file_name' => File.basename(path),
+        'format' => fmt.upcase,
+        'engine' => 'qemu-img + hdiutil',
+        'mount_point' => mp,
+        'dev_node' => dev_entity['dev-entry'],
+        'staging_dir' => staging_dir,
+        'mode' => 'ro',
+        'mounted_at' => Time.now.iso8601
+      }
+      items = load_mounted_images
+      items << entry
+      save_mounted_images(items)
+      return { success: true, mount_point: mp, entry: entry, message: "Berhasil mount VM Disk #{File.basename(path)} di #{mp}" }
+    end
+
+    # 5. Linux SquashFS / EROFS / WIM / Optical / Emulator / Forensic
+    if %w[squashfs appimage].include?(fmt)
+      return { success: false, message: "Format #{fmt.upcase} memerlukan driver 'squashfuse' terpasang." } unless img_eng['squashfuse']
+
+      mp = "/Volumes/#{base_name}"
+      FileUtils.mkdir_p(mp)
+      _o, err, st = Open3.capture3(img_eng['squashfuse'], path, mp)
+      unless st.success?
+        Dir.rmdir(mp) rescue nil
+        return { success: false, message: "squashfuse gagal: #{err}" }
+      end
+      entry = { 'id' => id, 'file_path' => path, 'file_name' => File.basename(path), 'format' => fmt.upcase, 'engine' => 'squashfuse', 'mount_point' => mp, 'mode' => 'ro', 'mounted_at' => Time.now.iso8601 }
+      items = load_mounted_images; items << entry; save_mounted_images(items)
+      return { success: true, mount_point: mp, entry: entry, message: "Mounted #{fmt.upcase} di #{mp}" }
+    end
+
+    if fmt == 'erofs'
+      return { success: false, message: "Format EROFS memerlukan driver 'erofs-fuse' terpasang." } unless img_eng['erofs_fuse']
+    end
+
+    if %w[wim esd].include?(fmt)
+      return { success: false, message: "Format #{fmt.upcase} memerlukan 'wimlib-imagex' (wimlib) terpasang." } unless img_eng['wimlib']
+    end
+
+    if %w[bin cue nrg mdf ccd chd].include?(fmt)
+      needed = fmt == 'chd' ? 'chdman (MAME)' : 'bchunk / iat / mdf2iso / nrg2iso'
+      return { success: false, message: "Format #{fmt.upcase} memerlukan tool konversi #{needed} terpasang." }
+    end
+
+    if %w[e01 ex01 aff].include?(fmt)
+      needed = fmt == 'aff' ? 'afflib (affuse)' : 'libewf (ewfmount)'
+      return { success: false, message: "Format forensik #{fmt.upcase} memerlukan #{needed} terpasang." }
+    end
+
+    { success: false, message: "Format .#{fmt} belum didukung atau engine belum terpasang." }
+  end
+
+  def self.unmount_image_or_archive(id)
+    items = load_mounted_images
+    entry = items.find { |i| i['id'] == id }
+    return { success: false, message: 'Image tidak ditemukan atau sudah di-unmount.' } unless entry
+
+    mp = entry['mount_point'].to_s
+    dev_node = entry['dev_node'].to_s
+    staging = entry['staging_dir'].to_s
+
+    if !dev_node.empty?
+      system('/usr/bin/hdiutil', 'detach', dev_node, out: File::NULL, err: File::NULL) ||
+        system('/usr/bin/hdiutil', 'detach', '-force', dev_node, out: File::NULL, err: File::NULL)
+    elsif entry['engine'] == 'bsdtar-extract'
+      FileUtils.rm_rf(mp) if mp.start_with?('/Volumes/ARCHIVE_')
+    elsif !mp.empty?
+      system('/sbin/umount', mp, out: File::NULL, err: File::NULL) ||
+        system('/sbin/umount', '-f', mp, out: File::NULL, err: File::NULL)
+      Dir.rmdir(mp) if Dir.exist?(mp) && Dir.empty?(mp) rescue nil
+    end
+
+    FileUtils.rm_rf(staging) if !staging.empty? && staging.start_with?('/tmp/unimount_img_staging/')
+    items.reject! { |i| i['id'] == id }
+    save_mounted_images(items)
+    log('INFO', "SUKSES unmount image/archive #{entry['file_name']} dari #{mp}")
+    { success: true, message: "#{entry['file_name']} berhasil di-unmount." }
   end
 
   def self.read_recent_logs(limit = 100)

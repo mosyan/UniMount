@@ -141,6 +141,31 @@ ObjC.registerSubclass({
       implementation: function(timer) {
         if (!busyExecuting) {
           const currentTitle = ObjC.unwrap(webView.title) || '';
+          if (currentTitle.indexOf('OPEN_URL:') === 0) {
+            const targetUrl = currentTitle.substring(9);
+            webView.evaluateJavaScriptCompletionHandler($("document.title = 'UniMount by Mosyans';"), null);
+            try {
+              $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(targetUrl)));
+            } catch (e) {}
+            return;
+          }
+          if (currentTitle === 'PICK_IMAGE_FILE') {
+            webView.evaluateJavaScriptCompletionHandler($("document.title = 'UniMount by Mosyans';"), null);
+            try {
+              const panel = $.NSOpenPanel.openPanel;
+              panel.setCanChooseFiles(true);
+              panel.setCanChooseDirectories(false);
+              panel.setAllowsMultipleSelection(false);
+              panel.setTitle($('Select Disk Image or Archive — UniMount'));
+              if (panel.runModal === $.NSModalResponseOK) {
+                const url = panel.URLs.objectAtIndex(0);
+                const pathStr = ObjC.unwrap(url.path);
+                const jsCall = 'if (typeof onImageFileSelected === "function") onImageFileSelected(' + JSON.stringify(pathStr) + ');';
+                webView.evaluateJavaScriptCompletionHandler($(jsCall), null);
+              }
+            } catch (e) {}
+            return;
+          }
           if (currentTitle.indexOf('CMD:') === 0) {
             busyExecuting = true;
             const cmdJson = currentTitle.substring(4);
@@ -231,6 +256,14 @@ ObjC.registerSubclass({
         webView.evaluateJavaScriptCompletionHandler($("switchTab('disks');"), null);
       }
     },
+    'showImagesTab:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+        webView.evaluateJavaScriptCompletionHandler($("switchTab('images');"), null);
+      }
+    },
     'showRulesTab:': {
       types: ['void', ['id']],
       implementation: function(sender) {
@@ -258,7 +291,9 @@ ObjC.registerSubclass({
     'showAboutAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        app.orderFrontStandardAboutPanel(null);
+        mainWindow.makeKeyAndOrderFront(null);
+        app.activateIgnoringOtherApps(true);
+        webView.evaluateJavaScriptCompletionHandler($('if (typeof openAboutModal === "function") openAboutModal();'), null);
       }
     },
     'quitAppAction:': {
@@ -360,15 +395,19 @@ function setupApplicationMenuBar() {
   viewDisks.setTarget(delegate);
   viewMenu.addItem(viewDisks);
 
-  const viewRules = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Auto-Mount & Rules'), 'showRulesTab:', '2');
+  const viewImages = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Images & Archives'), 'showImagesTab:', '2');
+  viewImages.setTarget(delegate);
+  viewMenu.addItem(viewImages);
+
+  const viewRules = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Auto-Mount & Rules'), 'showRulesTab:', '3');
   viewRules.setTarget(delegate);
   viewMenu.addItem(viewRules);
 
-  const viewEngines = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Multi-Engine & Drivers'), 'showEnginesTab:', '3');
+  const viewEngines = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Multi-Engine & Drivers'), 'showEnginesTab:', '4');
   viewEngines.setTarget(delegate);
   viewMenu.addItem(viewEngines);
 
-  const viewLogs = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Shutdown Guard & Logs'), 'showLogsTab:', '4');
+  const viewLogs = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Shutdown Guard & Logs'), 'showLogsTab:', '5');
   viewLogs.setTarget(delegate);
   viewMenu.addItem(viewLogs);
 
@@ -420,6 +459,7 @@ addMenuItem('▶ Mount All Partitions (Read-Write)', 'mountAllAction:', '');
 addMenuItem('⏹ Safe Unmount All (Sync & Flush)', 'unmountAllAction:', '');
 addMenuItem('📂 Buka Folder /Volumes di Finder', 'openVolumesAction:', '');
 statusMenu.addItem($.NSMenuItem.separatorItem);
+addMenuItem('ℹ️ About UniMount by Mosyans', 'showAboutAction:', '');
 addMenuItem('Keluar UI (Daemon Tetap Jaga Disk)', 'quitAppAction:', 'q');
 
 statusItem.setMenu(statusMenu);

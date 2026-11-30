@@ -57,6 +57,7 @@ function switchTab(tabId, btnEl) {
 
   const titleMap = {
     disks: 'tab_disks',
+    images: 'tab_images',
     rules: 'tab_rules',
     engines: 'tab_engines',
     guard: 'tab_guard'
@@ -100,6 +101,7 @@ window.__UNIMOUNT_RECEIVE_STATE__ = function(data) {
   currentState = data;
   renderHeaderStatus(data);
   renderPartitions(data);
+  renderImagesTab(data);
   renderRules(data);
   renderEngines(data);
   renderGuardAndLogs(data);
@@ -778,3 +780,157 @@ window.addEventListener('DOMContentLoaded', () => {
   refreshStatus();
   setInterval(refreshStatus, 10000);
 });
+
+// ============================================================================
+// Images & Archives + About Modal
+// ============================================================================
+
+function openExternalUrl(url) {
+  document.title = 'OPEN_URL:' + url;
+}
+
+function openAboutModal() {
+  const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+  const logoSrc = isDark ? 'logo_dark.png' : 'logo_light.png';
+  const desc = currentLang === 'id'
+    ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
+    : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, and 4-Layer Multi-Boot Protection Daemon for macOS.';
+
+  openModal(
+    'About UniMount',
+    'v1.0.0',
+    '',
+    `
+      <div class="about-hero">
+        <div class="about-logo-box"><img src="${logoSrc}" alt="UniMount Logo"></div>
+        <div style="font-size:18px;font-weight:700;color:var(--text-primary);">UniMount</div>
+        <span class="about-version-pill">Version 1.0.0 — macOS Monterey+</span>
+        <p class="about-desc">${escapeHtml(desc)}</p>
+        <div class="about-creator-box">
+          <div style="text-align:left;">
+            <div style="font-size:11px;color:var(--text-muted);">Created &amp; Engineered by</div>
+            <div style="font-size:13.5px;font-weight:600;color:var(--text-primary);">Mosyans</div>
+          </div>
+          <button class="about-web-btn" onclick="openExternalUrl('https://mosyans.web.id')">
+            <span>mosyans.web.id</span>
+            <span>↗</span>
+          </button>
+        </div>
+      </div>
+    `
+  );
+}
+
+function pickImageFile() {
+  document.title = 'PICK_IMAGE_FILE';
+}
+
+function onImageFileSelected(filePath) {
+  const inp = document.getElementById('imagePathInput');
+  if (inp && filePath) {
+    inp.value = filePath;
+    showToast('Selected: ' + filePath, 2500);
+  }
+}
+
+async function mountSelectedImage() {
+  const inp = document.getElementById('imagePathInput');
+  const sel = document.getElementById('imageModeSelect');
+  const filePath = (inp?.value || '').trim();
+  const mode = sel?.value || 'ro';
+  if (!filePath) {
+    showToast(currentLang === 'id' ? 'Pilih file image atau archive terlebih dahulu!' : 'Please select an image or archive file first!');
+    return;
+  }
+  showToast('Mounting: ' + filePath + '...');
+  const res = await callApi('mount_image', { file_path: filePath, mode });
+  if (res.success) {
+    showToast(res.message || 'Image mounted!');
+  } else {
+    openModal('Mount Image / Archive', 'INFO', 'warn', `<p>${escapeHtml(res.message || 'Unable to mount file.')}</p>`);
+  }
+  await refreshStatus();
+}
+
+async function unmountImage(id) {
+  showToast('Unmounting image...');
+  const res = await callApi('unmount_image', { id });
+  showToast(res.message || 'Unmounted.');
+  await refreshStatus();
+}
+
+function renderImagesTab(data) {
+  const listEl = document.getElementById('mountedImagesList');
+  const matrixEl = document.getElementById('imageFormatsMatrix');
+  if (!listEl || !matrixEl) return;
+
+  const mounted = data.mounted_images || [];
+  if (mounted.length === 0) {
+    listEl.innerHTML = `<div class="empty-card">${t('img_none_mounted')}</div>`;
+  } else {
+    listEl.innerHTML = mounted.map(item => `
+      <article class="part-card">
+        <div class="part-card-head">
+          <div class="part-card-identity">
+            <div class="part-name" title="${escapeHtml(item.file_name)}">${escapeHtml(item.file_name)}</div>
+            <div class="part-bsd" title="${escapeHtml(item.mount_point)}">${escapeHtml(item.mount_point)}</div>
+          </div>
+          <div class="part-head-badges">
+            <span class="fs-badge fs-apfs">${escapeHtml(item.format || 'IMG')}</span>
+            <span class="boot-pill on">${escapeHtml((item.mode || 'ro').toUpperCase())}</span>
+          </div>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">Engine: <span class="mono">${escapeHtml(item.engine || 'native')}</span></div>
+        <div class="action-row-primary">
+          <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(item.mount_point)}')">${t('btn_open_finder')}</button>
+          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeHtml(item.id)}')">${t('btn_unmount')}</button>
+        </div>
+      </article>
+    `).join('');
+  }
+
+  const ie = data.image_engines || {};
+  const categories = [
+    {
+      title: 'Native + VM Disks',
+      ready: Boolean(ie.hdiutil),
+      badge: ie.qemu_img ? 'Native + QEMU Ready' : 'Native Ready (QEMU Optional)',
+      tags: ['.dmg', '.iso', '.cdr', '.sparseimage', '.img', '.raw', '.dd', '.qcow2', '.vmdk', '.vdi', '.vhd', '.vhdx'],
+      note: ie.qemu_img ? 'hdiutil & qemu-img active.' : 'hdiutil active out-of-the-box. Install qemu-img for QCOW2/VMDK/VDI/VHDX.'
+    },
+    {
+      title: 'Archives & Linux FS',
+      ready: Boolean(ie.bsdtar),
+      badge: ie.fuse_archive || ie.squashfuse ? 'Native + FUSE Ready' : 'bsdtar Ready (FUSE Optional)',
+      tags: ['.zip', '.tar', '.tar.gz', '.tar.xz', '.tar.zst', '.7z', '.rar', '.squashfs', '.appimage', '.erofs', '.wim', '.esd'],
+      note: 'bsdtar native active. Optional: fuse-archive, squashfuse, erofs-fuse, wimlib.'
+    },
+    {
+      title: 'Optical & Emulator',
+      ready: Boolean(ie.optical || ie.chdman),
+      badge: (ie.optical || ie.chdman) ? 'Tools Ready' : 'Optional Engines',
+      tags: ['.bin+.cue', '.nrg', '.mdf', '.ccd', '.chd'],
+      note: 'Requires bchunk / iat / mdf2iso / nrg2iso or chdman (MAME).'
+    },
+    {
+      title: 'Forensic & Compound',
+      ready: Boolean(ie.bsdtar),
+      badge: (ie.ewfmount || ie.affuse) ? 'Full Forensic Ready' : 'IPSW/OVA Native Ready',
+      tags: ['.ipsw', '.ova', '.e01', '.ex01', '.aff'],
+      note: '.ipsw & .ova supported natively via bsdtar + hdiutil. .e01/.aff require libewf / afflib.'
+    }
+  ];
+
+  matrixEl.innerHTML = categories.map(cat => `
+    <div class="format-cat-card">
+      <div class="format-cat-head">
+        <h4>${cat.title}</h4>
+        <span class="pill"><span class="dot ${cat.ready ? 'green' : 'amber'}"></span> ${cat.badge}</span>
+      </div>
+      <div class="format-tags">
+        ${cat.tags.map(tg => `<span class="format-tag">${tg}</span>`).join('')}
+      </div>
+      <div class="format-cat-note">${cat.note}</div>
+    </div>
+  `).join('');
+}

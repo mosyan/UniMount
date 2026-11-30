@@ -35,9 +35,19 @@ const I18N_DICTIONARY = {
 
     // Navigation Tabs
     tab_disks: "Disks & Partitions",
+    tab_images: "Images & Archives",
     tab_rules: "Auto-Mount & Naming",
     tab_engines: "Engines & Drivers",
     tab_guard: "Safety Guard & Logs",
+
+    // Images & Archives Tab
+    img_picker_title: "Mount Disk Image or Archive",
+    img_picker_desc: "Select any disk image (.dmg, .iso, .img, .raw, .qcow2, .vmdk), compound package (.ipsw, .ova), or archive (.zip, .tar*, .7z, .rar) to mount or browse.",
+    btn_browse_file: "Browse File...",
+    btn_mount_image: "Mount Image",
+    img_mounted_title: "Active Mounted Images & Archives",
+    img_matrix_title: "Supported Formats & Engine Matrix",
+    img_none_mounted: "No disk images or archives currently mounted.",
 
     // Banner
     banner_setup_title: "One Step Away from Permanent Auto-Mount",
@@ -137,9 +147,19 @@ const I18N_DICTIONARY = {
 
     // Navigation Tabs
     tab_disks: "Disks & Partitions",
+    tab_images: "Images & Archives",
     tab_rules: "Auto-Mount & Naming",
     tab_engines: "Engines & Drivers",
     tab_guard: "Safety Guard & Logs",
+
+    // Images & Archives Tab (ID)
+    img_picker_title: "Mount Disk Image atau Archive",
+    img_picker_desc: "Pilih file disk image (.dmg, .iso, .img, .raw, .qcow2, .vmdk), paket (.ipsw, .ova), atau arsip (.zip, .tar*, .7z, .rar) untuk di-mount atau dibuka.",
+    btn_browse_file: "Pilih File...",
+    btn_mount_image: "Mount Image",
+    img_mounted_title: "Image & Archive yang Sedang Ter-Mount",
+    img_matrix_title: "Format yang Didukung & Matrix Engine",
+    img_none_mounted: "Belum ada disk image atau archive yang sedang ter-mount.",
 
     // Banner
     banner_setup_title: "Satu Langkah Lagi untuk Auto-Mount Permanen",
