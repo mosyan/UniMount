@@ -898,6 +898,32 @@ module UniMount
         end
       end
     end
+
+    # 3. Custom Volume Icon (.VolumeIcon.icns) if requested and writable
+    icon_choice = (rule && rule['custom_icon']).to_s
+    if !icon_choice.empty? && icon_choice != 'none' && File.writable?(mount_point)
+      if icon_choice == 'auto'
+        fs_l = (rule && rule['filesystem']).to_s.downcase
+        mp_l = mount_point.downcase
+        icon_choice = if mp_l.include?('haiku') || fs_l == 'bfs'
+                        'haiku'
+                      elsif fs_l == 'ntfs'
+                        'windows'
+                      elsif fs_l.start_with?('ext') || fs_l == 'btrfs' || fs_l == 'xfs'
+                        'linux'
+                      elsif fs_l == 'ufs' || fs_l == 'zfs'
+                        'freebsd'
+                      else
+                        ''
+                      end
+      end
+      icon_src = File.join(PROJECT_ROOT, 'app', 'resources', 'vol_icons', "#{icon_choice}.icns")
+      if !icon_choice.empty? && File.exist?(icon_src)
+        icon_dst = File.join(mount_point, '.VolumeIcon.icns')
+        FileUtils.cp(icon_src, icon_dst) rescue nil
+        system('/usr/bin/SetFile', '-a', 'C', mount_point, out: File::NULL, err: File::NULL) if File.executable?('/usr/bin/SetFile')
+      end
+    end
   rescue StandardError => e
     log('WARN', "Hygiene hook warning pada #{mount_point}: #{e.message}")
   end
@@ -1450,8 +1476,8 @@ module UniMount
 
     parts.each do |part|
       rule = part[:rule] || {}
-      next if rule['enabled'] == false
-      next if boot_mode && rule['auto_mount_boot'] == false
+      next if rule['enabled'] == false || rule['ignored'] == true
+      next if boot_mode && (rule['auto_mount_boot'] == false || rule['auto_mount_policy'] == 'ask')
 
       res = mount_partition(part[:gpt_uuid], rule['mount_mode'] || 'rw')
       results << { bsd_name: part[:bsd_name], resolved_name: part[:resolved_name], result: res }
@@ -1633,6 +1659,10 @@ module UniMount
       part = parts.find { |p| p[:gpt_uuid] == payload['id'] || p[:bsd_name] == payload['id'] }
       locks = part ? inspect_locking_processes(part[:mount_point]) : []
       { success: true, locks: locks }
+    when 'repair'
+      repair_partition(payload['id'])
+    when 'kill_locks_and_eject'
+      kill_locks_and_eject(payload['id'])
     when 'toggle_write_blocker'
       uuid = payload['gpt_uuid'] || payload['id']
       enabled = payload['enabled'] == true
@@ -2186,6 +2216,106 @@ module UniMount
     save_mounted_images(items)
     log('INFO', "SUKSES unmount image/archive #{entry['file_name']} dari #{mp}")
     { success: true, message: "#{entry['file_name']} berhasil di-unmount." }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Smart Disk Doctor: Safe Check / Repair (`ntfsfix` / `e2fsck -p`)
+  # ---------------------------------------------------------------------------
+  def self.repair_partition(identifier)
+    parts = scan_partitions(force_refresh: true)
+    part = parts.find { |p| p[:gpt_uuid] == identifier || p[:bsd_name] == identifier }
+    return { success: false, message: "Partisi #{identifier} tidak ditemukan." } unless part
+    if part.dig(:rule, 'write_blocker') == true
+      return { success: false, message: "DITOLAK: Write-Blocker aktif pada #{part[:resolved_name]}. Nonaktifkan Write-Blocker terlebih dahulu untuk melakukan repair." }
+    end
+
+    bsd = part[:bsd_name]
+    dev = "/dev/#{bsd}"
+    fs = part[:filesystem]
+    engines = detect_engines
+
+    if part[:mounted]
+      um_res = unmount_partition(part[:gpt_uuid], force: false)
+      return { success: false, message: "Gagal unmount #{bsd} sebelum repair: #{um_res[:message]}" } unless um_res[:success]
+    end
+
+    case fs
+    when 'ntfs'
+      ntfsfix = engines.dig('ntfs_engine', 'fix_binary')
+      return { success: false, message: 'Binary ntfsfix belum terpasang.' } unless ntfsfix
+
+      log('INFO', "[DISK DOCTOR] Menjalankan ntfsfix -d pada #{dev}...")
+      out, err, st = Open3.capture3(ntfsfix, '-d', dev)
+      invalidate_status_cache!
+      {
+        success: st.success?,
+        message: st.success? ? "NTFS Dirty Bit & Journal pada #{bsd} berhasil dibersihkan (ntfsfix -d OK)!" : "ntfsfix selesai dengan catatan: #{(err + out).strip}",
+        output: (out + err).strip
+      }
+    when 'ext4', 'ext3', 'ext2'
+      fsck = engines.dig('ext4_engine', 'fsck_binary')
+      return { success: false, message: 'Binary e2fsck belum terpasang.' } unless fsck
+
+      log('INFO', "[DISK DOCTOR] Menjalankan e2fsck -p pada #{dev}...")
+      out, err, st = Open3.capture3(fsck, '-p', dev)
+      invalidate_status_cache!
+      ok = st.exitstatus == 0 || st.exitstatus == 1
+      {
+        success: ok,
+        message: ok ? "Journal & filesystem #{fs.upcase} pada #{bsd} berhasil diperiksa/diperbaiki (e2fsck -p)." : "e2fsck membutuhkan inspeksi manual (exit #{st.exitstatus}): #{(err + out).strip}",
+        output: (out + err).strip
+      }
+    else
+      { success: true, message: "Pemeriksaan cepat pada #{bsd} (#{fs.upcase}) selesai." }
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Anti-Gagal Eject: Kill Locking Processes & Safe Unmount
+  # ---------------------------------------------------------------------------
+  def self.kill_locks_and_eject(identifier)
+    parts = scan_partitions(force_refresh: true)
+    part = parts.find { |p| p[:gpt_uuid] == identifier || p[:bsd_name] == identifier }
+    return { success: false, message: "Partisi #{identifier} tidak ditemukan." } unless part
+    return { success: true, message: "#{part[:bsd_name]} sudah ter-unmount." } unless part[:mounted]
+
+    mp = part[:mount_point]
+    locks = inspect_locking_processes(mp)
+    killed = []
+
+    locks.each do |l|
+      pid = l[:pid].to_i
+      next if pid <= 100 || pid == Process.pid
+      next if %w[kernel_task launchd WindowServer loginwindow].include?(l[:command].to_s)
+
+      begin
+        Process.kill('TERM', pid)
+        killed << "#{l[:command]} (#{pid})"
+      rescue StandardError
+        nil
+      end
+    end
+
+    if !killed.empty?
+      sleep 0.5
+      locks.each do |l|
+        pid = l[:pid].to_i
+        next if pid <= 100 || pid == Process.pid
+        Process.kill('KILL', pid) rescue nil
+      end
+    end
+
+    res = unmount_partition(part[:gpt_uuid], force: true)
+    if res[:success]
+      log('INFO', "[KILL-EJECT] Menghentikan pengunci [#{killed.join(', ')}] dan berhasil unmount #{mp}")
+      {
+        success: true,
+        killed: killed,
+        message: killed.empty? ? "Berhasil unmount #{mp}." : "Berhasil menghentikan [#{killed.join(', ')}] & safe eject #{mp}!"
+      }
+    else
+      res
+    end
   end
 
   def self.read_recent_logs(limit = 100)

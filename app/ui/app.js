@@ -270,10 +270,12 @@ function copyGptUuid(uuid) {
 
 function renderPartitions(data) {
   const list = document.getElementById('partitionList');
-  const parts = data.partitions || [];
-  if (!hasStateChanged('partitions', { parts, ufs: data.engines?.ufs_engine?.rw_capable, expanded: [..._expandedMetaIds] })) return;
+  const allParts = data.partitions || [];
+  const parts = allParts.filter(p => !(p.rule && p.rule.ignored === true));
+  const hiddenCount = allParts.length - parts.length;
+  if (!hasStateChanged('partitions', { parts, hiddenCount, ufs: data.engines?.ufs_engine?.rw_capable, expanded: [..._expandedMetaIds] })) return;
   if (parts.length === 0) {
-    list.innerHTML = `<div class="empty-card">${t('no_partitions')}</div>`;
+    list.innerHTML = `<div class="empty-card">${hiddenCount > 0 ? `${hiddenCount} partition(s) hidden by Per-UUID Rules.` : t('no_partitions')}</div>`;
     return;
   }
 
@@ -534,6 +536,30 @@ function renderRules(data) {
             </div>
           </label>
 
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>${t('rule_custom_icon')}</strong>
+            </div>
+            <select class="ui-select" id="icon_${uid}">
+              <option value="auto" ${(r.custom_icon || 'auto') === 'auto' ? 'selected' : ''}>Auto (Match OS / Filesystem)</option>
+              <option value="windows" ${r.custom_icon === 'windows' ? 'selected' : ''}>Windows Emblem</option>
+              <option value="linux" ${r.custom_icon === 'linux' ? 'selected' : ''}>Linux Tux</option>
+              <option value="freebsd" ${r.custom_icon === 'freebsd' ? 'selected' : ''}>FreeBSD Daemon</option>
+              <option value="haiku" ${r.custom_icon === 'haiku' ? 'selected' : ''}>Haiku Leaf</option>
+              <option value="none" ${r.custom_icon === 'none' ? 'selected' : ''}>Default macOS Disk</option>
+            </select>
+          </div>
+
+          <label class="toggle-row">
+            <div class="toggle-row-text">
+              <strong>${t('rule_ignore_part')}</strong>
+            </div>
+            <div class="switch-wrap">
+              <input type="checkbox" id="ignore_${uid}" ${r.ignored === true ? 'checked' : ''}>
+              <span class="switch-slider"></span>
+            </div>
+          </label>
+
           ${isLinux ? `
           <div class="setting-row">
             <div class="setting-label">
@@ -694,6 +720,10 @@ async function unmountPart(id, force = false) {
   showToast(`Safe Unmounting: ${id}...`);
   const res = await callApi('unmount', { id, force });
   showToast(res.message || 'Unmount complete.');
+  if (!res.success && res.locked_by && res.locked_by.length > 0) {
+    const part = (currentState?.partitions || []).find(p => p.gpt_uuid === id || p.bsd_name === id);
+    await checkLockingApps(id, part ? part.bsd_name : id);
+  }
   await refreshStatus();
 }
 
@@ -714,7 +744,12 @@ async function triggerUnmountAll() {
 async function checkHealth(id, bsd) {
   showToast(`Inspecting filesystem health for ${bsd}...`);
   const res = await callApi('health', { id });
-  if (res.clean) {
+  const isClean = Boolean(res.healthy || res.clean || res.status === 'clean');
+  const repairBtn = `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
+    <button class="btn btn-amber" onclick="repairDisk('${escapeHtml(id)}', '${escapeHtml(bsd)}')">${t('btn_repair_disk')}</button>
+  </div>`;
+
+  if (isClean) {
     openModal(
       `Health Check — /dev/${bsd}`,
       'CLEAN JOURNAL',
@@ -722,19 +757,34 @@ async function checkHealth(id, bsd) {
       `<p>${currentLang === 'id'
         ? `Partisi <strong>/dev/${escapeHtml(bsd)}</strong> dalam keadaan <strong>BERSIH</strong>. Tidak ada indikasi journal kotor atau korupsi filesystem.`
         : `Partition <strong>/dev/${escapeHtml(bsd)}</strong> is <strong>CLEAN</strong>. No dirty journal or filesystem corruption detected.`}</p>
-       <div class="modal-pre">${escapeHtml(res.message || 'Probe passed with exit code 0.')}</div>`
+       <div class="modal-pre">${escapeHtml(res.message || 'Probe passed with exit code 0.')}</div>
+       ${repairBtn}`
     );
   } else {
     openModal(
       `Health Check — /dev/${bsd}`,
-      'ATTENTION',
+      res.hibernated ? 'FAST STARTUP / HIBERNATED' : 'DIRTY / ATTENTION',
       'warn',
       `<p>${currentLang === 'id'
         ? `Status inspeksi untuk <strong>/dev/${escapeHtml(bsd)}</strong>:`
         : `Inspection result for <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
-       <div class="modal-pre">${escapeHtml(res.message || 'Dirty state / fsck recommended.')}</div>`
+       <div class="modal-pre">${escapeHtml(res.message || 'Dirty state / fsck recommended.')}</div>
+       ${repairBtn}`
     );
   }
+}
+
+async function repairDisk(id, bsd) {
+  showToast(`Running Smart Disk Doctor on /dev/${bsd}...`, 8000);
+  const res = await callApi('repair', { id });
+  openModal(
+    `Smart Disk Doctor — /dev/${bsd}`,
+    res.success ? 'REPAIRED' : 'INFO',
+    res.success ? 'ok' : 'warn',
+    `<p>${escapeHtml(res.message || 'Repair finished.')}</p>
+     ${res.output ? `<div class="modal-pre">${escapeHtml(res.output)}</div>` : ''}`
+  );
+  await refreshStatus();
 }
 
 async function checkLockingApps(id, bsd) {
@@ -742,7 +792,7 @@ async function checkLockingApps(id, bsd) {
   const locks = res.locks || [];
   if (locks.length === 0) {
     openModal(
-      `Active File Locks — /dev/${bsd}`,
+      `Who's Locking My Drive? — /dev/${bsd}`,
       'NO LOCKS',
       'ok',
       `<p>${currentLang === 'id'
@@ -750,17 +800,28 @@ async function checkLockingApps(id, bsd) {
         : `No applications or processes are holding open files on <strong>/dev/${escapeHtml(bsd)}</strong>. Safe to unmount anytime.`}</p>`
     );
   } else {
-    const list = locks.map(l => `PID ${l.pid} (${l.command}) -> ${l.name}`).join('\n');
+    const list = locks.map(l => `PID ${l.pid} (${l.command}) -> ${l.path || l.name || ''}`).join('\n');
     openModal(
-      `Active File Locks — /dev/${bsd}`,
+      `Who's Locking My Drive? — /dev/${bsd}`,
       `${locks.length} LOCK(S)`,
       'warn',
       `<p>${currentLang === 'id'
         ? `Proses berikut sedang mengakses <strong>/dev/${escapeHtml(bsd)}</strong>:`
         : `The following processes currently hold open handles on <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
-       <div class="modal-pre">${escapeHtml(list)}</div>`
+       <div class="modal-pre">${escapeHtml(list)}</div>
+       <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+         <button class="btn btn-danger-soft" onclick="killLocksAndEject('${escapeHtml(id)}', '${escapeHtml(bsd)}')">${t('btn_kill_eject')}</button>
+       </div>`
     );
   }
+}
+
+async function killLocksAndEject(id, bsd) {
+  showToast(`Terminating locks & safely ejecting /dev/${bsd}...`, 6000);
+  const res = await callApi('kill_locks_and_eject', { id });
+  closeModal();
+  showToast(res.message || 'Ejected!');
+  await refreshStatus();
 }
 
 async function openFinder(mp) {
@@ -778,6 +839,8 @@ async function savePartitionRule(gpt_uuid, filesystem) {
     custom_name: document.getElementById('cname_' + gpt_uuid).value.trim(),
     safe_ro_fallback: true,
     anti_macos_junk: document.getElementById('junk_' + gpt_uuid).checked,
+    custom_icon: document.getElementById('icon_' + gpt_uuid) ? document.getElementById('icon_' + gpt_uuid).value : 'auto',
+    ignored: document.getElementById('ignore_' + gpt_uuid) ? document.getElementById('ignore_' + gpt_uuid).checked : false,
     run_fsck_premount: document.getElementById('fsck_' + gpt_uuid) ? document.getElementById('fsck_' + gpt_uuid).checked : false,
     linux_uid: document.getElementById('uid_' + gpt_uuid) ? parseInt(document.getElementById('uid_' + gpt_uuid).value, 10) : 1000,
     linux_gid: document.getElementById('gid_' + gpt_uuid) ? parseInt(document.getElementById('gid_' + gpt_uuid).value, 10) : 1000
