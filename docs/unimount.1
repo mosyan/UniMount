@@ -1,0 +1,64 @@
+.TH UNIMOUNT 1 "November 2026" "UniMount 1.0.0" "User Commands"
+.SH NAME
+unimount \- Universal Partition Mounter, Forensic Write-Blocker, and Image/Crypto CLI for macOS
+.SH SYNOPSIS
+.B unimount
+.I command
+[\fIarguments\fR] [\fIoptions\fR]
+.SH DESCRIPTION
+.B unimount
+is the official command-line interface for UniMount by Mosyans. It communicates with the privileged
+.B unimountd
+Root LaunchDaemon (passwordless when active) to mount and manage NTFS, EXT2/3/4, FreeBSD UFS2, OpenZFS, encrypted drives (BitLocker, LUKS/LUKS2, VeraCrypt), and disk images/archives on macOS while enforcing a 4-Layer Multi-Boot Protection Guard or 0-bit Forensic Write-Blocker.
+.SH COMMANDS
+.TP
+.B ls, list [--all] [--json]
+List detected non-APFS partitions and their mount status.
+.TP
+.B status [--json]
+Display Root Daemon, macFUSE, partition, and mounted image summary.
+.TP
+.B mount \fI<id>\fR [--rw | --ro]
+Mount a partition by BSD slice (\fIdisk0s4\fR), volume name (\fIWINDOWS_11\fR), or GPT UUID.
+.TP
+.B unmount \fI<id>\fR [--force]
+Safely clean Apple metadata, flush kernel buffers, and unmount a partition.
+.TP
+.B write-blocker \fI<id>\fR <on | off | status>
+Toggle 0-bit Strict Read-Only Forensic Write-Blocker for a partition.
+.TP
+.B doctor \fI<id>\fR | repair \fI<id>\fR
+Inspect filesystem journal / Windows Fast Startup state or run safe repair (\fIntfsfix -d\fR / \fIe2fsck -p\fR).
+.TP
+.B locks \fI<id>\fR | kill-eject \fI<id>\fR
+Identify processes holding open handles (\fIlsof\fR) or terminate locks and force safe eject.
+.TP
+.B unlock \fI<target>\fR [--rw | --ro] [--key \fI<48-digit>\fR] [--stdin]
+Unlock and mount BitLocker, LUKS/LUKS2, or VeraCrypt volumes/containers.
+.TP
+.B image mount|unmount|ls|engines
+Mount or detach disk images (.dmg, .iso, .img, .raw, .qcow2, .ipsw, .ova) and archives (.zip, .tar*).
+.TP
+.B rule ls|set \fI<id>\fR [flags]
+Configure Per-UUID rules (--boot, --mode, --naming, --label, --icon, --ignore, --junk, --fsck).
+.TP
+.B guard [--boot on|off] [--shutdown on|off] [--junk on|off]
+View or update Global Safety Guard toggles.
+.TP
+.B logs [--tail N] [-f | --follow]
+View or stream \fI/var/log/unimountd.log\fR.
+.SH EXIT CODES
+.B 0
+Success,
+.B 1
+General error,
+.B 2
+Invalid arguments,
+.B 3
+Volume locked by processes,
+.B 4
+Blocked by Strict Write-Blocker,
+.B 5
+Missing external engine/driver.
+.SH AUTHOR
+Created by Mosyans (https://mosyans.web.id).

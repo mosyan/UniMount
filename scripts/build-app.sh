@@ -13,9 +13,10 @@ mkdir -p "$DIST_APP/Contents/MacOS"
 mkdir -p "$DIST_APP/Contents/Resources"
 
 # Bundle internal resources into Contents/Resources for standalone execution
-echo "Mengemas resources (app, daemon, config, scripts, vendor)..."
+echo "Mengemas resources (app, bin, daemon, config, scripts, vendor)..."
 mkdir -p "$DIST_APP/Contents/Resources"
 cp -R "$PROJECT_ROOT/app" "$DIST_APP/Contents/Resources/"
+cp -R "$PROJECT_ROOT/bin" "$DIST_APP/Contents/Resources/"
 cp -R "$PROJECT_ROOT/config" "$DIST_APP/Contents/Resources/"
 cp -R "$PROJECT_ROOT/daemon" "$DIST_APP/Contents/Resources/"
 cp -R "$PROJECT_ROOT/scripts" "$DIST_APP/Contents/Resources/"

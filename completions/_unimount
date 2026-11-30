@@ -1,0 +1,73 @@
+#compdef unimount
+
+_unimount_partitions() {
+  local -a parts
+  parts=(${(f)"$(unimount ls --json 2>/dev/null | /usr/bin/python3 -c 'import sys,json; [print(f"{p[\"bsd_name\"]}:{p[\"resolved_name\"]} ({p[\"filesystem\"].upper()})") for p in json.load(sys.stdin)]' 2>/dev/null)"})
+  _describe 'partition' parts
+}
+
+_unimount() {
+  local -a commands
+  commands=(
+    'ls:List partitions and mount status'
+    'list:List partitions and mount status'
+    'status:Show daemon, engines, and partitions summary'
+    'info:Show full metadata and GPT UUID for a partition'
+    'mount:Mount a partition (--rw or --ro)'
+    'unmount:Safe unmount a partition (--force)'
+    'mount-all:Mount all enabled auto-mount partitions'
+    'unmount-all:Safe unmount all partitions (--shutdown)'
+    'open:Open mounted volume in Finder'
+    'write-blocker:Toggle 0-bit Strict Read-Only Write-Blocker'
+    'health:Check filesystem health and Fast Startup state'
+    'doctor:Check filesystem health and Fast Startup state'
+    'repair:Safe Check and Repair (ntfsfix / e2fsck)'
+    'locks:Inspect processes locking a volume (lsof)'
+    'kill-eject:Kill locking processes and force safe eject'
+    'unlock:Unlock BitLocker, LUKS2, or VeraCrypt volume'
+    'image:Mount, unmount, or list disk images and archives'
+    'rule:List or configure Per-UUID partition rules'
+    'guard:View or configure Global Safety Guard'
+    'logs:View or stream /var/log/unimountd.log'
+    'engines:Show filesystem and crypto engine status'
+    'setup:Install bundled drivers and enable Root Daemon'
+    'completions:Print shell completion script (zsh|bash|fish)'
+    'about:Show UniMount info and creator website'
+    'version:Show CLI version'
+    'help:Show help message'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe 'command' commands
+    return
+  fi
+
+  case "${words[2]}" in
+    mount|unmount|info|open|write-blocker|health|doctor|repair|locks|kill-eject|unlock)
+      _unimount_partitions
+      ;;
+    image)
+      local -a img_cmds
+      img_cmds=('mount:Mount image or archive' 'unmount:Unmount mounted image' 'ls:List mounted images' 'engines:Show image engine readiness')
+      if (( CURRENT == 3 )); then
+        _describe 'image subcommand' img_cmds
+      elif [[ "${words[3]}" == "mount" ]]; then
+        _files
+      fi
+      ;;
+    rule)
+      local -a rule_cmds
+      rule_cmds=('ls:List Per-UUID rules' 'set:Configure Per-UUID rule')
+      if (( CURRENT == 3 )); then
+        _describe 'rule subcommand' rule_cmds
+      elif [[ "${words[3]}" == "set" && CURRENT == 4 ]]; then
+        _unimount_partitions
+      fi
+      ;;
+    completions)
+      _values 'shell' zsh bash fish
+      ;;
+  esac
+}
+
+_unimount "$@"

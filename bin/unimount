@@ -1,0 +1,645 @@
+#!/usr/bin/ruby
+# frozen_string_literal: true
+
+# =============================================================================
+# UniMount Official CLI (`unimount`)
+# Universal Partition Mounter, Forensic Write-Blocker, Image & Crypto Tool
+# Created by Mosyans — https://mosyans.web.id
+# =============================================================================
+
+require 'json'
+require 'net/http'
+require 'uri'
+require 'io/console'
+require 'open3'
+
+VERSION = '1.0.0'
+API_URI = URI('http://127.0.0.1:19845/api')
+
+EXIT_OK            = 0
+EXIT_ERROR         = 1
+EXIT_INVALID_ARGS  = 2
+EXIT_LOCKED        = 3
+EXIT_WRITE_BLOCKED = 4
+EXIT_MISSING_ENG   = 5
+
+def resolve_project_root
+  candidates = [
+    ENV['UNIMOUNT_ROOT'],
+    File.expand_path('..', File.dirname(File.realpath(__FILE__))),
+    '/Applications/UniMount.app/Contents/Resources',
+    '/usr/local/opt/unimount/libexec',
+    '/opt/homebrew/opt/unimount/libexec',
+    '/Users/mosyans/Sites/UniMount'
+  ].compact
+  candidates.find { |dir| File.exist?(File.join(dir, 'daemon', 'unimountd.rb')) } || candidates.first
+end
+
+PROJECT_ROOT = resolve_project_root
+DAEMON_SCRIPT = File.join(PROJECT_ROOT, 'daemon', 'unimountd.rb')
+
+# Global flags
+$json_mode = ARGV.delete('--json') ? true : false
+$quiet_mode = (ARGV.delete('--quiet') || ARGV.delete('-q')) ? true : false
+$no_color = ARGV.delete('--no-color') || !$stdout.tty? || ENV.key?('NO_COLOR')
+
+def c(code, text)
+  return text.to_s if $no_color
+  "\e[#{code}m#{text}\e[0m"
+end
+
+def fmt_bytes(bytes)
+  return '0 B' if bytes.nil? || bytes <= 0
+  gb = bytes.to_f / (1024 * 1024 * 1024)
+  return format('%.1f GB', gb) if gb >= 1.0
+  format('%.0f MB', bytes.to_f / (1024 * 1024))
+end
+
+def api_call(action, payload = {}, timeout: 35)
+  body = payload.merge('action' => action)
+  http = Net::HTTP.new(API_URI.host, API_URI.port)
+  http.open_timeout = 2
+  http.read_timeout = timeout
+  req = Net::HTTP::Post.new(API_URI.path, { 'Content-Type' => 'application/json' })
+  req.body = JSON.generate(body)
+  res = http.request(req)
+  JSON.parse(res.body)
+rescue StandardError
+  # Fallback to direct unimountd.rb CLI when daemon is offline
+  unless File.exist?(DAEMON_SCRIPT)
+    return { 'success' => false, 'message' => 'Root Daemon offline & unimountd.rb tidak ditemukan.' }
+  end
+
+  if action == 'status'
+    out, _, st = Open3.capture3('/usr/bin/ruby', DAEMON_SCRIPT, 'status')
+    return (JSON.parse(out) rescue { 'success' => false, 'message' => 'Gagal membaca status lokal.' }) if st.success?
+  end
+
+  tmp = "/tmp/unimount_cli_#{Process.pid}_#{rand(1000)}.json"
+  File.write(tmp, JSON.generate(body))
+  out, err, st = Open3.capture3('/usr/bin/ruby', DAEMON_SCRIPT, 'exec-file', tmp)
+  File.delete(tmp) if File.exist?(tmp)
+  JSON.parse(out) rescue { 'success' => st.success?, 'message' => (out + err).strip }
+end
+
+def resolve_partition(state, query)
+  return nil if query.to_s.strip.empty?
+  q = query.to_s.strip.sub(%r{^/dev/}, '').sub(%r{^/Volumes/}, '')
+  parts = state['partitions'] || []
+  parts.find do |p|
+    p['gpt_uuid'].to_s.casecmp?(q) ||
+      p['bsd_name'].to_s.casecmp?(q) ||
+      p['resolved_name'].to_s.casecmp?(q) ||
+      p['mount_point'].to_s == query.to_s.strip ||
+      p['fs_label'].to_s.casecmp?(q)
+  end
+end
+
+def emit_result(res, ok_exit: EXIT_OK)
+  if $json_mode
+    puts JSON.pretty_generate(res)
+  elsif !$quiet_mode
+    ok = res['success'] == true
+    prefix = ok ? c('32', '✔') : c('31', '✖')
+    puts "#{prefix} #{res['message'] || (ok ? 'Done.' : 'Failed.')}"
+  elsif res['mount_point']
+    puts res['mount_point']
+  end
+
+  return ok_exit if res['success'] == true
+  return EXIT_WRITE_BLOCKED if res['write_blocked']
+  return EXIT_LOCKED if res['locked_by'].is_a?(Array) && !res['locked_by'].empty?
+  return EXIT_MISSING_ENG if res['missing_driver']
+  EXIT_ERROR
+end
+
+def print_table(headers, rows)
+  widths = headers.each_with_index.map do |h, i|
+    ([h.length] + rows.map { |r| r[i].to_s.gsub(/\e\[[0-9;]*m/, '').length }).max
+  end
+  fmt_row = ->(cols) do
+    cols.each_with_index.map do |val, i|
+      plain_len = val.to_s.gsub(/\e\[[0-9;]*m/, '').length
+      val.to_s + (' ' * [widths[i] - plain_len, 0].max)
+    end.join('  ')
+  end
+  puts c('1;37', fmt_row.call(headers))
+  puts c('90', widths.map { |w| '─' * w }.join('  '))
+  rows.each { |r| puts fmt_row.call(r) }
+end
+
+def print_help
+  puts <<~HELP
+    #{c('1;36', 'UniMount CLI')} #{c('90', "v#{VERSION}")} — Universal Partition Mounter, Forensic Write-Blocker & Image Tool
+    Created by Mosyans (https://mosyans.web.id)
+
+    #{c('1', 'USAGE:')}
+      unimount <command> [arguments] [options]
+
+    #{c('1', 'DISKS & PARTITIONS:')}
+      ls, list [--all]              List partitions & mount status
+      status                        Show daemon, engines, and partitions summary
+      info <id>                     Show full metadata & GPT UUID for a partition
+      mount <id> [--rw | --ro]      Mount partition (by disk0sX, label, or GPT UUID)
+      unmount <id> [--force]        Safe unmount (dot_clean + sync + unmount)
+      mount-all                     Mount all enabled auto-mount partitions
+      unmount-all [--shutdown]      Safe unmount all partitions
+      open <id>                     Open mounted volume in Finder
+
+    #{c('1', 'FORENSIC WRITE-BLOCKER & DISK DOCTOR:')}
+      write-blocker <id> <on|off|status>   Toggle 0-bit Strict Read-Only Write-Blocker
+      health, doctor <id>                  Check journal / Windows Fast Startup state
+      repair <id>                          Safe Check & Repair (ntfsfix -d / e2fsck -p)
+      locks <id>                           Show processes locking a volume (lsof)
+      kill-eject <id>                      Kill locking processes & force safe eject
+
+    #{c('1', 'ENCRYPTED DRIVES & IMAGES / ARCHIVES:')}
+      unlock <target> [--rw|--ro] [--key <48-digit>] [--stdin]
+                                    Unlock BitLocker, LUKS/LUKS2, or VeraCrypt
+      image mount <file> [--rw|--ro] Mount .dmg/.iso/.img/.qcow2/.ipsw/.zip/.tar*
+      image unmount <id|path|name>  Unmount/detach mounted image or archive
+      image ls                      List active mounted images & archives
+      image engines                 Show image/archive engine readiness
+
+    #{c('1', 'RULES, GUARD, LOGS & SYSTEM:')}
+      rule ls                       List all Per-UUID rules
+      rule set <id> [flags]         Set --boot, --mode (rw|ro|ask), --naming, --label,
+                                    --icon (auto|windows|linux|freebsd|haiku|none),
+                                    --ignore (on|off), --junk (on|off), --fsck (on|off)
+      guard [flags]                 View or set global --boot, --shutdown, --junk
+      logs [--tail N] [-f|--follow] View or stream /var/log/unimountd.log
+      engines                       Show filesystem & crypto engine status
+      setup                         Install bundled drivers & enable Root Daemon
+      completions <zsh|bash|fish>   Print shell completion script
+      about | version | help        Show app info, version, or help
+
+    #{c('1', 'GLOBAL FLAGS:')}
+      --json                        Output machine-readable JSON
+      --quiet, -q                   Minimal output (mount points / essential values)
+      --no-color                    Disable ANSI colors
+  HELP
+end
+
+cmd = ARGV.shift || 'help'
+
+case cmd
+when 'help', '--help', '-h'
+  print_help
+  exit EXIT_OK
+
+when 'version', '--version', '-v'
+  if $json_mode
+    puts JSON.generate({ name: 'unimount', version: VERSION, author: 'Mosyans', url: 'https://mosyans.web.id' })
+  else
+    puts "unimount v#{VERSION}"
+  end
+  exit EXIT_OK
+
+when 'about'
+  if $json_mode
+    puts JSON.generate({
+      name: 'UniMount',
+      version: VERSION,
+      author: 'Mosyans',
+      website: 'https://mosyans.web.id',
+      description: 'Universal Partition Mounter, Forensic Write-Blocker, Images/Archives & Crypto Mounter for macOS.'
+    })
+  else
+    puts c('1;36', "UniMount v#{VERSION}") + ' — Universal Partition Mounter & Multi-Boot Protection Daemon'
+    puts 'Features: NTFS/EXT4/UFS2 R/W, 0-Bit Write-Blocker, Smart Disk Doctor, BitLocker/LUKS2, Images & Archives'
+    puts "Created by #{c('1', 'Mosyans')} — #{c('4;34', 'https://mosyans.web.id')}"
+  end
+  exit EXIT_OK
+
+when 'ls', 'list'
+  show_all = ARGV.delete('--all') ? true : false
+  st = api_call('status')
+  exit emit_result(st) unless st['success']
+  parts = st['partitions'] || []
+  parts = parts.reject { |p| p.dig('rule', 'ignored') == true } unless show_all
+
+  if $json_mode
+    puts JSON.pretty_generate(parts)
+  elsif parts.empty?
+    puts c('33', 'No non-APFS partitions detected.')
+  else
+    rows = parts.map do |p|
+      wb = p.dig('rule', 'write_blocker') == true
+      mode_str = if p['mounted']
+                   p['read_write'] ? c('32', 'Mounted R/W') : c('33', 'Mounted R/O')
+                 elsif p['encrypted']
+                   c('31', 'Locked (Enc)')
+                 else
+                   c('90', 'Unmounted')
+                 end
+      wb_str = wb ? c('33', 'STRICT R/O') : c('90', 'off')
+      cap = p['free_bytes'].to_i > 0 ? "#{fmt_bytes(p['size_bytes'])} (#{fmt_bytes(p['free_bytes'])} free)" : fmt_bytes(p['size_bytes'])
+      [
+        p['bsd_name'],
+        p['resolved_name'],
+        p['filesystem'].to_s.upcase,
+        mode_str,
+        wb_str,
+        cap,
+        p['mounted'] ? p['mount_point'] : '-'
+      ]
+    end
+    print_table(%w[DISK NAME FS STATUS WRITE-BLOCKER CAPACITY MOUNTPOINT], rows)
+  end
+  exit EXIT_OK
+
+when 'status'
+  st = api_call('status')
+  if $json_mode
+    puts JSON.pretty_generate(st)
+    exit(st['success'] ? EXIT_OK : EXIT_ERROR)
+  end
+  exit emit_result(st) unless st['success']
+  eng = st['engines'] || {}
+  sys = eng['system_daemon'] || {}
+  daemon_ok = st['running_as_root'] == true || sys['running_as_root'] == true
+  puts c('1;36', 'UniMount System Status')
+  puts "  Root Daemon : #{daemon_ok ? c('32', "Active (PID #{st['daemon_pid']})") : c('33', 'User Mode (Run: unimount setup)')}"
+  puts "  macFUSE     : #{eng.dig('macfuse', 'installed') ? c('32', 'Active (5.5.0)') : c('31', 'Missing')}"
+  puts "  Partitions  : #{(st['partitions'] || []).size} detected | Mounted Images: #{(st['mounted_images'] || []).size}"
+  exit EXIT_OK
+
+when 'info'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount info <disk0sX | name | uuid>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  unless part
+    warn c('31', "Partition '#{target}' not found.")
+    exit EXIT_ERROR
+  end
+  if $json_mode
+    puts JSON.pretty_generate(part)
+  else
+    part.each do |k, v|
+      next if k == 'rule'
+      puts format('  %-18s %s', c('36', k), v)
+    end
+    puts format('  %-18s %s', c('36', 'rule'), JSON.generate(part['rule']))
+  end
+  exit EXIT_OK
+
+when 'mount'
+  target = ARGV.shift
+  mode = ARGV.include?('--ro') ? 'ro' : (ARGV.include?('--rw') ? 'rw' : nil)
+  if target.to_s.empty?
+    warn 'Usage: unimount mount <id> [--rw | --ro]'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  res = api_call('mount', { 'id' => id, 'mode' => mode || (part && part.dig('rule', 'mount_mode')) || 'rw' })
+  exit emit_result(res)
+
+when 'unmount'
+  target = ARGV.shift
+  force = ARGV.include?('--force')
+  if target.to_s.empty?
+    warn 'Usage: unimount unmount <id> [--force]'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  res = api_call('unmount', { 'id' => id, 'force' => force })
+  exit emit_result(res)
+
+when 'mount-all'
+  exit emit_result(api_call('mount_all'))
+
+when 'unmount-all'
+  shutdown = ARGV.include?('--shutdown')
+  exit emit_result(api_call('unmount_all', { 'shutdown' => shutdown }))
+
+when 'open'
+  target = ARGV.shift
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  mp = part ? part['mount_point'] : target
+  if mp.to_s.empty? || !Dir.exist?(mp.to_s)
+    warn c('31', "Volume '#{target}' is not mounted.")
+    exit EXIT_ERROR
+  end
+  system('/usr/bin/open', mp)
+  puts c('32', "Opened #{mp} in Finder.") unless $quiet_mode
+  exit EXIT_OK
+
+when 'write-blocker'
+  target = ARGV.shift
+  action_arg = (ARGV.shift || 'status').downcase
+  if target.to_s.empty? || !%w[on off status].include?(action_arg)
+    warn 'Usage: unimount write-blocker <id> <on | off | status>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  unless part
+    warn c('31', "Partition '#{target}' not found.")
+    exit EXIT_ERROR
+  end
+  if action_arg == 'status'
+    wb = part.dig('rule', 'write_blocker') == true
+    if $json_mode
+      puts JSON.generate({ bsd_name: part['bsd_name'], gpt_uuid: part['gpt_uuid'], write_blocker: wb })
+    else
+      puts "#{part['resolved_name']} (#{part['bsd_name']}): Write-Blocker #{wb ? c('33', 'ON (Strict R/O)') : c('90', 'OFF')}"
+    end
+    exit EXIT_OK
+  end
+  res = api_call('toggle_write_blocker', { 'gpt_uuid' => part['gpt_uuid'], 'enabled' => action_arg == 'on' })
+  exit emit_result(res)
+
+when 'health', 'doctor'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount doctor <id>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  res = api_call('health', { 'id' => id })
+  if $json_mode
+    puts JSON.pretty_generate(res)
+  else
+    ok = res['healthy'] == true || res['status'] == 'clean'
+    puts "#{ok ? c('32', '✔') : c('33', '⚠')} #{res['message']}"
+  end
+  exit(res['healthy'] == true || res['status'] == 'clean' ? EXIT_OK : EXIT_ERROR)
+
+when 'repair'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount repair <id>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  exit emit_result(api_call('repair', { 'id' => id }, timeout: 120))
+
+when 'locks'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount locks <id>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  res = api_call('lsof', { 'id' => id })
+  locks = res['locks'] || []
+  if $json_mode
+    puts JSON.pretty_generate(res)
+  elsif locks.empty?
+    puts c('32', "✔ No open file locks on #{target}.")
+  else
+    rows = locks.map { |l| [l['pid'], l['command'], l['user'], l['path'] || l['name']] }
+    print_table(%w[PID COMMAND USER PATH], rows)
+  end
+  exit(locks.empty? ? EXIT_OK : EXIT_LOCKED)
+
+when 'kill-eject'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount kill-eject <id>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  exit emit_result(api_call('kill_locks_and_eject', { 'id' => id }))
+
+when 'unlock'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount unlock <disk0sX | file.hc> [--rw|--ro] [--key <48-digit>] [--stdin]'
+    exit EXIT_INVALID_ARGS
+  end
+  mode = ARGV.include?('--ro') ? 'ro' : 'rw'
+  use_stdin = ARGV.include?('--stdin')
+  rec_key = ''
+  if (idx = ARGV.index('--key')) && ARGV[idx + 1]
+    rec_key = ARGV[idx + 1]
+  end
+
+  pw = ''
+  if use_stdin
+    pw = $stdin.gets.to_s.chomp
+  elsif rec_key.empty?
+    $stderr.print "Enter encryption password for #{target}: "
+    pw = $stdin.noecho(&:gets).to_s.chomp
+    $stderr.puts ''
+  end
+
+  st = api_call('status')
+  part = File.exist?(target) ? nil : resolve_partition(st, target)
+  real_target = part ? part['gpt_uuid'] : File.expand_path(target)
+  enc_type = part ? part['encryption_type'].to_s : ''
+  res = api_call('unlock_encrypted', {
+    'target' => real_target,
+    'password' => pw,
+    'recovery_key' => rec_key,
+    'mode' => mode,
+    'encryption_type' => enc_type
+  }, timeout: 60)
+  exit emit_result(res)
+
+when 'image'
+  sub = ARGV.shift || 'ls'
+  case sub
+  when 'mount'
+    file = ARGV.shift
+    mode = ARGV.include?('--rw') ? 'rw' : 'ro'
+    if file.to_s.empty?
+      warn 'Usage: unimount image mount <file> [--rw | --ro]'
+      exit EXIT_INVALID_ARGS
+    end
+    res = api_call('mount_image', { 'file_path' => File.expand_path(file), 'mode' => mode }, timeout: 90)
+    exit emit_result(res)
+  when 'unmount', 'detach'
+    target = ARGV.shift
+    if target.to_s.empty?
+      warn 'Usage: unimount image unmount <id | mount_point | filename>'
+      exit EXIT_INVALID_ARGS
+    end
+    st = api_call('status')
+    imgs = st['mounted_images'] || []
+    found = imgs.find { |i| i['id'] == target || i['mount_point'] == target || i['file_name'] == target }
+    id = found ? found['id'] : target
+    exit emit_result(api_call('unmount_image', { 'id' => id }))
+  when 'ls', 'list'
+    st = api_call('status')
+    imgs = st['mounted_images'] || []
+    if $json_mode
+      puts JSON.pretty_generate(imgs)
+    elsif imgs.empty?
+      puts c('90', 'No disk images or archives currently mounted.')
+    else
+      rows = imgs.map { |i| [i['id'], i['file_name'], i['format'], i['engine'], i['mode'].to_s.upcase, i['mount_point']] }
+      print_table(%w[ID FILE FORMAT ENGINE MODE MOUNTPOINT], rows)
+    end
+    exit EXIT_OK
+  when 'engines'
+    st = api_call('status')
+    ie = st['image_engines'] || {}
+    if $json_mode
+      puts JSON.pretty_generate(ie)
+    else
+      ie.each { |k, v| puts format('  %-14s %s', c('36', k), v ? c('32', v == true ? 'Native Ready' : v) : c('33', 'Not Installed')) }
+    end
+    exit EXIT_OK
+  else
+    warn "Unknown image subcommand '#{sub}'. Use: mount | unmount | ls | engines"
+    exit EXIT_INVALID_ARGS
+  end
+
+when 'rule'
+  sub = ARGV.shift || 'ls'
+  st = api_call('status')
+  parts = st['partitions'] || []
+  case sub
+  when 'ls', 'list'
+    if $json_mode
+      puts JSON.pretty_generate(parts.map { |p| { bsd: p['bsd_name'], name: p['resolved_name'], rule: p['rule'] } })
+    else
+      rows = parts.map do |p|
+        r = p['rule'] || {}
+        [p['bsd_name'], p['resolved_name'], r['mount_mode'] || 'rw', r['auto_mount_boot'] != false ? 'ON' : 'OFF', r['custom_icon'] || 'auto', r['ignored'] ? 'HIDDEN' : 'visible', p['gpt_uuid']]
+      end
+      print_table(%w[DISK NAME MODE BOOT ICON VISIBILITY GPT_UUID], rows)
+    end
+    exit EXIT_OK
+  when 'set'
+    target = ARGV.shift
+    part = resolve_partition(st, target)
+    unless part
+      warn c('31', "Partition '#{target}' not found.")
+      exit EXIT_ERROR
+    end
+    rule = (part['rule'] || {}).dup
+    rule['gpt_uuid'] = part['gpt_uuid']
+    rule['filesystem'] = part['filesystem']
+    while (flag = ARGV.shift)
+      val = ARGV.shift
+      case flag
+      when '--boot'   then rule['auto_mount_boot'] = (val == 'on' || val == 'true')
+      when '--mode'
+        if val == 'ask'
+          rule['auto_mount_policy'] = 'ask'
+          rule['auto_mount_boot'] = false
+        else
+          rule['auto_mount_policy'] = val
+          rule['mount_mode'] = val
+        end
+      when '--naming' then rule['naming_mode'] = (val == 'custom' ? 'custom' : 'auto_gparted')
+      when '--label'  then rule['custom_name'] = val.to_s
+      when '--icon'   then rule['custom_icon'] = val.to_s
+      when '--ignore' then rule['ignored'] = (val == 'on' || val == 'true')
+      when '--junk'   then rule['anti_macos_junk'] = (val == 'on' || val == 'true')
+      when '--fsck'   then rule['run_fsck_premount'] = (val == 'on' || val == 'true')
+      else
+        warn "Unknown flag: #{flag}"
+        exit EXIT_INVALID_ARGS
+      end
+    end
+    exit emit_result(api_call('save_rule', { 'gpt_uuid' => part['gpt_uuid'], 'rule' => rule }))
+  else
+    warn "Unknown rule subcommand '#{sub}'. Use: ls | set"
+    exit EXIT_INVALID_ARGS
+  end
+
+when 'guard'
+  st = api_call('status')
+  g = (st.dig('config', 'global_settings') || {}).dup
+  if ARGV.empty?
+    if $json_mode
+      puts JSON.pretty_generate(g)
+    else
+      puts "  auto_mount_on_boot      : #{g['auto_mount_on_boot'] != false ? c('32', 'ON') : c('90', 'OFF')}"
+      puts "  safe_unmount_on_shutdown: #{g['safe_unmount_on_shutdown'] != false ? c('32', 'ON') : c('90', 'OFF')}"
+      puts "  anti_macos_junk         : #{g['anti_macos_junk'] != false ? c('32', 'ON') : c('90', 'OFF')}"
+    end
+    exit EXIT_OK
+  end
+  while (flag = ARGV.shift)
+    val = ARGV.shift
+    case flag
+    when '--boot'     then g['auto_mount_on_boot'] = (val == 'on' || val == 'true')
+    when '--shutdown' then g['safe_unmount_on_shutdown'] = (val == 'on' || val == 'true')
+    when '--junk'
+      on = (val == 'on' || val == 'true')
+      g['anti_macos_junk'] = on
+      g['disable_spotlight_indexing'] = on
+    else
+      warn "Unknown guard flag: #{flag}"
+      exit EXIT_INVALID_ARGS
+    end
+  end
+  exit emit_result(api_call('save_global', { 'global_settings' => g }))
+
+when 'logs'
+  follow = ARGV.include?('--follow') || ARGV.include?('-f')
+  tail_n = 50
+  if (idx = ARGV.index('--tail')) && ARGV[idx + 1]
+    tail_n = ARGV[idx + 1].to_i
+  end
+  if follow && File.exist?('/var/log/unimountd.log')
+    exec('/usr/bin/tail', '-n', tail_n.to_s, '-f', '/var/log/unimountd.log')
+  else
+    res = api_call('logs')
+    lines = (res['recent_logs'] || []).last(tail_n)
+    puts($json_mode ? JSON.pretty_generate(lines) : lines.join("\n"))
+  end
+  exit EXIT_OK
+
+when 'engines'
+  st = api_call('status')
+  eng = st['engines'] || {}
+  if $json_mode
+    puts JSON.pretty_generate(eng)
+  else
+    eng.each do |k, v|
+      ok = v['installed'] == true || v['running_as_root'] == true
+      puts format('  %-18s %s  %s', c('36', k), ok ? c('32', 'READY') : c('33', 'OPTIONAL/OFF'), v['description'])
+    end
+  end
+  exit EXIT_OK
+
+when 'setup'
+  installer = File.join(PROJECT_ROOT, 'scripts', 'install-all-root.sh')
+  if Process.uid.zero?
+    exec('/bin/zsh', installer)
+  else
+    exec('/usr/bin/sudo', '/bin/zsh', installer)
+  end
+
+when 'completions'
+  shell = ARGV.shift || 'zsh'
+  comp_map = {
+    'zsh' => File.join(PROJECT_ROOT, 'completions', '_unimount'),
+    'bash' => File.join(PROJECT_ROOT, 'completions', 'unimount.bash'),
+    'fish' => File.join(PROJECT_ROOT, 'completions', 'unimount.fish')
+  }
+  path = comp_map[shell]
+  if path && File.exist?(path)
+    puts File.read(path)
+    exit EXIT_OK
+  else
+    warn "Unsupported shell '#{shell}'. Choose: zsh | bash | fish"
+    exit EXIT_INVALID_ARGS
+  end
+
+else
+  warn c('31', "Unknown command '#{cmd}'. Run 'unimount help' for usage.")
+  exit EXIT_INVALID_ARGS
+end
