@@ -1948,15 +1948,102 @@ module UniMount
     nil
   end
 
-  def self.detect_image_format(path)
-    low = path.downcase
-    return 'tar.gz' if low.end_with?('.tar.gz', '.tgz')
-    return 'tar.xz' if low.end_with?('.tar.xz', '.txz')
-    return 'tar.zst' if low.end_with?('.tar.zst', '.tzst')
-    return 'tar.bz2' if low.end_with?('.tar.bz2', '.tbz2')
-    return 'sparseimage' if low.end_with?('.sparseimage', '.sparsebundle')
+  def self.detect_image_magic(path)
+    return { format: '', description: 'Directory / Not a file', source: 'none' } unless File.file?(path)
 
-    File.extname(low).sub(/^\./, '')
+    head = ''.b
+    tail = ''.b
+    size = File.size(path)
+    File.open(path, 'rb') do |f|
+      head = f.read(65_536) || ''.b
+      if size >= 512
+        f.seek(size - 512)
+        tail = f.read(512) || ''.b
+      end
+    end
+
+    low = path.downcase
+    ext = File.extname(low).sub(/^\./, '')
+    slice = ->(offset, len) { head.bytesize >= offset + len ? head.byteslice(offset, len) : nil }
+
+    # 1. VM & Virtual Disk Images
+    return { format: 'qcow2', description: 'QEMU Copy-On-Write v2/v3 (QFI\\xfb)', source: 'magic' } if slice.call(0, 4) == "QFI\xFB".b
+    return { format: 'vmdk', description: 'VMware Virtual Disk (KDMV)', source: 'magic' } if slice.call(0, 4) == 'KDMV'.b || head.start_with?('# Disk DescriptorFile'.b)
+    return { format: 'vdi', description: 'VirtualBox Disk Image (VDI)', source: 'magic' } if head.start_with?('<<< Oracle VM VirtualBox Disk Image >>>'.b) || head.start_with?('<<< Sun xVM VirtualBox Disk Image >>>'.b) || slice.call(0x40, 4) == "\x7F\x10\xDA\xBE".b
+    return { format: 'vhdx', description: 'Microsoft Hyper-V VHDX (vhdxfile)', source: 'magic' } if slice.call(0, 8) == 'vhdxfile'.b
+    return { format: 'vhd', description: 'Microsoft Virtual Hard Disk (conectix)', source: 'magic' } if slice.call(0, 8) == 'conectix'.b || tail.byteslice(0, 8) == 'conectix'.b
+    return { format: 'sparseimage', description: 'Apple Sparse Disk Image (sprs)', source: 'magic' } if slice.call(0, 4) == 'sprs'.b
+    return { format: 'dmg', description: 'Apple UDIF Disk Image (koly trailer)', source: 'magic' } if tail.byteslice(0, 4) == 'koly'.b
+
+    # 2. Forensic & Emulator Images
+    return { format: 'e01', description: 'EnCase Expert Witness E01 (EVF)', source: 'magic' } if slice.call(0, 8) == "EVF\x09\x0D\x0A\xFF\x00".b
+    return { format: 'ex01', description: 'EnCase Ex01 (EVF2)', source: 'magic' } if slice.call(0, 7) == "EVF2\x0D\x0A\x81".b
+    return { format: 'aff', description: 'Advanced Forensic Format (AFF)', source: 'magic' } if slice.call(0, 5) == 'AFF10'.b
+    return { format: 'chd', description: 'MAME Compressed Hunks of Data (MComprHD)', source: 'magic' } if slice.call(0, 8) == 'MComprHD'.b
+
+    # 3. Linux Read-Only & Windows Imaging
+    return { format: 'squashfs', description: 'SquashFS Compressed Filesystem (hsqs/sqsh)', source: 'magic' } if ['hsqs'.b, 'sqsh'.b].include?(slice.call(0, 4))
+    return { format: 'erofs', description: 'Linux EROFS Filesystem', source: 'magic' } if slice.call(0x400, 4) == "\xE2\xE1\xF5\xE0".b
+    return { format: 'wim', description: 'Microsoft Windows Imaging Format (MSWIM)', source: 'magic' } if slice.call(0, 8) == "MSWIM\x00\x00\x00".b
+
+    # 4. Optical Discs (ISO 9660 & Raw Mode-2 BIN)
+    if slice.call(0x8001, 5) == 'CD001'.b || slice.call(0x8801, 5) == 'CD001'.b || slice.call(0x9001, 5) == 'CD001'.b
+      return { format: 'iso', description: 'ISO 9660 Optical Disc Image (CD001)', source: 'magic' }
+    end
+    return { format: 'bin', description: 'Raw Mode-2 Optical BIN Image', source: 'magic' } if slice.call(0, 12) == "\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00".b
+
+    # 5. Archives & Compound Packages
+    return { format: 'tar', description: 'POSIX TAR Archive (ustar)', source: 'magic' } if slice.call(0x101, 5) == 'ustar'.b
+    if slice.call(0, 3) == "\x1F\x8B\x08".b
+      f = low.end_with?('.tar.gz', '.tgz') ? 'tar.gz' : 'gz'
+      return { format: f, description: 'GZIP / TAR.GZ Compressed Stream', source: 'magic' }
+    end
+    if slice.call(0, 6) == "\xFD7zXZ\x00".b
+      f = low.end_with?('.tar.xz', '.txz') ? 'tar.xz' : 'xz'
+      return { format: f, description: 'XZ / TAR.XZ Compressed Stream', source: 'magic' }
+    end
+    if slice.call(0, 4) == "\x28\xB5\x2F\xFD".b
+      f = low.end_with?('.tar.zst', '.tzst') ? 'tar.zst' : 'zst'
+      return { format: f, description: 'Zstandard / TAR.ZST Stream', source: 'magic' }
+    end
+    if slice.call(0, 3) == 'BZh'.b
+      f = low.end_with?('.tar.bz2', '.tbz2') ? 'tar.bz2' : 'bz2'
+      return { format: f, description: 'BZIP2 / TAR.BZ2 Stream', source: 'magic' }
+    end
+    return { format: '7z', description: '7-Zip Archive', source: 'magic' } if slice.call(0, 6) == "7z\xBC\xAF\x27\x1C".b
+    return { format: 'rar', description: 'RAR Archive', source: 'magic' } if slice.call(0, 6) == "Rar!\x1A\x07".b
+    if slice.call(0, 4) == "PK\x03\x04".b || slice.call(0, 4) == "PK\x05\x06".b
+      f = %w[ipsw ova].include?(ext) ? ext : 'zip'
+      return { format: f, description: "ZIP / #{f.upcase} Archive (PK)", source: 'magic' }
+    end
+
+    # 6. Encrypted / Partitioned Raw / Filesystem Images
+    return { format: 'luks', description: 'Linux LUKS/LUKS2 Encrypted Container', source: 'magic' } if slice.call(0, 6) == "LUKS\xBA\xBE".b
+    return { format: 'bitlocker', description: 'Windows BitLocker Volume (-FVE-FS-)', source: 'magic' } if slice.call(0x03, 8) == '-FVE-FS-'.b
+    return { format: 'raw', description: 'Raw GPT Partitioned Disk Image (EFI PART)', source: 'magic' } if slice.call(0x200, 8) == 'EFI PART'.b
+    return { format: 'raw', description: 'Raw EXT2/3/4 Filesystem Image', source: 'magic' } if slice.call(0x438, 2) == "\x53\xEF".b
+    return { format: 'raw', description: 'Raw NTFS Filesystem Image', source: 'magic' } if slice.call(0x03, 8) == 'NTFS    '.b
+    return { format: 'raw', description: 'Raw exFAT Filesystem Image', source: 'magic' } if slice.call(0x03, 8) == 'EXFAT   '.b
+    if slice.call(0x52, 8) == 'FAT32   '.b || slice.call(0x36, 8) == 'FAT16   '.b || slice.call(0x36, 8) == 'FAT12   '.b
+      return { format: 'raw', description: 'Raw FAT12/16/32 Filesystem Image', source: 'magic' }
+    end
+    return { format: 'raw', description: 'Raw MBR Partitioned Disk Image (0x55AA)', source: 'magic' } if slice.call(0x1FE, 2) == "\x55\xAA".b
+
+    # Fallback to extension only if no magic bytes matched (e.g., VeraCrypt high-entropy containers)
+    fallback = if low.end_with?('.tar.gz', '.tgz') then 'tar.gz'
+               elsif low.end_with?('.tar.xz', '.txz') then 'tar.xz'
+               elsif low.end_with?('.tar.zst', '.tzst') then 'tar.zst'
+               elsif low.end_with?('.tar.bz2', '.tbz2') then 'tar.bz2'
+               elsif low.end_with?('.sparseimage', '.sparsebundle') then 'sparseimage'
+               else ext
+               end
+    { format: fallback, description: "Extension fallback (.#{fallback})", source: 'extension' }
+  rescue StandardError
+    { format: File.extname(path.downcase).sub(/^\./, ''), description: 'Extension fallback', source: 'extension' }
+  end
+
+  def self.detect_image_format(path)
+    detect_image_magic(path)[:format]
   end
 
   def self.mount_image_or_archive(file_path, mode = 'ro')
@@ -2543,10 +2630,12 @@ module UniMount
     return { success: false, message: 'Path file tidak boleh kosong.' } if path.empty?
     return { success: false, message: "File tidak ditemukan: #{path}" } unless File.exist?(path)
 
-    fmt = detect_image_format(path)
+    magic = detect_image_magic(path)
+    fmt = magic[:format]
     size_bytes = File.size(path)
     details = []
     details << "File: #{File.basename(path)} (#{fmt.upcase}, #{(size_bytes / (1024.0 * 1024.0)).round(2)} MB)"
+    details << "Magic Signature: #{magic[:description]} [Source: #{magic[:source].upcase}]"
 
     qemu_img = find_bin(['qemu-img'])
     if qemu_img && %w[qcow2 vmdk vdi vhd vhdx raw img dd].include?(fmt)
