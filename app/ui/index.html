@@ -184,11 +184,14 @@
             </div>
             <div class="image-picker-controls">
               <input type="text" id="imagePathInput" class="ui-input mono" style="flex:1;" placeholder="/path/to/image.dmg or archive.zip" />
-              <select id="imageModeSelect" class="ui-select" style="width:140px;">
+              <select id="imageModeSelect" class="ui-select" style="width:175px;">
                 <option value="ro">Read-Only</option>
                 <option value="rw">Read-Write</option>
+                <option value="cow">CoW Overlay (Temp RW)</option>
               </select>
               <button class="btn btn-primary" onclick="mountSelectedImage()" data-i18n="btn_mount_image">Mount Image</button>
+              <button class="btn btn-secondary" onclick="inspectSelectedImage()">🔍 Inspect</button>
+              <button class="btn btn-secondary" onclick="openConvertModal()">🔄 Convert</button>
             </div>
           </div>
 

@@ -326,3 +326,35 @@ man unimount
    - Windows meninggalkan hibernation/Fast Startup dirty bit. Jalankan `unimount doctor <target>` lalu `unimount repair <target>`.
 4. **Command `unimount` not found setelah install**:
    - Pastikan `/usr/local/bin` (atau `/opt/homebrew/bin` pada Apple Silicon Homebrew) ada di `$PATH`, atau jalankan `./scripts/install-cli.sh`.
+
+---
+
+## 🚀 13. Fitur Level-Up (CoW Overlay, Inspector, Convert, Benchmark & Symlink Pin)
+
+```zsh
+# Mount image dengan Temporary Writable Overlay (Copy-on-Write)
+unimount image mount ~/VMs/ubuntu.img --overlay
+# Unmount & hapus semua perubahan sementara (file asli 100% utuh)
+unimount image unmount ubuntu.img --discard
+# Atau simpan perubahan overlay ke file asli
+unimount image unmount ubuntu.img --commit
+
+# Intip tabel partisi & metadata di dalam image sebelum di-mount
+unimount image inspect ~/Downloads/chromeos.img
+
+# Quick Convert antar format (.vmdk / .qcow2 / .raw / .vdi / .iso)
+unimount image convert ~/VMs/disk.vmdk --to qcow2 -o ~/VMs/disk.qcow2
+
+# Quick I/O Speed Benchmark per drive (Sequential Read/Write MB/s)
+unimount bench disk0s7
+
+# Ganti Mount Profile (normal | forensic | minimalist)
+unimount profile
+unimount profile forensic
+
+# Pasang Symlink Pin di luar /Volumes/
+unimount rule set disk0s7 --symlink ~/mnt/kali
+
+# Ekspor Debug Bundle (.zip) untuk laporan bug / diagnosa
+unimount debug-bundle
+```

@@ -972,9 +972,10 @@ module UniMount
       end
     end
 
-    # 3. Custom Volume Icon (.VolumeIcon.icns) if requested and writable
+    # 3. Custom Volume Icon (.VolumeIcon.icns) if requested and writable (auto-detect OS icon by default)
     icon_choice = (rule && rule['custom_icon']).to_s
-    if !icon_choice.empty? && icon_choice != 'none' && File.writable?(mount_point)
+    icon_choice = 'auto' if icon_choice.empty?
+    if icon_choice != 'none' && File.writable?(mount_point)
       if icon_choice == 'auto'
         fs_l = (rule && rule['filesystem']).to_s.downcase
         mp_l = mount_point.downcase
@@ -995,6 +996,17 @@ module UniMount
         icon_dst = File.join(mount_point, '.VolumeIcon.icns')
         FileUtils.cp(icon_src, icon_dst) rescue nil
         system('/usr/bin/SetFile', '-a', 'C', mount_point, out: File::NULL, err: File::NULL) if File.executable?('/usr/bin/SetFile')
+      end
+    end
+
+    # 4. Custom Symlink Pin outside /Volumes/ (e.g. ~/mnt/kali)
+    sym = (rule && rule['symlink_path']).to_s.strip
+    if !sym.empty?
+      expanded_sym = expand_user_path(sym)
+      if expanded_sym && !expanded_sym.empty?
+        FileUtils.mkdir_p(File.dirname(expanded_sym)) rescue nil
+        File.delete(expanded_sym) if File.symlink?(expanded_sym) rescue nil
+        File.symlink(mount_point, expanded_sym) unless File.exist?(expanded_sym) rescue nil
       end
     end
   rescue StandardError => e
@@ -1726,8 +1738,18 @@ module UniMount
       }
     when 'mount_image'
       mount_image_or_archive(payload['file_path'], payload['mode'] || 'ro')
+    when 'mount_image_overlay'
+      mount_image_overlay(payload['file_path'])
     when 'unmount_image'
-      unmount_image_or_archive(payload['id'])
+      unmount_image_or_archive(payload['id'], payload['overlay_action'] || 'discard')
+    when 'inspect_image'
+      inspect_image(payload['file_path'])
+    when 'convert_image'
+      convert_image(payload['file_path'], payload['target_format'], payload['output_path'])
+    when 'benchmark_partition'
+      benchmark_partition(payload['id'])
+    when 'set_symlink_pin'
+      set_symlink_pin(payload['gpt_uuid'] || payload['id'], payload['symlink_path'])
     when 'unlock_encrypted'
       unlock_encrypted_volume(
         payload['target'] || payload['id'],
@@ -2348,7 +2370,7 @@ module UniMount
     end
   end
 
-  def self.unmount_image_or_archive(id)
+  def self.unmount_image_or_archive(id, overlay_action = 'discard')
     items = load_mounted_images
     entry = items.find { |i| i['id'] == id }
     return { success: false, message: 'Image tidak ditemukan atau sudah di-unmount.' } unless entry
@@ -2356,6 +2378,9 @@ module UniMount
     mp = entry['mount_point'].to_s
     dev_node = entry['dev_node'].to_s
     staging = entry['staging_dir'].to_s
+    is_overlay = entry['overlay'] == true
+    overlay_path = entry['overlay_path'].to_s
+    backing_file = entry['file_path'].to_s
 
     if !dev_node.empty?
       system('/usr/bin/hdiutil', 'detach', dev_node, out: File::NULL, err: File::NULL) ||
@@ -2368,11 +2393,338 @@ module UniMount
       Dir.rmdir(mp) if Dir.exist?(mp) && Dir.empty?(mp) rescue nil
     end
 
+    overlay_note = ''
+    if is_overlay && !overlay_path.empty?
+      if overlay_action.to_s.downcase == 'commit' && File.exist?(overlay_path)
+        if overlay_path.end_with?('.qcow2')
+          qemu_img = find_bin(['qemu-img'])
+          if qemu_img
+            _o, err, st = Open3.capture3(qemu_img, 'commit', overlay_path)
+            overlay_note = st.success? ? ' Perubahan overlay berhasil di-COMMIT ke file asli.' : " Gagal commit overlay: #{err.strip}"
+          end
+        elsif overlay_path.end_with?('.shadow') && File.exist?(backing_file)
+          tmp_merged = "#{backing_file}.merged_#{Time.now.to_i}"
+          _o, err, st = Open3.capture3('/usr/bin/hdiutil', 'convert', backing_file, '-shadow', overlay_path, '-format', 'UDRW', '-o', tmp_merged)
+          if st.success? && File.exist?(tmp_merged)
+            FileUtils.mv(tmp_merged, backing_file)
+            overlay_note = ' Perubahan shadow overlay berhasil di-COMMIT ke image asli.'
+          else
+            FileUtils.rm_f(tmp_merged)
+            overlay_note = " Gagal commit shadow: #{err.strip}"
+          end
+        end
+      else
+        overlay_note = ' Semua perubahan overlay di-DISCARD (file asli 100% utuh).'
+      end
+      FileUtils.rm_f(overlay_path)
+    end
+
     FileUtils.rm_rf(staging) if !staging.empty? && staging.start_with?('/tmp/unimount_img_staging/')
     items.reject! { |i| i['id'] == id }
     save_mounted_images(items)
-    log('INFO', "SUKSES unmount image/archive #{entry['file_name']} dari #{mp}")
-    { success: true, message: "#{entry['file_name']} berhasil di-unmount." }
+    log('INFO', "SUKSES unmount image/archive #{entry['file_name']} dari #{mp}.#{overlay_note}")
+    { success: true, message: "#{entry['file_name']} berhasil di-unmount.#{overlay_note}" }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Helper: Expand ~ safely even when running as Root LaunchDaemon
+  # ---------------------------------------------------------------------------
+  def self.expand_user_path(raw_path)
+    p = raw_path.to_s.strip
+    return '' if p.empty?
+    if p.start_with?('~/') || p == '~'
+      console_user = `/usr/bin/stat -f '%Su' /dev/console 2>/dev/null`.strip
+      home = if root? && !console_user.empty? && console_user != 'root' && Dir.exist?("/Users/#{console_user}")
+               "/Users/#{console_user}"
+             else
+               File.expand_path('~')
+             end
+      return p == '~' ? home : File.join(home, p[2..-1])
+    end
+    File.expand_path(p)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Temporary Writable Overlay (Copy-on-Write)
+  # ---------------------------------------------------------------------------
+  def self.mount_image_overlay(file_path)
+    path = file_path.to_s.strip
+    return { success: false, message: 'Path file tidak boleh kosong.' } if path.empty?
+    return { success: false, message: "File tidak ditemukan: #{path}" } unless File.exist?(path)
+
+    fmt = detect_image_format(path)
+    id = "cow_#{Time.now.to_i}_#{rand(1000)}"
+    cow_dir = '/tmp/unimount_cow'
+    FileUtils.mkdir_p(cow_dir)
+
+    if %w[dmg iso cdr sparseimage img raw dd].include?(fmt)
+      shadow_path = File.join(cow_dir, "#{id}.shadow")
+      cmd = ['/usr/bin/hdiutil', 'attach', '-plist', '-nobrowse', '-shadow', shadow_path]
+      cmd.concat(['-imagekey', 'diskimage-class=CRawDiskImage']) if %w[img raw dd].include?(fmt)
+      out, err, st = Open3.capture3(*cmd, path)
+      unless st.success?
+        FileUtils.rm_f(shadow_path)
+        return { success: false, message: "Gagal mount Copy-on-Write shadow: #{(err + out).strip}" }
+      end
+
+      json_out, = Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: out)
+      plist_data = (JSON.parse(json_out) rescue {}) || {}
+      entities = plist_data['system-entities'] || []
+      mounted_entity = entities.find { |e| e['mount-point'] && !e['mount-point'].empty? }
+      dev_entity = entities.find { |e| e['dev-entry'] } || {}
+      mp = mounted_entity ? mounted_entity['mount-point'] : nil
+      dev_node = dev_entity['dev-entry']
+
+      unless mp
+        FileUtils.rm_f(shadow_path)
+        system('/usr/bin/hdiutil', 'detach', dev_node, out: File::NULL, err: File::NULL) if dev_node
+        return { success: false, message: 'Image tidak memiliki volume macOS writable untuk shadow overlay.' }
+      end
+
+      entry = {
+        'id' => id,
+        'file_path' => path,
+        'file_name' => "#{File.basename(path)} [CoW Overlay]",
+        'format' => "#{fmt.upcase}-COW",
+        'engine' => 'hdiutil -shadow (CoW)',
+        'mount_point' => mp,
+        'dev_node' => dev_node,
+        'mode' => 'cow',
+        'overlay' => true,
+        'overlay_path' => shadow_path,
+        'mounted_at' => Time.now.iso8601
+      }
+      items = load_mounted_images
+      items << entry
+      save_mounted_images(items)
+      record_recent_image(path, fmt)
+      log('INFO', "SUKSES mount CoW Overlay #{File.basename(path)} di #{mp} (shadow: #{shadow_path})")
+      return { success: true, mount_point: mp, entry: entry, message: "CoW Overlay AKTIF di #{mp}! File asli 100% aman." }
+    end
+
+    if %w[qcow2 vmdk vdi vhd vhdx].include?(fmt)
+      qemu_img = find_bin(['qemu-img'])
+      return { success: false, message: 'Butuh qemu-img untuk membuat overlay .qcow2 pada disk VM.' } unless qemu_img
+
+      overlay_qcow2 = File.join(cow_dir, "#{id}_overlay.qcow2")
+      _o, err, st = Open3.capture3(qemu_img, 'create', '-f', 'qcow2', '-b', path, '-F', fmt == 'vhd' ? 'vpc' : fmt, overlay_qcow2)
+      unless st.success?
+        FileUtils.rm_f(overlay_qcow2)
+        return { success: false, message: "Gagal membuat qcow2 overlay: #{err.strip}" }
+      end
+
+      raw_tmp = File.join(cow_dir, "#{id}_view.raw")
+      _co, cerr, cst = Open3.capture3(qemu_img, 'convert', '-O', 'raw', overlay_qcow2, raw_tmp)
+      return { success: false, message: "Overlay dibuat di #{overlay_qcow2}, gagal attach raw view: #{cerr.strip}" } unless cst.success?
+
+      res = mount_image_or_archive(raw_tmp, 'rw')
+      if res[:success] && res[:entry]
+        items = load_mounted_images
+        target_e = items.find { |i| i['id'] == res[:entry]['id'] }
+        if target_e
+          target_e['overlay'] = true
+          target_e['overlay_path'] = overlay_qcow2
+          target_e['file_path'] = path
+          target_e['file_name'] = "#{File.basename(path)} [CoW Overlay]"
+          save_mounted_images(items)
+        end
+      end
+      return res
+    end
+
+    { success: false, message: "Format .#{fmt} belum mendukung Temporary Writable Overlay." }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Image Inspector & Quick Convert
+  # ---------------------------------------------------------------------------
+  def self.inspect_image(file_path)
+    path = file_path.to_s.strip
+    return { success: false, message: 'Path file tidak boleh kosong.' } if path.empty?
+    return { success: false, message: "File tidak ditemukan: #{path}" } unless File.exist?(path)
+
+    fmt = detect_image_format(path)
+    size_bytes = File.size(path)
+    details = []
+    details << "File: #{File.basename(path)} (#{fmt.upcase}, #{(size_bytes / (1024.0 * 1024.0)).round(2)} MB)"
+
+    qemu_img = find_bin(['qemu-img'])
+    if qemu_img && %w[qcow2 vmdk vdi vhd vhdx raw img dd].include?(fmt)
+      qout, qst = Open3.capture2(qemu_img, 'info', path)
+      details << "--- QEMU Image Info ---\n#{qout.strip}" if qst.success? && !qout.empty?
+    end
+
+    if %w[dmg iso cdr sparseimage img raw dd].include?(fmt)
+      cmd = ['/usr/bin/hdiutil', 'attach', '-nomount', '-readonly', '-plist']
+      cmd.concat(['-imagekey', 'diskimage-class=CRawDiskImage']) if %w[img raw dd].include?(fmt)
+      out, _err, st = Open3.capture3(*cmd, path)
+      if st.success?
+        json_out, = Open3.capture2('/usr/bin/plutil', '-convert', 'json', '-o', '-', '-', stdin_data: out)
+        plist_data = (JSON.parse(json_out) rescue {}) || {}
+        entities = plist_data['system-entities'] || []
+        dev_entry = entities.find { |e| e['dev-entry'] }&.dig('dev-entry')
+        if dev_entry
+          whole = File.basename(dev_entry)[/\A(disk\d+)/, 1] || File.basename(dev_entry)
+          dlist, = Open3.capture2('/usr/sbin/diskutil', 'list', "/dev/#{whole}")
+          details << "--- Partition Table (/dev/#{whole}) ---\n#{dlist.strip}" unless dlist.empty?
+          system('/usr/bin/hdiutil', 'detach', "/dev/#{whole}", out: File::NULL, err: File::NULL)
+        end
+      end
+    elsif %w[zip tar gz tgz xz zst bz2 7z rar ipsw ova].include?(fmt)
+      bout, bst = Open3.capture2('/usr/bin/bsdtar', '-tf', path)
+      if bst.success?
+        lines = bout.lines
+        preview = lines.first(40).join
+        preview += "\n... (#{lines.size} total entries)" if lines.size > 40
+        details << "--- Archive Contents ---\n#{preview.strip}"
+      end
+    end
+
+    { success: true, format: fmt, report: details.join("\n\n") }
+  end
+
+  def self.convert_image(file_path, target_format, output_path = nil)
+    path = file_path.to_s.strip
+    fmt_out = target_format.to_s.downcase.sub(/^\./, '')
+    return { success: false, message: 'Path file tidak boleh kosong.' } if path.empty?
+    return { success: false, message: "File tidak ditemukan: #{path}" } unless File.exist?(path)
+    return { success: false, message: 'Format target tidak valid.' } if fmt_out.empty?
+
+    out_path = output_path.to_s.strip
+    if out_path.empty?
+      dir = File.dirname(path)
+      base = File.basename(path, File.extname(path))
+      out_path = File.join(dir, "#{base}_converted.#{fmt_out}")
+    end
+
+    fmt_in = detect_image_format(path)
+    if fmt_out == 'iso' && %w[dmg cdr sparseimage].include?(fmt_in)
+      _o, err, st = Open3.capture3('/usr/bin/hdiutil', 'convert', path, '-format', 'UDTO', '-o', out_path)
+      cdr_path = "#{out_path}.cdr"
+      FileUtils.mv(cdr_path, out_path) if st.success? && File.exist?(cdr_path) && !File.exist?(out_path)
+      return { success: st.success?, output_path: out_path, message: st.success? ? "Berhasil convert ke #{out_path}" : "Gagal convert: #{err.strip}" }
+    end
+
+    if fmt_out == 'iso' && fmt_in == 'bin'
+      cue = path.sub(/\.bin$/i, '.cue')
+      bchunk = find_bin(['bchunk'])
+      return { success: false, message: 'Butuh binary bchunk untuk convert .bin+.cue ke .iso.' } unless bchunk && File.exist?(cue)
+      prefix = out_path.sub(/\.iso$/i, '')
+      _o, err, st = Open3.capture3(bchunk, path, cue, prefix)
+      return { success: st.success?, output_path: "#{prefix}01.iso", message: st.success? ? "Berhasil convert ke #{prefix}01.iso" : err.strip }
+    end
+
+    qemu_img = find_bin(['qemu-img'])
+    return { success: false, message: 'Butuh qemu-img (brew install qemu) untuk konversi format VM disk.' } unless qemu_img
+
+    qemu_out = fmt_out == 'vhd' ? 'vpc' : (fmt_out == 'img' ? 'raw' : fmt_out)
+    _o, err, st = Open3.capture3(qemu_img, 'convert', '-O', qemu_out, path, out_path)
+    if st.success?
+      log('INFO', "[CONVERT] #{File.basename(path)} -> #{File.basename(out_path)}")
+      { success: true, output_path: out_path, message: "Konversi sukses: #{out_path}" }
+    else
+      { success: false, message: "Gagal convert via qemu-img: #{err.strip}" }
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Built-in Quick I/O Speed Benchmark (~64MB Sequential & Random Sample)
+  # ---------------------------------------------------------------------------
+  def self.benchmark_partition(identifier)
+    part = scan_partitions.find { |p| p[:gpt_uuid] == identifier || p[:bsd_name] == identifier }
+    return { success: false, message: "Partisi #{identifier} tidak ditemukan." } unless part
+    return { success: false, message: 'Partisi belum ter-mount. Mount dulu sebelum benchmark.' } unless part[:mounted] && Dir.exist?(part[:mount_point].to_s)
+
+    mp = part[:mount_point]
+    writable = part[:read_write] && !(part.dig('rule', 'write_blocker') == true) && File.writable?(mp)
+    size_mb = 64
+    chunk = ("\x55\xAA\x5A\xA5" * (256 * 1024)) # 1 MB deterministic buffer
+    bench_file = File.join(mp, ".unimount_bench_#{Process.pid}.tmp")
+    seq_write_mbps = nil
+    seq_read_mbps = nil
+
+    begin
+      if writable
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        File.open(bench_file, 'wb') do |f|
+          size_mb.times { f.write(chunk) }
+          f.fsync
+        end
+        t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        seq_write_mbps = (size_mb / [t1 - t0, 0.001].max).round(1)
+
+        t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        File.open(bench_file, 'rb') do |f|
+          while f.read(1_048_576); end
+        end
+        t3 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        seq_read_mbps = (size_mb / [t3 - t2, 0.001].max).round(1)
+      else
+        # Read-only safe raw device sample (16 MB sequential read)
+        t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        File.open(part[:device_node], 'rb') do |f|
+          16.times { f.read(1_048_576) }
+        end
+        t3 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        seq_read_mbps = (16.0 / [t3 - t2, 0.001].max).round(1)
+      end
+
+      msg = if seq_write_mbps
+              "#{part[:resolved_name]} (#{part[:bsd_name]}): Write #{seq_write_mbps} MB/s | Read #{seq_read_mbps} MB/s"
+            else
+              "#{part[:resolved_name]} (#{part[:bsd_name]} - RO): Read #{seq_read_mbps} MB/s"
+            end
+      log('INFO', "[BENCHMARK] #{msg}")
+      {
+        success: true,
+        bsd_name: part[:bsd_name],
+        mount_point: mp,
+        seq_write_mbps: seq_write_mbps,
+        seq_read_mbps: seq_read_mbps,
+        read_only_test: !writable,
+        message: msg
+      }
+    rescue StandardError => e
+      { success: false, message: "Benchmark gagal: #{e.message}" }
+    ensure
+      File.delete(bench_file) if File.exist?(bench_file) rescue nil
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Custom Symlink Pin outside /Volumes/
+  # ---------------------------------------------------------------------------
+  def self.set_symlink_pin(uuid, symlink_path)
+    parts = scan_partitions
+    part = parts.find { |p| p[:gpt_uuid] == uuid || p[:bsd_name] == uuid }
+    return { success: false, message: "Partisi #{uuid} tidak ditemukan." } unless part
+
+    cfg = load_config
+    cfg['partition_rules'] ||= {}
+    rule = (cfg['partition_rules'][part[:gpt_uuid]] || part[:rule] || {}).dup
+    old_sym = rule['symlink_path'].to_s.strip
+    new_sym = symlink_path.to_s.strip
+
+    if !old_sym.empty? && old_sym != new_sym
+      old_exp = expand_user_path(old_sym)
+      File.delete(old_exp) if !old_exp.empty? && File.symlink?(old_exp) rescue nil
+    end
+
+    rule['gpt_uuid'] = part[:gpt_uuid]
+    rule['filesystem'] = part[:filesystem]
+    rule['symlink_path'] = new_sym
+    cfg['partition_rules'][part[:gpt_uuid]] = rule
+    save_config(cfg)
+
+    if !new_sym.empty? && part[:mounted] && !part[:mount_point].to_s.empty?
+      exp = expand_user_path(new_sym)
+      FileUtils.mkdir_p(File.dirname(exp)) rescue nil
+      File.delete(exp) if File.symlink?(exp) rescue nil
+      File.symlink(part[:mount_point], exp) unless File.exist?(exp)
+      return { success: true, symlink: exp, message: "Symlink aktif: #{exp} -> #{part[:mount_point]}" }
+    end
+
+    { success: true, message: new_sym.empty? ? 'Symlink pin dihapus.' : "Symlink pin disimpan (#{new_sym}); aktif saat di-mount." }
   end
 
   # ---------------------------------------------------------------------------

@@ -362,6 +362,7 @@ function renderPartitions(data) {
       secondaryRowHtml = `
         <button class="btn btn-secondary" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="runBenchmark('${p.gpt_uuid}', '${p.bsd_name}')">⚡ Quick I/O</button>
         <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
       `;
     } else if (p.mounted) {
@@ -372,6 +373,7 @@ function renderPartitions(data) {
       secondaryRowHtml = `
         <button class="btn btn-danger-soft" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="runBenchmark('${p.gpt_uuid}', '${p.bsd_name}')">⚡ Quick I/O</button>
         <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
       `;
     } else if (p.encrypted) {
@@ -474,6 +476,10 @@ function renderPartitions(data) {
           <div class="meta-row">
             <span class="meta-label">${t('meta_gpt_uuid')}</span>
             <button class="copy-uuid-btn" onclick="copyGptUuid('${p.gpt_uuid}')" title="Click to copy UUID">${escapeHtml(p.gpt_uuid)}</button>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">Symlink Pin</span>
+            <button class="copy-uuid-btn" onclick="editSymlinkPin('${p.gpt_uuid}', '${escapeHtml(rule.symlink_path || '')}')">${escapeHtml(rule.symlink_path || 'Set ~/mnt/... (optional)')}</button>
           </div>
         </div>
 
@@ -1017,7 +1023,9 @@ async function mountSelectedImage() {
     return;
   }
   showToast('Mounting: ' + filePath + '...');
-  const res = await callApi('mount_image', { file_path: filePath, mode });
+  const res = mode === 'cow'
+    ? await callApi('mount_image_overlay', { file_path: filePath })
+    : await callApi('mount_image', { file_path: filePath, mode });
   if (res.success) {
     showToast(res.message || 'Image mounted!');
   } else if (res.requires_password) {
@@ -1029,10 +1037,31 @@ async function mountSelectedImage() {
   await refreshStatus();
 }
 
-async function unmountImage(id) {
+async function unmountImage(id, isOverlay = false) {
+  if (isOverlay) {
+    openModal(
+      'Unmount CoW Overlay',
+      'COPY-ON-WRITE',
+      'warn',
+      `<p>Image ini di-mount dengan <strong>Temporary Writable Overlay</strong>. Pilih apa yang harus dilakukan pada perubahan Anda:</p>
+       <div style="display:flex;gap:10px;margin-top:14px;">
+         <button class="btn btn-secondary" onclick="confirmUnmountOverlay('${escapeHtml(id)}', 'discard')">🗑 Discard Changes (File Asli Utuh)</button>
+         <button class="btn btn-primary" onclick="confirmUnmountOverlay('${escapeHtml(id)}', 'commit')">💾 Commit ke File Asli</button>
+       </div>`
+    );
+    return;
+  }
   showToast('Unmounting image...');
   const res = await callApi('unmount_image', { id });
   showToast(res.message || 'Unmounted.');
+  await refreshStatus();
+}
+
+async function confirmUnmountOverlay(id, overlayAction) {
+  closeModal();
+  showToast(`Unmounting overlay (${overlayAction})...`);
+  const res = await callApi('unmount_image', { id, overlay_action: overlayAction });
+  showToast(res.message || 'Overlay unmounted.');
   await refreshStatus();
 }
 
@@ -1086,7 +1115,7 @@ function renderImagesTab(data) {
         <div style="font-size:11.5px;color:var(--text-secondary);">Engine: <span class="mono">${escapeHtml(item.engine || 'native')}</span></div>
         <div class="action-row-primary">
           <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(item.mount_point)}')">${t('btn_open_finder')}</button>
-          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeHtml(item.id)}')">${t('btn_unmount')}</button>
+          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeHtml(item.id)}', ${item.overlay === true})">${t('btn_unmount')}</button>
         </div>
       </article>
     `).join('');
@@ -1292,4 +1321,102 @@ async function exportDebugBundle() {
   } else {
     showToast((res && res.message) || 'Gagal mengekspor Debug Bundle.');
   }
+}
+
+
+// ============================================================================
+// Image Inspector, Quick Convert, Quick I/O Benchmark & Symlink Pin
+// ============================================================================
+
+async function inspectSelectedImage() {
+  const filePath = (document.getElementById('imagePathInput')?.value || '').trim();
+  if (!filePath) {
+    showToast('Pilih file image atau archive terlebih dahulu!');
+    return;
+  }
+  showToast('Inspecting image...');
+  const res = await callApi('inspect_image', { file_path: filePath });
+  if (res && res.success) {
+    openModal('Image Inspector', (res.format || 'INFO').toUpperCase(), 'ok', `<pre class="mono" style="white-space:pre-wrap;font-size:11.5px;max-height:380px;overflow:auto;">${escapeHtml(res.report || '')}</pre>`);
+  } else {
+    showToast((res && res.message) || 'Gagal inspect image.');
+  }
+}
+
+function openConvertModal() {
+  const filePath = (document.getElementById('imagePathInput')?.value || '').trim();
+  if (!filePath) {
+    showToast('Pilih file image terlebih dahulu!');
+    return;
+  }
+  openModal(
+    'Quick Image Convert',
+    'CONVERT',
+    'info',
+    `<p>Konversi <strong class="mono">${escapeHtml(filePath)}</strong> ke format target:</p>
+     <div style="display:flex;gap:10px;align-items:center;margin-top:12px;">
+       <select id="convertTargetFmt" class="ui-select" style="flex:1;">
+         <option value="qcow2">QCOW2 (QEMU Copy-on-Write)</option>
+         <option value="raw">RAW / IMG</option>
+         <option value="vmdk">VMDK (VMware)</option>
+         <option value="vdi">VDI (VirtualBox)</option>
+         <option value="iso">ISO (Optical / UDTO)</option>
+       </select>
+       <button class="btn btn-primary" onclick="runConvertImage()">Start Convert</button>
+     </div>`
+  );
+}
+
+async function runConvertImage() {
+  const filePath = (document.getElementById('imagePathInput')?.value || '').trim();
+  const targetFormat = document.getElementById('convertTargetFmt')?.value || 'qcow2';
+  closeModal();
+  showToast(`Converting to .${targetFormat}...`);
+  const res = await callApi('convert_image', { file_path: filePath, target_format: targetFormat });
+  if (res && res.success) {
+    openModal('Convert Complete', 'SUCCESS', 'ok', `<p>${escapeHtml(res.message)}</p>`);
+  } else {
+    openModal('Convert Failed', 'ERROR', 'warn', `<p>${escapeHtml((res && res.message) || 'Gagal mengonversi image.')}</p>`);
+  }
+}
+
+async function runBenchmark(id, bsd) {
+  showToast(`Menjalankan Quick I/O Benchmark pada ${bsd}...`);
+  const res = await callApi('benchmark_partition', { id });
+  if (res && res.success) {
+    const writeTxt = res.seq_write_mbps !== null && res.seq_write_mbps !== undefined
+      ? `<div><strong>Sequential Write (64MB):</strong> ${res.seq_write_mbps} MB/s</div>`
+      : '<div><strong>Sequential Write:</strong> Skipped (Read-Only)</div>';
+    openModal(
+      `Quick I/O Benchmark (${bsd})`,
+      'SPEED TEST',
+      'ok',
+      `${writeTxt}
+       <div style="margin-top:6px;"><strong>Sequential Read:</strong> ${res.seq_read_mbps} MB/s</div>
+       <p style="margin-top:10px;font-size:12px;color:var(--text-secondary);">Mount Point: <span class="mono">${escapeHtml(res.mount_point)}</span></p>`
+    );
+  } else {
+    showToast((res && res.message) || 'Benchmark gagal.');
+  }
+}
+
+function editSymlinkPin(uuid, currentSym) {
+  openModal(
+    'Custom Symlink Pin',
+    'SYMLINK',
+    'info',
+    `<p>Pasang symlink tambahan di luar <code>/Volumes/</code> (contoh: <code>~/mnt/kali</code>):</p>
+     <div style="display:flex;gap:8px;margin-top:12px;">
+       <input type="text" id="symlinkPinInput" class="ui-input mono" style="flex:1;" value="${escapeHtml(currentSym || '')}" placeholder="~/mnt/kali (kosongkan untuk hapus)" />
+       <button class="btn btn-primary" onclick="saveSymlinkPin('${escapeHtml(uuid)}')">Save</button>
+     </div>`
+  );
+}
+
+async function saveSymlinkPin(uuid) {
+  const sym = (document.getElementById('symlinkPinInput')?.value || '').trim();
+  closeModal();
+  const res = await callApi('set_symlink_pin', { gpt_uuid: uuid, symlink_path: sym });
+  showToast((res && res.message) || 'Symlink updated.');
+  await refreshStatus();
 }

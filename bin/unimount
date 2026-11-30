@@ -163,16 +163,21 @@ def print_help
     #{c('1', 'ENCRYPTED DRIVES & IMAGES / ARCHIVES:')}
       unlock <target> [--rw|--ro] [--key <48-digit>] [--stdin]
                                     Unlock BitLocker, LUKS/LUKS2, or VeraCrypt
-      image mount <file> [--rw|--ro] Mount .dmg/.iso/.img/.qcow2/.ipsw/.zip/.tar*
-      image unmount <id|path|name>  Unmount/detach mounted image or archive
+      image mount <file> [--rw|--ro|--overlay]  Mount image/archive (or CoW overlay)
+      image unmount <id|path> [--discard|--commit] Unmount image (or discard/commit overlay)
+      image inspect <file>          Inspect partition table & metadata inside image
+      image convert <file> --to <fmt> [-o out]   Convert .vmdk/.qcow2/.raw/.dmg/.bin -> target
       image ls                      List active mounted images & archives
       image engines                 Show image/archive engine readiness
 
-    #{c('1', 'RULES, GUARD, LOGS & SYSTEM:')}
+    #{c('1', 'BENCHMARK, PROFILES, RULES & DIAGNOSTICS:')}
+      bench <id>                    Run Quick I/O Speed Benchmark (Seq Write/Read MB/s)
+      profile [normal|forensic|minimalist]  View or switch active Mount Profile
+      debug-bundle                  Export logs, engine versions & status to .zip
       rule ls                       List all Per-UUID rules
-      rule set <id> [flags]         Set --boot, --mode (rw|ro|ask), --naming, --label,
+      rule set <id> [flags]         Set --boot, --mode/--policy (rw|ro|ask|ignore), --naming, --label,
                                     --icon (auto|windows|linux|freebsd|haiku|none),
-                                    --ignore (on|off), --junk (on|off), --fsck (on|off)
+                                    --symlink <path>, --ignore (on|off), --junk (on|off), --fsck (on|off)
       guard [flags]                 View or set global --boot, --shutdown, --junk
       logs [--tail N] [-f|--follow] View or stream /var/log/unimountd.log
       engines                       Show filesystem & crypto engine status
@@ -476,24 +481,61 @@ when 'image'
   case sub
   when 'mount'
     file = ARGV.shift
+    overlay = ARGV.include?('--overlay') || ARGV.include?('--cow')
     mode = ARGV.include?('--rw') ? 'rw' : 'ro'
     if file.to_s.empty?
-      warn 'Usage: unimount image mount <file> [--rw | --ro]'
+      warn 'Usage: unimount image mount <file> [--rw | --ro | --overlay]'
       exit EXIT_INVALID_ARGS
     end
-    res = api_call('mount_image', { 'file_path' => File.expand_path(file), 'mode' => mode }, timeout: 90)
+    res = if overlay
+            api_call('mount_image_overlay', { 'file_path' => File.expand_path(file) }, timeout: 90)
+          else
+            api_call('mount_image', { 'file_path' => File.expand_path(file), 'mode' => mode }, timeout: 90)
+          end
     exit emit_result(res)
   when 'unmount', 'detach'
     target = ARGV.shift
+    overlay_action = ARGV.include?('--commit') ? 'commit' : 'discard'
     if target.to_s.empty?
-      warn 'Usage: unimount image unmount <id | mount_point | filename>'
+      warn 'Usage: unimount image unmount <id | mount_point | filename> [--discard | --commit]'
       exit EXIT_INVALID_ARGS
     end
     st = api_call('status')
     imgs = st['mounted_images'] || []
     found = imgs.find { |i| i['id'] == target || i['mount_point'] == target || i['file_name'] == target }
     id = found ? found['id'] : target
-    exit emit_result(api_call('unmount_image', { 'id' => id }))
+    exit emit_result(api_call('unmount_image', { 'id' => id, 'overlay_action' => overlay_action }, timeout: 90))
+  when 'inspect'
+    file = ARGV.shift
+    if file.to_s.empty?
+      warn 'Usage: unimount image inspect <file>'
+      exit EXIT_INVALID_ARGS
+    end
+    res = api_call('inspect_image', { 'file_path' => File.expand_path(file) }, timeout: 60)
+    if $json_mode
+      puts JSON.pretty_generate(res)
+    elsif res['success']
+      puts res['report']
+    else
+      warn c('31', res['message'] || 'Inspect failed.')
+    end
+    exit(res['success'] ? EXIT_OK : EXIT_ERROR)
+  when 'convert'
+    file = ARGV.shift
+    to_fmt = ''
+    out_path = ''
+    if (idx = ARGV.index('--to')) && ARGV[idx + 1]
+      to_fmt = ARGV[idx + 1]
+    end
+    if (idx = ARGV.index('-o')) && ARGV[idx + 1]
+      out_path = File.expand_path(ARGV[idx + 1])
+    end
+    if file.to_s.empty? || to_fmt.empty?
+      warn 'Usage: unimount image convert <file> --to <qcow2|raw|vmdk|vdi|iso> [-o <output>]'
+      exit EXIT_INVALID_ARGS
+    end
+    res = api_call('convert_image', { 'file_path' => File.expand_path(file), 'target_format' => to_fmt, 'output_path' => out_path }, timeout: 180)
+    exit emit_result(res)
   when 'ls', 'list'
     st = api_call('status')
     imgs = st['mounted_images'] || []
@@ -577,8 +619,9 @@ when 'rule'
       when '--label'
         rule['custom_name'] = val.to_s
         rule['naming_mode'] = 'custom' unless naming_explicit
-      when '--icon'   then rule['custom_icon'] = val.to_s
-      when '--ignore' then rule['ignored'] = (val == 'on' || val == 'true')
+      when '--icon'    then rule['custom_icon'] = val.to_s
+      when '--symlink' then rule['symlink_path'] = val.to_s
+      when '--ignore'  then rule['ignored'] = (val == 'on' || val == 'true')
       when '--junk'   then rule['anti_macos_junk'] = (val == 'on' || val == 'true')
       when '--fsck'   then rule['run_fsck_premount'] = (val == 'on' || val == 'true')
       else
@@ -591,6 +634,31 @@ when 'rule'
     warn "Unknown rule subcommand '#{sub}'. Use: ls | set"
     exit EXIT_INVALID_ARGS
   end
+
+when 'bench', 'benchmark'
+  target = ARGV.shift
+  if target.to_s.empty?
+    warn 'Usage: unimount bench <disk0sX | name | uuid>'
+    exit EXIT_INVALID_ARGS
+  end
+  st = api_call('status')
+  part = resolve_partition(st, target)
+  id = part ? part['gpt_uuid'] : target
+  res = api_call('benchmark_partition', { 'id' => id }, timeout: 90)
+  exit emit_result(res)
+
+when 'profile'
+  prof = ARGV.shift
+  if prof.to_s.empty?
+    st = api_call('status')
+    cur = st['mount_profile'] || st.dig('config', 'global_settings', 'mount_profile') || 'normal'
+    puts($json_mode ? JSON.generate({ mount_profile: cur }) : "Active Mount Profile: #{c('36', cur)}")
+    exit EXIT_OK
+  end
+  exit emit_result(api_call('set_mount_profile', { 'profile' => prof }))
+
+when 'debug-bundle'
+  exit emit_result(api_call('export_debug_bundle', {}, timeout: 60))
 
 when 'guard'
   st = api_call('status')
