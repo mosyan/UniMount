@@ -278,12 +278,12 @@ function renderProfileSwitcher(data) {
 }
 
 async function setMountProfile(profile) {
-  const res = await apiAction('set_mount_profile', { profile });
+  const res = await callApi('set_mount_profile', { profile });
   if (res && res.success) {
-    showToast(res.message || `Profile switched to ${profile}`, 'success');
+    showToast(res.message || `Profile switched to ${profile}`);
     await refreshStatus();
   } else {
-    showToast((res && res.message) || 'Gagal mengubah Mount Profile.', 'error');
+    showToast((res && res.message) || 'Gagal mengubah Mount Profile.');
   }
 }
 
@@ -1252,38 +1252,44 @@ window.addEventListener('DOMContentLoaded', () => {
 // ============================================================================
 
 async function mountRecentImage(filePath) {
-  const res = await apiAction('mount_image', { file_path: filePath, mode: 'ro' });
-  showToast((res && res.message) || 'Image processed.', res && res.success ? 'success' : 'error');
+  showToast('Mounting image...');
+  const res = await callApi('mount_image', { file_path: filePath, mode: 'ro' });
+  showToast((res && res.message) || 'Image processed.');
   await refreshStatus();
 }
 
 async function pinRecentImage(filePath) {
-  const res = await apiAction('pin_recent_image', { file_path: filePath });
+  const res = await callApi('pin_recent_image', { file_path: filePath });
   if (res && res.success) {
-    showToast(res.message, 'success');
+    showToast(res.message || 'Pin status updated.');
     await refreshStatus();
+  } else {
+    showToast((res && res.message) || 'Gagal mengubah pin status.');
   }
 }
 
 async function removeRecentImage(filePath) {
-  const res = await apiAction('remove_recent_image', { file_path: filePath });
-  if (res && res.success) await refreshStatus();
+  const res = await callApi('remove_recent_image', { file_path: filePath });
+  if (res && res.success) {
+    showToast(res.message || 'Removed from recent images.');
+    await refreshStatus();
+  }
 }
 
 async function clearRecentImages() {
-  const res = await apiAction('clear_recent_images', {});
+  const res = await callApi('clear_recent_images', {});
   if (res && res.success) {
-    showToast(res.message, 'info');
+    showToast(res.message || 'Unpinned recent images cleared.');
     await refreshStatus();
   }
 }
 
 async function exportDebugBundle() {
-  showToast('Mengumpulkan log & diagnosa ke Debug Bundle (.zip)...', 'info');
-  const res = await apiAction('export_debug_bundle', {});
+  showToast('Mengumpulkan log & diagnosa ke Debug Bundle (.zip)...');
+  const res = await callApi('export_debug_bundle', {});
   if (res && res.success) {
-    showToast(res.message, 'success');
+    showToast(res.message || 'Debug Bundle berhasil diekspor.');
   } else {
-    showToast((res && res.message) || 'Gagal mengekspor Debug Bundle.', 'error');
+    showToast((res && res.message) || 'Gagal mengekspor Debug Bundle.');
   }
 }
