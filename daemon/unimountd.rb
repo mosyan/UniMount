@@ -253,6 +253,8 @@ module UniMount
     end
 
     macfuse_fs = Dir.exist?('/Library/Filesystems/macfuse.fs') || Dir.exist?('/Library/Filesystems/osxfuse.fs')
+    fuse_t_ok = Dir.exist?('/Library/Application Support/fuse-t') || File.exist?('/usr/local/lib/libfuse-t.dylib') || File.exist?('/opt/homebrew/lib/libfuse-t.dylib')
+    nfs_client_ok = File.executable?('/sbin/mount_nfs')
     macfuse_kext_loaded = macfuse_fs && (
       File.exist?('/dev/macfuse0') ||
       system('/sbin/mount 2>/dev/null | grep -qi macfuse') ||
@@ -284,12 +286,22 @@ module UniMount
         'needs_reboot' => macfuse_fs && !macfuse_kext_loaded,
         'path' => macfuse_fs ? '/Library/Filesystems/macfuse.fs' : nil,
         'description' => if !macfuse_fs
-                           'Fondasi Kernel Extension FUSE untuk macOS Monterey (Bundled macFUSE 5.5.0 siap pasang)'
+                           'Optional VFS Kext (install via: brew install --cask macfuse) or use Kext-less FUSE-T / HVF NFSv4'
                          elsif macfuse_kext_loaded
                            'macFUSE 5.5.0 Kernel Extension Aktif'
                          else
                            'macFUSE 5.5.0 Terpasang (Butuh 1x Restart Mac agar AuxKC Kernel memuat kext)'
                          end
+      },
+      'fuse_t' => {
+        'installed' => fuse_t_ok,
+        'kext_less' => true,
+        'description' => fuse_t_ok ? 'FUSE-T Kext-less NFSv4 FUSE Bridge Aktif (0% Kext)' : 'Optional Kext-less FUSE (brew install --cask macos-fuse-t/homebrew-cask/fuse-t)'
+      },
+      'nfs_loopback' => {
+        'installed' => nfs_client_ok,
+        'kext_less' => true,
+        'description' => nfs_client_ok ? 'Apple Native Loopback NFSv4 Client (/sbin/mount_nfs — 0% Kext)' : 'mount_nfs unavailable'
       },
       'ntfs_engine' => {
         'installed' => !ntfs3g.nil?,

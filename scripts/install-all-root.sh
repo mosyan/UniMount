@@ -18,10 +18,15 @@ touch "$LOG_FILE"
 chmod 644 "$LOG_FILE"
 log_msg "Memulai instalasi Bundled Drivers & Root LaunchDaemon untuk UniMount by Mosyans..."
 
-# 1. Install macFUSE from bundled vendor/macfuse.dmg if not yet installed
-if [ ! -d "/Library/Filesystems/macfuse.fs" ]; then
-    if [ -f "$VENDOR_DIR/macfuse.dmg" ]; then
-        log_msg "Memasang macFUSE 5.5.0 dari $VENDOR_DIR/macfuse.dmg..."
+# 1. Check FUSE backend: FUSE-T (Kext-less) or macFUSE (user-installed via Homebrew / official release)
+if [ ! -d "/Library/Filesystems/macfuse.fs" ] && [ ! -d "/Library/Application Support/fuse-t" ]; then
+    CONSOLE_USER=$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)
+    BREW_BIN=$(command -v brew || ([ -x /opt/homebrew/bin/brew ] && echo /opt/homebrew/bin/brew) || ([ -x /usr/local/bin/brew ] && echo /usr/local/bin/brew) || true)
+    if [ -n "$BREW_BIN" ] && [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+        log_msg "Memasang FUSE-T (Kext-less NFSv4 FUSE) via Homebrew untuk user $CONSOLE_USER..."
+        /usr/bin/su -l "$CONSOLE_USER" -c "$BREW_BIN install --cask macos-fuse-t/homebrew-cask/fuse-t" || true
+    elif [ -f "$VENDOR_DIR/macfuse.dmg" ]; then
+        log_msg "Memasang macFUSE lokal dari $VENDOR_DIR/macfuse.dmg..."
         MOUNT_OUT=$(/usr/bin/hdiutil attach "$VENDOR_DIR/macfuse.dmg" -nobrowse -readonly)
         VOL_PATH=$(echo "$MOUNT_OUT" | grep "/Volumes/" | sed 's/.*\(\/Volumes\/.*\)/\1/' | head -n 1)
         PKG_PATH=$(find "$VOL_PATH" -name "*macFUSE*.pkg" -maxdepth 3 | head -n 1)
@@ -30,6 +35,8 @@ if [ ! -d "/Library/Filesystems/macfuse.fs" ]; then
             log_msg "macFUSE berhasil dipasang."
         fi
         /usr/bin/hdiutil detach "$VOL_PATH" -quiet || true
+    else
+        log_msg "INFO: Tidak ada FUSE-T/macFUSE terpasang. Jalankan 'brew install --cask macos-fuse-t/homebrew-cask/fuse-t' atau 'brew install --cask macfuse'."
     fi
 fi
 

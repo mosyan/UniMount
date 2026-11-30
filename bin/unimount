@@ -380,6 +380,8 @@ when 'health', 'doctor'
     daemon_ok = st['running_as_root'] == true || sys['running_as_root'] == true
     macfuse_ok = eng.dig('macfuse', 'installed') == true
     macfuse_reboot = eng.dig('macfuse', 'needs_reboot') == true
+    fuset_ok = eng.dig('fuse_t', 'installed') == true
+    nfs_ok = eng.dig('nfs_loopback', 'installed') == true
     ntfs_ok = eng.dig('ntfs_engine', 'installed') == true
     ext4_ok = eng.dig('ext4_engine', 'installed') == true
     ufs_ok = eng.dig('ufs_engine', 'installed') == true
@@ -390,7 +392,9 @@ when 'health', 'doctor'
 
     checks = [
       { key: 'daemon', label: 'Root LaunchDaemon (unimountd)', ok: daemon_ok, status: daemon_ok ? "Active (PID #{st['daemon_pid']})" : 'Not running as root (Run: sudo unimount setup)' },
-      { key: 'macfuse', label: 'macFUSE / FUSE Kernel Driver', ok: macfuse_ok && !macfuse_reboot, status: macfuse_reboot ? 'Installed (Reboot Required)' : (macfuse_ok ? 'Ready (macFUSE 5.5.0)' : 'Missing (Run: unimount setup)') },
+      { key: 'macfuse', label: 'macFUSE / FUSE Kernel Driver', ok: macfuse_ok && !macfuse_reboot, status: macfuse_reboot ? 'Installed (Reboot Required)' : (macfuse_ok ? 'Ready (macFUSE 5.5.0)' : 'Optional (brew install --cask macfuse)') },
+      { key: 'fuse_t', label: 'FUSE-T (Kext-less NFSv4 FUSE)', ok: fuset_ok, status: fuset_ok ? 'Ready (0% Kext)' : 'Optional (brew install --cask macos-fuse-t/homebrew-cask/fuse-t)' },
+      { key: 'nfs_loopback', label: 'Apple Native Loopback NFSv4', ok: nfs_ok, status: nfs_ok ? 'Ready (/sbin/mount_nfs — 0% Kext)' : 'Unavailable' },
       { key: 'ntfs', label: 'NTFS R/W Engine (ntfs-3g)', ok: ntfs_ok, status: ntfs_ok ? 'Ready' : 'Missing' },
       { key: 'ext4', label: 'EXT2/3/4 R/W Engine (fuse2fs + e2fsck)', ok: ext4_ok, status: ext4_ok ? 'Ready' : 'Missing' },
       { key: 'ufs', label: 'UFS2 R/W Engine (fuse-ufs)', ok: ufs_ok, status: ufs_ok ? 'Ready' : 'Missing' },

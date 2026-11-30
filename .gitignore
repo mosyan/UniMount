@@ -16,3 +16,9 @@ logs/*.log
 dist/
 dist/*.dmg
 dist/*.pkg
+
+# Private Engineering Notes & Non-Redistributable Binaries
+ARTIKEL_ENGINEERING_UNIMOUNT.md
+IMPLEMENTATION_PLAN.md
+vendor/macfuse.dmg
+app/ui/live_state.js
