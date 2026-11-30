@@ -208,7 +208,7 @@ ObjC.registerSubclass({
         if (tickCounter % 20 === 0) {
           updateDockIconForTheme();
         }
-        if (tickCounter % 48 === 0 && !busyExecuting) {
+        if (tickCounter % 60 === 0 && !busyExecuting && mainWindow.isVisible) {
           syncStateFromDaemonOrLocal(function() {
             webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
           });
@@ -220,6 +220,9 @@ ObjC.registerSubclass({
       implementation: function(sender) {
         mainWindow.makeKeyAndOrderFront(null);
         app.activateIgnoringOtherApps(true);
+        syncStateFromDaemonOrLocal(function() {
+          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        });
       }
     },
     'mountAllAction:': {
@@ -323,6 +326,9 @@ ObjC.registerSubclass({
       implementation: function(theApp, flag) {
         mainWindow.makeKeyAndOrderFront(null);
         theApp.activateIgnoringOtherApps(true);
+        syncStateFromDaemonOrLocal(function() {
+          webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+        });
         return true;
       }
     },

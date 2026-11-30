@@ -4,6 +4,14 @@ let currentTabId = 'disks';
 let _lastSeenEventId = null;
 let _pendingCallbacks = {};
 const _expandedMetaIds = new Set();
+const _renderCache = {};
+
+function hasStateChanged(key, slice) {
+  const sig = currentLang + ':' + JSON.stringify(slice);
+  if (_renderCache[key] === sig) return false;
+  _renderCache[key] = sig;
+  return true;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -253,6 +261,7 @@ function copyGptUuid(uuid) {
 function renderPartitions(data) {
   const list = document.getElementById('partitionList');
   const parts = data.partitions || [];
+  if (!hasStateChanged('partitions', { parts, ufs: data.engines?.ufs_engine?.rw_capable, expanded: [..._expandedMetaIds] })) return;
   if (parts.length === 0) {
     list.innerHTML = `<div class="empty-card">${t('no_partitions')}</div>`;
     return;
@@ -516,6 +525,7 @@ function renderRules(data) {
 
 function renderEngines(data) {
   const eng = data.engines || {};
+  if (!hasStateChanged('engines', eng)) return;
   const grid = document.getElementById('engineGrid');
 
   const cards = [
@@ -609,12 +619,17 @@ function filterLogs() {
 
 function renderGuardAndLogs(data) {
   const g = (data.config && data.config.global_settings) || {};
-  document.getElementById('chkBootMount').checked = g.auto_mount_on_boot !== false;
-  document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
-  document.getElementById('chkAntiJunk').checked = g.anti_macos_junk !== false;
+  if (hasStateChanged('guard', g)) {
+    document.getElementById('chkBootMount').checked = g.auto_mount_on_boot !== false;
+    document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
+    document.getElementById('chkAntiJunk').checked = g.anti_macos_junk !== false;
+  }
 
-  _cachedLogs = data.recent_logs || [];
-  renderLogLines(_cachedLogs);
+  const logs = data.recent_logs || [];
+  if (hasStateChanged('logs', logs)) {
+    _cachedLogs = logs;
+    renderLogLines(_cachedLogs);
+  }
 }
 
 // User Actions
@@ -871,6 +886,7 @@ function renderImagesTab(data) {
   const listEl = document.getElementById('mountedImagesList');
   const matrixEl = document.getElementById('imageFormatsMatrix');
   if (!listEl || !matrixEl) return;
+  if (!hasStateChanged('images', { mounted: data.mounted_images || [], ie: data.image_engines || {} })) return;
 
   const mounted = data.mounted_images || [];
   if (mounted.length === 0) {

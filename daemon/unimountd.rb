@@ -150,8 +150,15 @@ module UniMount
   def self.log(level, msg)
     line = "[#{Time.now.strftime('%Y-%m-%d %H:%M:%S')}] [#{level.upcase}] #{msg}"
     puts line if $stdout.tty?
+    target = log_path
     begin
-      File.open(log_path, 'a') { |f| f.puts(line) }
+      if File.exist?(target) && File.size(target) > 2 * 1024 * 1024
+        tail_chunk = File.open(target, 'rb') { |f| f.seek([f.size - 65_536, 0].max); f.read }
+        first_nl = tail_chunk.index("\n")
+        tail_chunk = tail_chunk[(first_nl + 1)..-1] if first_nl
+        File.write(target, tail_chunk.to_s)
+      end
+      File.open(target, 'a') { |f| f.puts(line) }
     rescue StandardError
       # Fallback to user log if /var/log is not writable
       FileUtils.mkdir_p(File.dirname(USER_LOG_PATH))
@@ -632,9 +639,9 @@ module UniMount
       is_mounted = !mount_entry.nil? || info['Mounted'] == true || !info['MountPoint'].to_s.empty?
       next if size_bytes < MIN_LISTABLE_SIZE_BYTES && !is_mounted
 
-      # Inspect raw superblock if root or readable (cached for 60s)
+      # Inspect raw superblock if root or readable (cached for 300s)
       sb_entry = @raw_sb_cache[bsd]
-      if sb_entry && (Time.now - sb_entry[:at]) < 60
+      if sb_entry && (Time.now - sb_entry[:at]) < 300
         raw_sb = sb_entry[:data]
       else
         raw_sb = inspect_raw_superblock(bsd)
@@ -2000,8 +2007,19 @@ module UniMount
              end
     return [] unless target
 
-    raw_lines = File.readlines(target, encoding: 'UTF-8', invalid: :replace, undef: :replace)
-    raw_lines.last(limit).map { |l| l.encode('UTF-8', invalid: :replace, undef: :replace).chomp }
+    # O(1) memory tail read (last 32 KB) so large log files never bloat RAM
+    chunk = File.open(target, 'rb') do |f|
+      size = f.size
+      offset = [size - 32_768, 0].max
+      f.seek(offset)
+      data = f.read || ''
+      if offset > 0
+        nl = data.index("\n")
+        data = nl ? data[(nl + 1)..-1].to_s : data
+      end
+      data
+    end
+    chunk.encode('UTF-8', invalid: :replace, undef: :replace).lines.last(limit).map(&:chomp)
   rescue StandardError
     []
   end
