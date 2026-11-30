@@ -1936,12 +1936,20 @@ module UniMount
 
     # 1. Native Apple + Raw Disk Images via hdiutil
     if %w[dmg iso cdr sparseimage img raw dd].include?(fmt)
-      cmd = ['/usr/bin/hdiutil', 'attach', '-plist', '-nobrowse']
-      cmd << '-readonly' if mode != 'rw'
-      cmd.concat(['-imagekey', 'diskimage-class=CRawDiskImage']) if %w[img raw dd].include?(fmt)
-      cmd << path
+      base_cmd = ['/usr/bin/hdiutil', 'attach', '-plist', '-nobrowse']
+      base_cmd << '-readonly' if mode != 'rw'
+      base_cmd.concat(['-imagekey', 'diskimage-class=CRawDiskImage']) if %w[img raw dd].include?(fmt)
 
-      out, err, st = Open3.capture3(*cmd)
+      out, err, st = Open3.capture3(*base_cmd, path)
+      used_nomount = false
+      if !st.success? && (err + out).include?('no mountable file systems')
+        nomount_cmd = ['/usr/bin/hdiutil', 'attach', '-nomount', '-plist']
+        nomount_cmd << '-readonly' if mode != 'rw'
+        nomount_cmd.concat(['-imagekey', 'diskimage-class=CRawDiskImage']) if %w[img raw dd].include?(fmt)
+        out, err, st = Open3.capture3(*nomount_cmd, path)
+        used_nomount = true
+      end
+
       unless st.success?
         return { success: false, message: "Gagal attach via hdiutil: #{(err + out).strip}" }
       end
@@ -1953,12 +1961,48 @@ module UniMount
       dev_entity = entities.find { |e| e['dev-entry'] } || {}
       mp = mounted_entity ? mounted_entity['mount-point'] : nil
       dev_node = dev_entity['dev-entry']
+      engine_used = 'hdiutil (Native)'
+
+      # If hdiutil attached without mounting (e.g., ChromeOS / Linux ext4/ext2/btrfs/ufs .img)
+      if !mp && dev_node
+        whole_bsd = File.basename(dev_node)
+        sleep 0.5
+        invalidate_status_cache!
+        attached_parts = scan_partitions(force_refresh: true).select { |p| p[:bsd_name].start_with?("#{whole_bsd}s") }
+        mounted_mps = []
+        attached_parts.each do |ap|
+          next if ap[:is_system_partition]
+          next if %w[unknown swap].include?(ap[:filesystem].to_s)
+          next if ap[:size_bytes].to_i < 4 * 1024 * 1024 # Skip tiny kernel/reserved slices (<4MB)
+
+          mres = mount_partition(ap[:gpt_uuid], mode)
+          if mres[:success]
+            invalidate_status_cache!
+            refreshed = scan_partitions(force_refresh: true).find { |x| x[:gpt_uuid] == ap[:gpt_uuid] }
+            mounted_mps << refreshed[:mount_point] if refreshed && !refreshed[:mount_point].to_s.empty?
+          end
+        end
+
+        if !mounted_mps.empty?
+          mp = mounted_mps.first
+          engine_used = 'hdiutil (-nomount) + UniMount FUSE'
+        elsif !used_nomount && attached_parts.empty?
+          return {
+            success: true,
+            dev_node: dev_node,
+            message: "Image ter-attach di #{dev_node}, tetapi tidak ada partisi yang dapat di-mount."
+          }
+        else
+          mp = "/dev/#{whole_bsd}"
+          engine_used = 'hdiutil (-nomount raw)'
+        end
+      end
 
       unless mp
         return {
           success: true,
           dev_node: dev_node,
-          message: "Image ter-attach di #{dev_node || 'device'}, tetapi tidak ada volume macOS native yang otomatis ter-mount (format mungkin Linux/BSD)."
+          message: "Image ter-attach di #{dev_node || 'device'}, tetapi tidak ada volume macOS native yang otomatis ter-mount."
         }
       end
 
@@ -1967,7 +2011,7 @@ module UniMount
         'file_path' => path,
         'file_name' => File.basename(path),
         'format' => fmt.upcase,
-        'engine' => 'hdiutil (Native)',
+        'engine' => engine_used,
         'mount_point' => mp,
         'dev_node' => dev_node,
         'mode' => mode == 'rw' ? 'rw' : 'ro',
@@ -1976,7 +2020,7 @@ module UniMount
       items = load_mounted_images
       items << entry
       save_mounted_images(items)
-      log('INFO', "SUKSES mount image #{File.basename(path)} (#{fmt.upcase}) via hdiutil di #{mp}")
+      log('INFO', "SUKSES mount image #{File.basename(path)} (#{fmt.upcase}) via #{engine_used} di #{mp}")
       return { success: true, mount_point: mp, entry: entry, message: "Berhasil mount #{File.basename(path)} di #{mp}" }
     end
 
