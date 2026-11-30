@@ -101,6 +101,7 @@ function fsBadgeClass(fs) {
   if (f === 'btrfs') return 'fs-btrfs';
   if (f === 'zfs') return 'fs-zfs';
   if (f === 'ufs') return 'fs-ufs';
+  if (['bitlocker', 'luks', 'luks2', 'veracrypt'].includes(f)) return 'fs-crypto';
   return 'fs-other';
 }
 
@@ -178,6 +179,15 @@ function renderHeaderStatus(data) {
     } else if (macfuseReboot) {
       sideDot.className = 'status-dot amber';
       sideText.textContent = currentLang === 'id' ? 'Butuh 1x Restart Mac' : 'Restart Required';
+    } else if (p.encrypted) {
+      primaryRowHtml = `
+        <button class="btn btn-primary" onclick="openUnlockModal('${p.gpt_uuid}', '${escapeHtml(p.resolved_name)}', '${escapeHtml(p.encryption_type || p.filesystem)}')">${t('btn_unlock_mount')}</button>
+        <button class="btn btn-secondary" disabled>${t('btn_open_finder')}</button>
+      `;
+      secondaryRowHtml = `
+        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="switchTab('engines')">Engines</button>
+      `;
     } else {
       sideDot.className = 'status-dot amber';
       sideText.textContent = currentLang === 'id' ? 'Mode User (Klik Setup)' : 'User Mode (Setup Needed)';
@@ -291,6 +301,9 @@ function renderPartitions(data) {
       statusClass = 'ro';
       statusLabel = t('mount_ro');
       pathLabel = p.mount_point || p.target_mount_point;
+    } else if (p.encrypted) {
+      statusClass = 'ro';
+      statusLabel = t('locked_encrypted');
     }
 
     const totalBytes = p.size_bytes || 0;
@@ -331,6 +344,15 @@ function renderPartitions(data) {
         <button class="btn btn-danger-soft" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
         <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
+      `;
+    } else if (p.encrypted) {
+      primaryRowHtml = `
+        <button class="btn btn-primary" onclick="openUnlockModal('${p.gpt_uuid}', '${escapeHtml(p.resolved_name)}', '${escapeHtml(p.encryption_type || p.filesystem)}')">${t('btn_unlock_mount')}</button>
+        <button class="btn btn-secondary" disabled>${t('btn_open_finder')}</button>
+      `;
+      secondaryRowHtml = `
+        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="switchTab('engines')">Engines</button>
       `;
     } else {
       primaryRowHtml = `
@@ -574,6 +596,20 @@ function renderEngines(data) {
         ? 'Dukungan pool ZFS native via OpenZFS on OS X (zpool import/export). Memerlukan paket OpenZFS terpisah.'
         : 'Native ZFS storage pool support via OpenZFS on OS X (zpool import/export). Requires separate OpenZFS package.',
       actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
+    },
+    {
+      title: '6. Crypto & HVF Bridge (BitLocker / LUKS2 / VeraCrypt)',
+      ok: Boolean(eng.hvf_bridge_engine && (eng.hvf_bridge_engine.installed || eng.hvf_bridge_engine.dislocker_binary || eng.hvf_bridge_engine.veracrypt_binary)),
+      badge: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.installed) ? 'HVF VM Ready' : ((eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready) ? 'HVF Hardware Ready' : 'Optional'),
+      binary: [
+        eng.hvf_bridge_engine?.dislocker_binary ? `dislocker: ${eng.hvf_bridge_engine.dislocker_binary}` : 'dislocker: missing',
+        eng.hvf_bridge_engine?.veracrypt_binary ? `veracrypt: ${eng.hvf_bridge_engine.veracrypt_binary}` : 'veracrypt: missing',
+        eng.hvf_bridge_engine?.qemu_binary ? `qemu: ${eng.hvf_bridge_engine.qemu_binary}` : 'qemu: missing'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Unlock & mount Windows BitLocker (dislocker / HVF), Linux LUKS/LUKS2 (cryptsetup di Micro-Linux HVF), dan container VeraCrypt (.hc/.tc).'
+        : 'Unlock & mount Windows BitLocker (dislocker / HVF), Linux LUKS/LUKS2 (cryptsetup in Micro-Linux HVF), and VeraCrypt (.hc/.tc) containers.',
+      actionBtn: ''
     }
   ];
 
@@ -869,6 +905,9 @@ async function mountSelectedImage() {
   const res = await callApi('mount_image', { file_path: filePath, mode });
   if (res.success) {
     showToast(res.message || 'Image mounted!');
+  } else if (res.requires_password) {
+    openUnlockModal(filePath, filePath.split('/').pop(), res.encryption_type || 'veracrypt');
+    return;
   } else {
     openModal('Mount Image / Archive', 'INFO', 'warn', `<p>${escapeHtml(res.message || 'Unable to mount file.')}</p>`);
   }
@@ -940,8 +979,8 @@ function renderImagesTab(data) {
       title: 'Forensic & Compound',
       ready: Boolean(ie.bsdtar),
       badge: (ie.ewfmount || ie.affuse) ? 'Full Forensic Ready' : 'IPSW/OVA Native Ready',
-      tags: ['.ipsw', '.ova', '.e01', '.ex01', '.aff'],
-      note: '.ipsw & .ova supported natively via bsdtar + hdiutil. .e01/.aff require libewf / afflib.'
+      tags: ['.ipsw', '.ova', '.hc', '.tc', '.e01', '.ex01', '.aff'],
+      note: '.ipsw & .ova native. .hc/.tc via VeraCrypt. .e01/.aff require libewf / afflib.'
     }
   ];
 
@@ -957,4 +996,83 @@ function renderImagesTab(data) {
       <div class="format-cat-note">${cat.note}</div>
     </div>
   `).join('');
+}
+
+// ============================================================================
+// Encrypted Drive Unlock Modal (BitLocker, LUKS/LUKS2, VeraCrypt)
+// ============================================================================
+
+function togglePwVisibility(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const isHidden = inp.type === 'password';
+  inp.type = isHidden ? 'text' : 'password';
+  if (btn) btn.textContent = isHidden ? 'Hide' : 'Show';
+}
+
+function openUnlockModal(target, label, encType) {
+  const encUpper = (encType || 'encrypted').toUpperCase();
+  const isBitLocker = (encType || '').toLowerCase() === 'bitlocker';
+
+  openModal(
+    `Unlock ${encUpper} — ${label}`,
+    encUpper,
+    'warn',
+    `
+      <div class="unlock-form">
+        <p style="font-size:12px;color:var(--text-secondary);">
+          ${currentLang === 'id'
+            ? `Masukkan password untuk mendekripsi dan me-mount <strong>${escapeHtml(label)}</strong> ke Finder.`
+            : `Enter your password to decrypt and mount <strong>${escapeHtml(label)}</strong> in Finder.`}
+        </p>
+        <div class="unlock-field">
+          <label for="unlockPwInput">Password</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="unlockPwInput" class="ui-input" placeholder="Enter encryption password..." autofocus />
+            <button type="button" class="btn btn-secondary btn-sm" onclick="togglePwVisibility('unlockPwInput', this)">Show</button>
+          </div>
+        </div>
+        ${isBitLocker ? `
+        <div class="unlock-field">
+          <label for="unlockRecoveryInput">BitLocker 48-Digit Recovery Key (Optional)</label>
+          <input type="text" id="unlockRecoveryInput" class="ui-input mono" placeholder="XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX" />
+        </div>` : ''}
+        <div class="unlock-field">
+          <label for="unlockModeSelect">${currentLang === 'id' ? 'Mode Mount' : 'Mount Mode'}</label>
+          <select id="unlockModeSelect" class="ui-select">
+            <option value="rw">Read-Write (Full Access)</option>
+            <option value="ro">Read-Only (Safe Mode)</option>
+          </select>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button type="button" class="btn btn-primary" onclick="submitUnlockEncrypted('${escapeHtml(target)}', '${escapeHtml(encType)}')">
+            ${t('btn_unlock_mount')}
+          </button>
+        </div>
+      </div>
+    `
+  );
+  setTimeout(() => {
+    const inp = document.getElementById('unlockPwInput');
+    if (inp) inp.focus();
+  }, 60);
+}
+
+async function submitUnlockEncrypted(target, encType) {
+  const pw = document.getElementById('unlockPwInput')?.value || '';
+  const rk = document.getElementById('unlockRecoveryInput')?.value || '';
+  const mode = document.getElementById('unlockModeSelect')?.value || 'rw';
+  if (!pw && !rk) {
+    showToast(currentLang === 'id' ? 'Masukkan password atau recovery key!' : 'Please enter a password or recovery key!');
+    return;
+  }
+  showToast('Unlocking encrypted volume...');
+  const res = await callApi('unlock_encrypted', { target, password: pw, recovery_key: rk, mode, encryption_type: encType });
+  if (res.success) {
+    closeModal();
+    showToast(res.message || 'Unlocked & Mounted!');
+    await refreshStatus();
+  } else {
+    openModal('Unlock Failed / Engine Required', (encType || 'CRYPTO').toUpperCase(), 'warn', `<p>${escapeHtml(res.message || 'Failed to unlock.')}</p>`);
+  }
 }

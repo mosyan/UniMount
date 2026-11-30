@@ -315,7 +315,9 @@ module UniMount
         'installed' => !qemu.nil?,
         'hv_hardware_ready' => hv_support,
         'qemu_binary' => qemu,
-        'description' => "Micro-Linux HVF Bridge Engine (Hardware HVF: #{hv_support ? 'Aktif' : 'Nonaktif'})"
+        'dislocker_binary' => find_bin(['dislocker', 'dislocker-fuse']),
+        'veracrypt_binary' => find_bin(['veracrypt'], ['/Applications/VeraCrypt.app/Contents/MacOS']),
+        'description' => "Crypto & Micro-Linux HVF Bridge (Hardware HVF: #{hv_support ? 'Aktif' : 'Nonaktif'})"
       },
       'system_daemon' => {
         'plist_installed' => daemon_status['plist_installed'],
@@ -339,6 +341,19 @@ module UniMount
     File.open(dev_path, 'rb') do |f|
       # 1. Read first 4096 bytes (covers NTFS, XFS, EXT2/3/4, F2FS, Haiku BFS)
       buf0 = f.read(4096) || ''.b
+
+      # Check BitLocker ("-FVE-FS-" at offset 3)
+      if buf0.bytesize >= 64 && buf0[3, 8] == '-FVE-FS-'.b
+        return { fs: 'bitlocker', label: nil, state: 'encrypted', family: 'crypto', encrypted: true, encryption_type: 'bitlocker' }
+      end
+
+      # Check Linux LUKS / LUKS2 ("LUKS\xBA\xBE" at offset 0)
+      if buf0.bytesize >= 256 && buf0[0, 6] == "LUKS\xBA\xBE".b
+        ver = buf0[6, 2].unpack1('n')
+        label = (ver == 1 && buf0.bytesize >= 200) ? buf0[168, 32].unpack1('Z*') : nil
+        fs_tag = ver == 2 ? 'luks2' : 'luks'
+        return { fs: fs_tag, label: label, state: 'encrypted', family: 'crypto', encrypted: true, encryption_type: fs_tag }
+      end
 
       # Check XFS ("XFSB" at offset 0)
       if buf0.bytesize >= 120 && buf0[0, 4] == 'XFSB'.b
@@ -730,7 +745,9 @@ module UniMount
         read_only: is_mounted && !is_rw,
         driver: driver_used,
         apple_ro_trap: is_mounted && !is_rw && driver_used == 'lifs',
-        superblock_state: raw_sb ? raw_sb[:state] : 'unknown'
+        superblock_state: raw_sb ? raw_sb[:state] : 'unknown',
+        encrypted: (raw_sb && raw_sb[:encrypted] == true) || %w[bitlocker luks luks2 veracrypt].include?(detected_fs),
+        encryption_type: (raw_sb && raw_sb[:encryption_type]) || (%w[bitlocker luks luks2 veracrypt].include?(detected_fs) ? detected_fs : nil)
       }
 
       naming = resolve_volume_name(part_hash, rule)
@@ -1580,6 +1597,14 @@ module UniMount
       mount_image_or_archive(payload['file_path'], payload['mode'] || 'ro')
     when 'unmount_image'
       unmount_image_or_archive(payload['id'])
+    when 'unlock_encrypted'
+      unlock_encrypted_volume(
+        payload['target'] || payload['id'],
+        payload['password'].to_s,
+        payload['recovery_key'].to_s,
+        payload['mode'] || 'rw',
+        payload['encryption_type'].to_s
+      )
     when 'mount'
       mount_partition(payload['id'], payload['mode'])
     when 'unmount'
@@ -1969,7 +1994,128 @@ module UniMount
       return { success: false, message: "Format forensik #{fmt.upcase} memerlukan #{needed} terpasang." }
     end
 
+    if %w[hc tc].include?(fmt)
+      return {
+        success: false,
+        requires_password: true,
+        encryption_type: 'veracrypt',
+        message: 'Container VeraCrypt terdeteksi. Gunakan dialog Unlock & Mount untuk memasukkan password.'
+      }
+    end
+
     { success: false, message: "Format .#{fmt} belum didukung atau engine belum terpasang." }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Encrypted Volume & Container Unlocker (BitLocker, LUKS/LUKS2, VeraCrypt)
+  # ---------------------------------------------------------------------------
+  def self.unlock_encrypted_volume(target, password, recovery_key = '', mode = 'rw', encryption_type = '')
+    return { success: false, message: 'Target partisi atau file container tidak valid.' } if target.to_s.strip.empty?
+    return { success: false, message: 'Password atau Recovery Key wajib diisi.' } if password.to_s.empty? && recovery_key.to_s.empty?
+
+    engines = detect_engines
+    is_file = File.file?(target.to_s)
+    part = is_file ? nil : scan_partitions.find { |p| p[:gpt_uuid] == target || p[:bsd_name] == target }
+    dev_or_file = is_file ? target : (part ? part[:device_node] : nil)
+    return { success: false, message: "Target #{target} tidak ditemukan." } unless dev_or_file
+
+    enc_type = encryption_type.to_s.downcase
+    enc_type = (part ? part[:encryption_type].to_s.downcase : 'veracrypt') if enc_type.empty?
+    enc_type = 'bitlocker' if enc_type.empty?
+
+    vol_name = is_file ? sanitize_volume_name(File.basename(dev_or_file, File.extname(dev_or_file))) : (part[:resolved_name] || "UNLOCKED_#{part[:bsd_name]}")
+    mp = "/Volumes/#{vol_name}"
+
+    case enc_type
+    when 'bitlocker'
+      dislocker = find_bin(['dislocker', 'dislocker-fuse'])
+      if dislocker
+        id = "blk_#{Time.now.to_i}"
+        dislock_dir = "/tmp/unimount_dislocker/#{id}"
+        FileUtils.mkdir_p(dislock_dir)
+        FileUtils.mkdir_p(mp)
+        args = [dislocker, '-V', dev_or_file]
+        if !recovery_key.to_s.strip.empty?
+          args << "-p#{recovery_key.strip}"
+        else
+          args << "-u#{password}"
+        end
+        args << '--' << dislock_dir
+        _o, err, st = Open3.capture3(*args)
+        unless st.success?
+          FileUtils.rm_rf(dislock_dir)
+          Dir.rmdir(mp) if Dir.exist?(mp) && Dir.empty?(mp) rescue nil
+          return { success: false, message: "Dislocker gagal membuka BitLocker (periksa password/recovery key): #{err.strip}" }
+        end
+
+        dislock_file = File.join(dislock_dir, 'dislocker-file')
+        ntfs3g = engines.dig('ntfs_engine', 'binary')
+        if File.exist?(dislock_file) && ntfs3g
+          ntfs_opts = [mode == 'rw' ? 'rw' : 'ro', 'local', 'allow_other', 'auto_xattr', 'windows_names', "volname=#{vol_name}"]
+          _no, nerr, nst = Open3.capture3(ntfs3g, dislock_file, mp, '-o', ntfs_opts.join(','))
+          if nst.success?
+            log('INFO', "SUKSES unlock & mount BitLocker #{dev_or_file} di #{mp}")
+            return { success: true, mount_point: mp, message: "BitLocker berhasil dibuka (#{mode.upcase}) di #{mp}" }
+          end
+          return { success: false, message: "BitLocker terbuka, namun gagal mount NTFS: #{nerr.strip}" }
+        end
+      end
+
+      bridge_script = File.join(PROJECT_ROOT, 'scripts', 'hvf-linux-bridge.sh')
+      qemu = engines.dig('hvf_bridge_engine', 'qemu_binary')
+      if qemu && File.executable?(bridge_script)
+        _o, err, st = Open3.capture3({ 'UNIMOUNT_CRYPTO_PASS' => password, 'UNIMOUNT_RECOVERY_KEY' => recovery_key }, bridge_script, 'unlock', dev_or_file, mp, 'bitlocker', mode)
+        return { success: st.success?, mount_point: mp, message: st.success? ? "BitLocker dibuka via HVF Bridge di #{mp}" : err.strip }
+      end
+
+      {
+        success: false,
+        message: 'Untuk membuka BitLocker di macOS, pasang engine "dislocker" (native) atau "qemu-system-x86_64" (Micro-Linux HVF Bridge).'
+      }
+
+    when 'luks', 'luks2'
+      bridge_script = File.join(PROJECT_ROOT, 'scripts', 'hvf-linux-bridge.sh')
+      qemu = engines.dig('hvf_bridge_engine', 'qemu_binary')
+      if qemu && File.executable?(bridge_script)
+        _o, err, st = Open3.capture3({ 'UNIMOUNT_CRYPTO_PASS' => password }, bridge_script, 'unlock', dev_or_file, mp, enc_type, mode)
+        return { success: st.success?, mount_point: mp, message: st.success? ? "LUKS berhasil dibuka via HVF Bridge di #{mp}" : err.strip }
+      end
+
+      {
+        success: false,
+        message: 'Linux LUKS/LUKS2 membutuhkan Micro-Linux HVF Bridge (QEMU + cryptsetup). Hardware Intel HVF di Mac ini sudah AKTIF, tinggal pasang binary qemu-system-x86_64.'
+      }
+
+    when 'veracrypt'
+      vc_bin = find_bin(['veracrypt'], ['/Applications/VeraCrypt.app/Contents/MacOS'])
+      if vc_bin
+        FileUtils.mkdir_p(mp)
+        args = [vc_bin, '--text', '--non-interactive', '--stdin', '--mount', dev_or_file, mp]
+        args << '--mount-options=ro' if mode != 'rw'
+        _o, err, st = Open3.capture3(*args, stdin_data: "#{password}\n")
+        if st.success?
+          log('INFO', "SUKSES unlock & mount VeraCrypt #{dev_or_file} di #{mp}")
+          return { success: true, mount_point: mp, message: "VeraCrypt berhasil dibuka di #{mp}" }
+        end
+        Dir.rmdir(mp) if Dir.exist?(mp) && Dir.empty?(mp) rescue nil
+        return { success: false, message: "VeraCrypt gagal membuka container (periksa password): #{err.strip}" }
+      end
+
+      bridge_script = File.join(PROJECT_ROOT, 'scripts', 'hvf-linux-bridge.sh')
+      qemu = engines.dig('hvf_bridge_engine', 'qemu_binary')
+      if qemu && File.executable?(bridge_script)
+        _o, err, st = Open3.capture3({ 'UNIMOUNT_CRYPTO_PASS' => password }, bridge_script, 'unlock', dev_or_file, mp, 'veracrypt', mode)
+        return { success: st.success?, mount_point: mp, message: st.success? ? "VeraCrypt dibuka via HVF Bridge di #{mp}" : err.strip }
+      end
+
+      {
+        success: false,
+        message: 'Untuk membuka container VeraCrypt (.hc/.tc), pasang VeraCrypt.app di /Applications atau aktifkan Micro-Linux HVF Bridge (QEMU).'
+      }
+
+    else
+      { success: false, message: "Tipe enkripsi '#{enc_type}' belum didukung." }
+    end
   end
 
   def self.unmount_image_or_archive(id)

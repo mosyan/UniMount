@@ -1617,3 +1617,49 @@ html[data-theme="light"] .boot-pill.on {
 .about-web-btn:hover {
   background: var(--accent-blue-hover);
 }
+
+/* ============================================================================
+ * Encrypted Drives (BitLocker / LUKS2 / VeraCrypt) & Unlock Modal
+ * ============================================================================ */
+
+.fs-crypto {
+  background: rgba(244, 63, 94, 0.14);
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.38);
+}
+
+html[data-theme="light"] .fs-crypto {
+  color: #be123c;
+}
+
+.storage-fill.fs-crypto {
+  background: linear-gradient(90deg, #e11d48, #fb7185);
+}
+
+.unlock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.unlock-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.unlock-field label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.pw-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pw-input-wrap .ui-input {
+  flex: 1;
+}
