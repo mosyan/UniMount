@@ -1134,6 +1134,15 @@ module UniMount
     mode = write_blocker ? 'ro' : (requested_mode || rule['mount_mode'] || 'rw').downcase
     vol_name = part[:resolved_name]
     mount_point = "/Volumes/#{vol_name}"
+
+    # Prevent mount point collision (e.g. ChromeOS ROOT-A + ROOT-B sharing the same fs_label)
+    active_by_mp = fetch_active_mounts.values.find { |m| m[:mount_point] == mount_point }
+    if active_by_mp && active_by_mp[:bsd_name] != bsd
+      vol_name = "#{vol_name}_#{bsd}"
+      mount_point = "/Volumes/#{vol_name}"
+      log('INFO', "Mount point /Volumes/#{part[:resolved_name]} sudah dipakai #{active_by_mp[:bsd_name]}; gunakan #{mount_point}")
+    end
+
     engines = detect_engines
 
     log('INFO', "Memulai mount #{bsd} (#{fs.upcase}) -> #{mount_point} [Mode: #{mode.upcase}, Sumber Nama: #{part[:naming_source]}]")
@@ -1277,23 +1286,32 @@ module UniMount
 
       if fuse2fs
         effective_mode = mode
-        opts = [
-          'no_default_opts',
-          'kernel_cache',
-          'subtype=ext4',
-          'use_ino',
-          'attr_timeout=0',
-          "fsname=#{fs}://#{bsd}",
-          effective_mode,
-          'fakeroot',
-          'allow_other',
-          'local',
-          'auto_xattr',
-          'defer_permissions',
-          'negative_vncache',
-          "volname=#{vol_name}"
-        ]
-        spawn_res = spawn_fuse_foreground([fuse2fs, dev, mount_point, '-f', '-o', opts.join(',')], bsd)
+        build_fuse2fs_opts = lambda do |m|
+          o = [
+            'no_default_opts',
+            'kernel_cache',
+            'subtype=ext4',
+            'use_ino',
+            'attr_timeout=0',
+            "fsname=#{fs}://#{bsd}",
+            m,
+            'fakeroot',
+            'allow_other',
+            'local',
+            'auto_xattr',
+            'defer_permissions',
+            'negative_vncache',
+            "volname=#{vol_name}"
+          ]
+          o << 'norecovery' if m == 'ro'
+          o
+        end
+        spawn_res = spawn_fuse_foreground([fuse2fs, dev, mount_point, '-f', '-o', build_fuse2fs_opts.call(effective_mode).join(',')], bsd)
+        if !spawn_res[:success] && effective_mode == 'rw' && (spawn_res[:output].include?('read-only') || spawn_res[:output].include?('Journal needs recovery'))
+          effective_mode = 'ro'
+          log('WARN', "Retry mount #{fs.upcase} #{bsd} dalam mode Read-Only + norecovery...")
+          spawn_res = spawn_fuse_foreground([fuse2fs, dev, mount_point, '-f', '-o', build_fuse2fs_opts.call('ro').join(',')], bsd)
+        end
         if spawn_res[:success]
           apply_macos_hygiene(mount_point, rule)
           log('INFO', "SUKSES mount #{fs.upcase} #{bsd} (#{effective_mode.upcase}) via fuse2fs (PID #{spawn_res[:pid]}) di #{mount_point}")
@@ -1965,7 +1983,8 @@ module UniMount
 
       # If hdiutil attached without mounting (e.g., ChromeOS / Linux ext4/ext2/btrfs/ufs .img)
       if !mp && dev_node
-        whole_bsd = File.basename(dev_node)
+        whole_bsd = File.basename(dev_node)[/\A(disk\d+)/, 1] || File.basename(dev_node)
+        dev_node = "/dev/#{whole_bsd}"
         sleep 0.5
         invalidate_status_cache!
         attached_parts = scan_partitions(force_refresh: true).select { |p| p[:bsd_name].start_with?("#{whole_bsd}s") }
@@ -1976,16 +1995,14 @@ module UniMount
           next if ap[:size_bytes].to_i < 4 * 1024 * 1024 # Skip tiny kernel/reserved slices (<4MB)
 
           mres = mount_partition(ap[:gpt_uuid], mode)
-          if mres[:success]
-            invalidate_status_cache!
-            refreshed = scan_partitions(force_refresh: true).find { |x| x[:gpt_uuid] == ap[:gpt_uuid] }
-            mounted_mps << refreshed[:mount_point] if refreshed && !refreshed[:mount_point].to_s.empty?
+          if mres[:success] && mres[:mount_point]
+            mounted_mps << mres[:mount_point]
           end
         end
 
         if !mounted_mps.empty?
           mp = mounted_mps.first
-          engine_used = 'hdiutil (-nomount) + UniMount FUSE'
+          engine_used = "hdiutil (-nomount) + UniMount (#{mounted_mps.size} vol)"
         elsif !used_nomount && attached_parts.empty?
           return {
             success: true,
@@ -1993,7 +2010,7 @@ module UniMount
             message: "Image ter-attach di #{dev_node}, tetapi tidak ada partisi yang dapat di-mount."
           }
         else
-          mp = "/dev/#{whole_bsd}"
+          mp = dev_node
           engine_used = 'hdiutil (-nomount raw)'
         end
       end
