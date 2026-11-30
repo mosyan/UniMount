@@ -151,19 +151,22 @@ ObjC.registerSubclass({
           }
           if (currentTitle === 'PICK_IMAGE_FILE') {
             webView.evaluateJavaScriptCompletionHandler($("document.title = 'UniMount by Mosyans';"), null);
-            try {
-              const panel = $.NSOpenPanel.openPanel;
-              panel.setCanChooseFiles(true);
-              panel.setCanChooseDirectories(false);
-              panel.setAllowsMultipleSelection(false);
-              panel.setTitle($('Select Disk Image or Archive — UniMount'));
-              if (panel.runModal === $.NSModalResponseOK) {
-                const url = panel.URLs.objectAtIndex(0);
-                const pathStr = ObjC.unwrap(url.path);
-                const jsCall = 'if (typeof onImageFileSelected === "function") onImageFileSelected(' + JSON.stringify(pathStr) + ');';
-                webView.evaluateJavaScriptCompletionHandler($(jsCall), null);
-              }
-            } catch (e) {}
+            const pickTmp = '/tmp/unimount_picked_file.txt';
+            const pickCmd = "rm -f '" + pickTmp + "' && /usr/bin/osascript -e 'activate' -e 'try' -e 'POSIX path of (choose file with prompt \"Select Disk Image or Archive — UniMount\")' -e 'end try' > '" + pickTmp + "' 2>/dev/null";
+            runAsyncShell(pickCmd, function() {
+              try {
+                const picked = $.NSString.stringWithContentsOfFileEncodingError($(pickTmp), $.NSUTF8StringEncoding, null);
+                if (picked && !picked.isNil()) {
+                  const cleanPath = ObjC.unwrap(picked).trim();
+                  if (cleanPath.length > 0) {
+                    const jsCall = 'if (typeof onImageFileSelected === "function") onImageFileSelected(' + JSON.stringify(cleanPath) + ');';
+                    webView.evaluateJavaScriptCompletionHandler($(jsCall), null);
+                  }
+                }
+              } catch (e) {}
+              mainWindow.makeKeyAndOrderFront(null);
+              app.activateIgnoringOtherApps(true);
+            });
             return;
           }
           if (currentTitle.indexOf('CMD:') === 0) {
