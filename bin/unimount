@@ -560,9 +560,11 @@ when 'rule'
           rule['ignored'] = true
           rule['auto_mount_boot'] = false
         elsif val == 'ask'
+          rule['ignored'] = false
           rule['auto_mount_policy'] = 'ask'
           rule['auto_mount_boot'] = false
         elsif %w[rw ro].include?(val)
+          rule['ignored'] = false
           rule['auto_mount_policy'] = val
           rule['mount_mode'] = val
         else
@@ -627,7 +629,7 @@ when 'logs'
   follow = ARGV.include?('--follow') || ARGV.include?('-f')
   tail_n = 50
   if (idx = ARGV.index('--tail')) && ARGV[idx + 1]
-    tail_n = ARGV[idx + 1].to_i
+    tail_n = [ARGV[idx + 1].to_i, 1].max
   end
   if follow && File.exist?('/var/log/unimountd.log')
     exec('/usr/bin/tail', '-n', tail_n.to_s, '-f', '/var/log/unimountd.log')
