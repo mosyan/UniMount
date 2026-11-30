@@ -109,6 +109,7 @@ window.__UNIMOUNT_RECEIVE_STATE__ = function(data) {
   if (!data || !data.success) return;
   currentState = data;
   renderHeaderStatus(data);
+  renderProfileSwitcher(data);
   renderPartitions(data);
   renderImagesTab(data);
   renderRules(data);
@@ -268,12 +269,35 @@ function copyGptUuid(uuid) {
   }
 }
 
+function renderProfileSwitcher(data) {
+  const activeProfile = data.mount_profile || (data.config && data.config.global_settings && data.config.global_settings.mount_profile) || 'normal';
+  const btns = document.querySelectorAll('#profileSwitcherBar .profile-btn');
+  btns.forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.profile === activeProfile);
+  });
+}
+
+async function setMountProfile(profile) {
+  const res = await apiAction('set_mount_profile', { profile });
+  if (res && res.success) {
+    showToast(res.message || `Profile switched to ${profile}`, 'success');
+    await refreshStatus();
+  } else {
+    showToast((res && res.message) || 'Gagal mengubah Mount Profile.', 'error');
+  }
+}
+
 function renderPartitions(data) {
   const list = document.getElementById('partitionList');
   const allParts = data.partitions || [];
-  const parts = allParts.filter(p => !(p.rule && p.rule.ignored === true));
+  const activeProfile = data.mount_profile || (data.config && data.config.global_settings && data.config.global_settings.mount_profile) || 'normal';
+  const parts = allParts.filter(p => {
+    if (p.rule && p.rule.ignored === true) return false;
+    if (activeProfile === 'minimalist' && p.is_system_partition === true) return false;
+    return true;
+  });
   const hiddenCount = allParts.length - parts.length;
-  if (!hasStateChanged('partitions', { parts, hiddenCount, ufs: data.engines?.ufs_engine?.rw_capable, expanded: [..._expandedMetaIds] })) return;
+  if (!hasStateChanged('partitions', { parts, hiddenCount, activeProfile, ufs: data.engines?.ufs_engine?.rw_capable, expanded: [..._expandedMetaIds] })) return;
   if (parts.length === 0) {
     list.innerHTML = `<div class="empty-card">${hiddenCount > 0 ? `${hiddenCount} partition(s) hidden by Per-UUID Rules.` : t('no_partitions')}</div>`;
     return;
@@ -371,6 +395,16 @@ function renderPartitions(data) {
     }
 
     const isMetaOpen = _expandedMetaIds.has(p.gpt_uuid);
+    const engineBadge = p.engine_label ? `<span class="engine-mini-badge">${escapeHtml(p.engine_label)}</span>` : '';
+    const smartBadge = (p.smart_temp_c !== null && p.smart_temp_c !== undefined)
+      ? `<span class="smart-mini-badge" title="S.M.A.R.T. Temperature${p.smart_health ? ' · ' + p.smart_health : ''}">🌡 ${p.smart_temp_c}°C</span>`
+      : '';
+    const isDirtySb = p.superblock_state === 'dirty' || p.superblock_state === 'hibernated';
+    const dirtyWarningHtml = isDirtySb ? `
+      <div class="dirty-warning-strip">
+        <span>⚠️ Dirty Bit / Fast Startup (${escapeHtml(p.superblock_state)})</span>
+        <button class="btn btn-amber btn-sm" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">Quick Check</button>
+      </div>` : '';
 
     return `
       <article class="part-card">
@@ -380,10 +414,14 @@ function renderPartitions(data) {
             <div class="part-bsd">/dev/${escapeHtml(p.bsd_name)}</div>
           </div>
           <div class="part-head-badges">
+            ${engineBadge}
+            ${smartBadge}
             <span class="fs-badge ${fsClass}">${fsUpper}</span>
             <span class="boot-pill ${autoBootOn ? 'on' : 'off'}">${autoBootOn ? t('auto_boot_on') : t('auto_boot_off')}</span>
           </div>
         </div>
+
+        ${dirtyWarningHtml}
 
         <div class="part-status-row">
           <span class="mount-state ${statusClass}">
@@ -1000,9 +1038,34 @@ async function unmountImage(id) {
 
 function renderImagesTab(data) {
   const listEl = document.getElementById('mountedImagesList');
+  const recentEl = document.getElementById('recentImagesList');
   const matrixEl = document.getElementById('imageFormatsMatrix');
   if (!listEl || !matrixEl) return;
-  if (!hasStateChanged('images', { mounted: data.mounted_images || [], ie: data.image_engines || {} })) return;
+  if (!hasStateChanged('images', { mounted: data.mounted_images || [], recent: data.recent_images || [], ie: data.image_engines || {} })) return;
+
+  if (recentEl) {
+    const recents = data.recent_images || [];
+    if (recents.length === 0) {
+      recentEl.innerHTML = '<div class="empty-card" style="padding:14px;">Belum ada riwayat image yang di-mount.</div>';
+    } else {
+      recentEl.innerHTML = recents.map(item => `
+        <div class="recent-img-row ${item.pinned ? 'pinned' : ''}">
+          <div class="recent-img-info">
+            <span class="fs-badge fs-apfs">${escapeHtml(item.format || 'IMG')}</span>
+            <div style="min-width:0;">
+              <div class="recent-img-name">${item.pinned ? '📌 ' : ''}${escapeHtml(item.file_name)}</div>
+              <div class="recent-img-path mono">${escapeHtml(item.file_path)}</div>
+            </div>
+          </div>
+          <div class="recent-img-actions">
+            <button class="btn btn-secondary btn-sm" onclick="pinRecentImage('${escapeHtml(item.file_path)}')" title="${item.pinned ? 'Unpin' : 'Pin'}">${item.pinned ? 'Unpin' : '📌 Pin'}</button>
+            <button class="btn btn-primary btn-sm" onclick="mountRecentImage('${escapeHtml(item.file_path)}')">Mount</button>
+            <button class="btn btn-danger-soft btn-sm" onclick="removeRecentImage('${escapeHtml(item.file_path)}')" title="Remove">✕</button>
+          </div>
+        </div>
+      `).join('');
+    }
+  }
 
   const mounted = data.mounted_images || [];
   if (mounted.length === 0) {
@@ -1182,3 +1245,45 @@ window.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
+
+// ============================================================================
+// Recent & Pinned Images + Export Debug Bundle
+// ============================================================================
+
+async function mountRecentImage(filePath) {
+  const res = await apiAction('mount_image', { file_path: filePath, mode: 'ro' });
+  showToast((res && res.message) || 'Image processed.', res && res.success ? 'success' : 'error');
+  await refreshStatus();
+}
+
+async function pinRecentImage(filePath) {
+  const res = await apiAction('pin_recent_image', { file_path: filePath });
+  if (res && res.success) {
+    showToast(res.message, 'success');
+    await refreshStatus();
+  }
+}
+
+async function removeRecentImage(filePath) {
+  const res = await apiAction('remove_recent_image', { file_path: filePath });
+  if (res && res.success) await refreshStatus();
+}
+
+async function clearRecentImages() {
+  const res = await apiAction('clear_recent_images', {});
+  if (res && res.success) {
+    showToast(res.message, 'info');
+    await refreshStatus();
+  }
+}
+
+async function exportDebugBundle() {
+  showToast('Mengumpulkan log & diagnosa ke Debug Bundle (.zip)...', 'info');
+  const res = await apiAction('export_debug_bundle', {});
+  if (res && res.success) {
+    showToast(res.message, 'success');
+  } else {
+    showToast((res && res.message) || 'Gagal mengekspor Debug Bundle.', 'error');
+  }
+}

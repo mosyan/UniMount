@@ -308,6 +308,59 @@ ObjC.registerSubclass({
         webView.evaluateJavaScriptCompletionHandler($('if (typeof openAboutModal === "function") openAboutModal();'), null);
       }
     },
+    'menuNeedsUpdate:': {
+      types: ['void', ['id']],
+      implementation: function(menu) {
+        if (typeof rebuildStatusMenu === 'function') rebuildStatusMenu();
+      }
+    },
+    'setProfileNormal:': {
+      types: ['void', ['id']],
+      implementation: function(sender) { setMountProfileFromTray('normal'); }
+    },
+    'setProfileForensic:': {
+      types: ['void', ['id']],
+      implementation: function(sender) { setMountProfileFromTray('forensic'); }
+    },
+    'setProfileMinimalist:': {
+      types: ['void', ['id']],
+      implementation: function(sender) { setMountProfileFromTray('minimalist'); }
+    },
+    'mountRecentImageAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        const pathObj = sender.representedObject;
+        if (!pathObj || pathObj.isNil()) return;
+        const fp = ObjC.unwrap(pathObj);
+        const payload = JSON.stringify({ action: 'mount_image', file_path: fp, mode: 'ro' });
+        const escaped = payload.replace(/'/g, "'\\''");
+        runAsyncShell("/usr/bin/curl -sf --max-time 60 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '" + escaped + "' >/dev/null 2>&1", function() {
+          syncStateFromDaemonOrLocal(function() {
+            webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          });
+        });
+      }
+    },
+    'clearRecentImagesAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        runAsyncShell("/usr/bin/curl -sf --max-time 10 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"clear_recent_images\"}' >/dev/null 2>&1", function() {
+          syncStateFromDaemonOrLocal(function() {
+            webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          });
+        });
+      }
+    },
+    'exportDebugBundleAction:': {
+      types: ['void', ['id']],
+      implementation: function(sender) {
+        runAsyncShell("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"export_debug_bundle\"}' | /usr/bin/python3 -c \"import sys,json,subprocess; d=json.load(sys.stdin); p=d.get('zip_path',''); p and subprocess.run(['/usr/bin/open','-R',p])\" >/dev/null 2>&1", function() {
+          syncStateFromDaemonOrLocal(function() {
+            webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+          });
+        });
+      }
+    },
     'quitAppAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
@@ -483,25 +536,91 @@ const statusItem = statusBar.statusItemWithLength($.NSVariableStatusItemLength);
 statusItem.button.setTitle($('💿 UniMount'));
 
 const statusMenu = $.NSMenu.alloc.initWithTitle($('UniMount by Mosyans'));
+statusMenu.setDelegate(delegate);
 
-function addMenuItem(title, actionName, keyEq) {
+function readLatestStateForTray() {
+  try {
+    const raw = $.NSString.stringWithContentsOfFileEncodingError($(LIVE_STATE_JS), $.NSUTF8StringEncoding, null);
+    if (!raw || raw.isNil()) return {};
+    const str = ObjC.unwrap(raw).replace(/^window\.__UNIMOUNT_LIVE_STATE__\s*=\s*/, '').replace(/;\s*$/, '');
+    return JSON.parse(str) || {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function setMountProfileFromTray(profile) {
+  const payload = JSON.stringify({ action: 'set_mount_profile', profile: profile });
+  runAsyncShell("/usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '" + payload + "' >/dev/null 2>&1", function() {
+    syncStateFromDaemonOrLocal(function() {
+      webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
+    });
+  });
+}
+
+function addMenuItemTo(menu, title, actionName, keyEq, repObj, checked) {
   const item = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
     $(title),
     actionName,
     $(keyEq || '')
   );
-  item.setTarget(delegate);
-  statusMenu.addItem(item);
+  if (actionName) item.setTarget(delegate);
+  if (repObj !== undefined && repObj !== null) item.setRepresentedObject($(repObj));
+  if (checked) item.setState($.NSControlStateValueOn);
+  menu.addItem(item);
+  return item;
 }
 
-addMenuItem('🖥️ Buka Control Center (UniMount by Mosyans)', 'showDashboard:', 'u');
-statusMenu.addItem($.NSMenuItem.separatorItem);
-addMenuItem('▶ Mount All Partitions (Read-Write)', 'mountAllAction:', '');
-addMenuItem('⏹ Safe Unmount All (Sync & Flush)', 'unmountAllAction:', '');
-addMenuItem('📂 Buka Folder /Volumes di Finder', 'openVolumesAction:', '');
-statusMenu.addItem($.NSMenuItem.separatorItem);
-addMenuItem('ℹ️ About UniMount by Mosyans', 'showAboutAction:', '');
-addMenuItem('Keluar UI (Daemon Tetap Jaga Disk)', 'quitAppAction:', 'q');
+function rebuildStatusMenu() {
+  statusMenu.removeAllItems();
+  const st = readLatestStateForTray();
+  const activeProfile = st.mount_profile || (st.config && st.config.global_settings && st.config.global_settings.mount_profile) || 'normal';
+  const recents = Array.isArray(st.recent_images) ? st.recent_images : [];
+
+  const profBadge = activeProfile === 'forensic' ? ' [🛡 Forensic]' : (activeProfile === 'minimalist' ? ' [🧹 Minimalist]' : '');
+  statusItem.button.setTitle($('💿 UniMount' + profBadge));
+
+  addMenuItemTo(statusMenu, '🖥️ Buka Control Center (UniMount)', 'showDashboard:', 'u');
+  statusMenu.addItem($.NSMenuItem.separatorItem);
+
+  // Mount Profiles Submenu
+  const profRoot = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('⚡ Mount Profiles'), null, $(''));
+  const profSub = $.NSMenu.alloc.initWithTitle($('Mount Profiles'));
+  addMenuItemTo(profSub, '🟢 Normal Mode (Auto-Mount RW)', 'setProfileNormal:', '', null, activeProfile === 'normal');
+  addMenuItemTo(profSub, '🛡 Forensic / Safe Mode (Strict R/O)', 'setProfileForensic:', '', null, activeProfile === 'forensic');
+  addMenuItemTo(profSub, '🧹 Minimalist Mode (Hide EFI/MSR/Recovery)', 'setProfileMinimalist:', '', null, activeProfile === 'minimalist');
+  profRoot.setSubmenu(profSub);
+  statusMenu.addItem(profRoot);
+
+  // Recent & Pinned Images Submenu
+  const recRoot = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('📌 Recent & Pinned Images (' + recents.length + ')'), null, $(''));
+  const recSub = $.NSMenu.alloc.initWithTitle($('Recent & Pinned Images'));
+  if (recents.length === 0) {
+    const emptyItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Belum ada image yang di-mount'), null, $(''));
+    emptyItem.setEnabled(false);
+    recSub.addItem(emptyItem);
+  } else {
+    recents.slice(0, 10).forEach(function(img) {
+      const prefix = img.pinned ? '📌 ' : '💿 ';
+      addMenuItemTo(recSub, prefix + img.file_name + ' [' + (img.format || 'IMG') + ']', 'mountRecentImageAction:', '', img.file_path, false);
+    });
+    recSub.addItem($.NSMenuItem.separatorItem);
+    addMenuItemTo(recSub, '🧹 Bersihkan Unpinned Recent', 'clearRecentImagesAction:', '');
+  }
+  recRoot.setSubmenu(recSub);
+  statusMenu.addItem(recRoot);
+
+  statusMenu.addItem($.NSMenuItem.separatorItem);
+  addMenuItemTo(statusMenu, '▶ Mount All Partitions (Read-Write)', 'mountAllAction:', '');
+  addMenuItemTo(statusMenu, '⏹ Safe Unmount All (Sync & Flush)', 'unmountAllAction:', '');
+  addMenuItemTo(statusMenu, '📂 Buka Folder /Volumes di Finder', 'openVolumesAction:', '');
+  statusMenu.addItem($.NSMenuItem.separatorItem);
+  addMenuItemTo(statusMenu, '📦 Export Debug Bundle (.zip)', 'exportDebugBundleAction:', '');
+  addMenuItemTo(statusMenu, 'ℹ️ About UniMount by Mosyans', 'showAboutAction:', '');
+  addMenuItemTo(statusMenu, 'Keluar UI (Daemon Tetap Jaga Disk)', 'quitAppAction:', 'q');
+}
+
+rebuildStatusMenu();
 
 statusItem.setMenu(statusMenu);
 

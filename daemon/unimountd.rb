@@ -578,6 +578,67 @@ module UniMount
     @partitions_cache_at = nil
   end
 
+  def self.fetch_disk_smart_map(whole_disks)
+    return @smart_cache if @smart_cache && @smart_cache_at && (Time.now - @smart_cache_at) < 60
+
+    map = {}
+    smartctl = find_bin(['smartctl'])
+
+    # Fast native NVMe temperature probe via ioreg (zero external dependency)
+    nvme_temp = nil
+    nvme_out, nvme_st = Open3.capture2('/usr/sbin/ioreg', '-r', '-c', 'AppleNVMeSMARTUserClient', '-d', '2')
+    if nvme_st.success? && nvme_out =~ /"Temperature"\s*=\s*(\d+)/
+      raw_t = Regexp.last_match(1).to_i
+      nvme_temp = raw_t > 200 ? (raw_t - 273) : raw_t
+      nvme_temp = nil if nvme_temp <= 0 || nvme_temp > 120
+    end
+
+    whole_disks.uniq.each do |wd|
+      entry = { temp_c: nil, health: nil }
+      if smartctl
+        out, st = Open3.capture2(smartctl, '-A', '-H', '-j', "/dev/#{wd}")
+        if st.success? || !out.empty?
+          data = (JSON.parse(out) rescue nil)
+          if data.is_a?(Hash)
+            t = data.dig('temperature', 'current')
+            entry[:temp_c] = t.to_i if t.is_a?(Numeric) && t > 0 && t < 120
+            passed = data.dig('smart_status', 'passed')
+            entry[:health] = passed == true ? 'PASSED' : (passed == false ? 'WARNING' : nil)
+          end
+        end
+      end
+      # Apply native NVMe temperature fallback for internal disk0
+      if entry[:temp_c].nil? && wd == 'disk0' && nvme_temp
+        entry[:temp_c] = nvme_temp
+        entry[:health] ||= 'Verified'
+      end
+      map[wd] = entry
+    end
+
+    @smart_cache = map
+    @smart_cache_at = Time.now
+    map
+  rescue StandardError
+    {}
+  end
+
+  def self.system_partition?(content_type, gpt_name, fs_label)
+    ct = content_type.to_s
+    gn = gpt_name.to_s
+    fl = fs_label.to_s
+    return true if ct == 'EFI' || ct == 'Apple_Boot' || ct == 'Windows_Recovery_Environment'
+    return true if ct == 'Microsoft Reserved' || gn =~ /\b(EFI|Microsoft reserved partition|Recovery)\b/i
+    return true if fl =~ /\A(EFI|System Reserved|Recovery)\z/i
+    false
+  end
+
+  def self.resolve_engine_badge(fs, driver_used, hvf_active)
+    return 'Native' if %w[apfs hfs hfs+ msdos fat32 exfat].include?(fs) || driver_used == 'native' || driver_used == 'lifs'
+    return 'ZFS' if fs == 'zfs' || driver_used == 'zfs'
+    return 'HVF-VM' if %w[btrfs xfs luks luks2].include?(fs) || driver_used == 'hvf_bridge' || (hvf_active && %w[bitlocker].include?(fs))
+    'FUSE'
+  end
+
   def self.scan_partitions(force_refresh: false)
     if !force_refresh && @partitions_cache && @partitions_cache_at && (Time.now - @partitions_cache_at) < 5
       return @partitions_cache
@@ -614,6 +675,10 @@ module UniMount
     if all_bsd.empty?
       all_bsd = (Dir.glob('/dev/disk*s*') rescue []).map { |p| File.basename(p) }.sort
     end
+
+    whole_disks = all_bsd.map { |b| b[/\A(disk\d+)s\d+\z/, 1] }.compact.uniq
+    smart_map = fetch_disk_smart_map(whole_disks)
+    hvf_active = detect_engines.dig('hvf_bridge_engine', 'hvf_available') == true
 
     @raw_sb_cache ||= {}
     partitions = []
@@ -727,6 +792,10 @@ module UniMount
         free_bytes = df_map[mount_point] || 0
       end
 
+      whole_disk = bsd[/\A(disk\d+)s\d+\z/, 1]
+      smart_info = smart_map[whole_disk] || {}
+      is_sys = system_partition?(content_type, gpt_name, fs_label)
+
       part_hash = {
         bsd_name: bsd,
         device_node: "/dev/#{bsd}",
@@ -744,6 +813,10 @@ module UniMount
         read_write: is_rw,
         read_only: is_mounted && !is_rw,
         driver: driver_used,
+        engine_label: resolve_engine_badge(detected_fs, driver_used, hvf_active),
+        smart_temp_c: smart_info[:temp_c],
+        smart_health: smart_info[:health],
+        is_system_partition: is_sys,
         apple_ro_trap: is_mounted && !is_rw && driver_used == 'lifs',
         superblock_state: raw_sb ? raw_sb[:state] : 'unknown',
         encrypted: (raw_sb && raw_sb[:encrypted] == true) || %w[bitlocker luks luks2 veracrypt].include?(detected_fs),
@@ -1049,12 +1122,13 @@ module UniMount
     dev = part[:device_node]
     fs = part[:filesystem]
     rule = part[:rule] || {}
-    write_blocker = rule['write_blocker'] == true
+    forensic_profile = load_config.dig('global_settings', 'mount_profile') == 'forensic'
+    write_blocker = rule['write_blocker'] == true || forensic_profile
     if write_blocker && requested_mode.to_s.downcase == 'rw'
       return {
         success: false,
         write_blocked: true,
-        message: "DITOLAK (Write-Blocker Aktif): Partisi #{bsd} dikunci Strict Read-Only demi integritas data & forensik."
+        message: forensic_profile ? "DITOLAK (Forensic Profile Aktif): Partisi #{bsd} dipaksa Strict Read-Only." : "DITOLAK (Write-Blocker Aktif): Partisi #{bsd} dikunci Strict Read-Only demi integritas data & forensik."
       }
     end
     mode = write_blocker ? 'ro' : (requested_mode || rule['mount_mode'] || 'rw').downcase
@@ -1624,10 +1698,12 @@ module UniMount
         running_as_root: daemon_status['running_as_root'],
         timestamp: Time.now.iso8601,
         config: cfg,
+        mount_profile: cfg.dig('global_settings', 'mount_profile') || 'normal',
         engines: detect_engines,
         partitions: scan_partitions,
         image_engines: detect_image_engines,
         mounted_images: load_mounted_images,
+        recent_images: load_recent_images(cfg),
         recent_logs: read_recent_logs(80)
       }
     when 'mount_image'
@@ -1722,6 +1798,16 @@ module UniMount
       else
         { success: false, message: 'Parameter global_settings tidak valid.' }
       end
+    when 'set_mount_profile'
+      set_mount_profile(payload['profile'])
+    when 'pin_recent_image'
+      toggle_pin_recent_image(payload['file_path'])
+    when 'remove_recent_image'
+      remove_recent_image(payload['file_path'])
+    when 'clear_recent_images'
+      clear_recent_images
+    when 'export_debug_bundle'
+      export_debug_bundle
     when 'logs'
       { success: true, recent_logs: read_recent_logs(200) }
     when 'open_finder'
@@ -1838,7 +1924,10 @@ module UniMount
     return { success: false, message: 'Path file tidak boleh kosong.' } if path.empty?
     return { success: false, message: "File tidak ditemukan: #{path}" } unless File.exist?(path)
 
+    forensic_profile = load_config.dig('global_settings', 'mount_profile') == 'forensic'
+    mode = 'ro' if forensic_profile
     fmt = detect_image_format(path)
+    record_recent_image(path, fmt)
     img_eng = detect_image_engines
     id = "img_#{Time.now.to_i}_#{rand(1000)}"
     base_name = sanitize_volume_name(File.basename(path, File.extname(path)))
@@ -2322,6 +2411,146 @@ module UniMount
       }
     else
       res
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Recent & Pinned Images, Mount Profiles, and Debug Bundle Export
+  # ---------------------------------------------------------------------------
+  def self.load_recent_images(cfg = nil)
+    cfg ||= load_config
+    items = cfg['recent_images']
+    items.is_a?(Array) ? items : []
+  end
+
+  def self.record_recent_image(file_path, fmt)
+    cfg = load_config
+    list = (cfg['recent_images'] || []).dup
+    existing = list.find { |i| i['file_path'] == file_path }
+    pinned = existing ? (existing['pinned'] == true) : false
+    list.reject! { |i| i['file_path'] == file_path }
+    list.unshift({
+      'file_path' => file_path,
+      'file_name' => File.basename(file_path),
+      'format' => fmt.to_s.upcase,
+      'pinned' => pinned,
+      'last_mounted_at' => Time.now.iso8601
+    })
+    pinned_items = list.select { |i| i['pinned'] == true }
+    unpinned_items = list.reject { |i| i['pinned'] == true }.first([10 - pinned_items.size, 0].max)
+    cfg['recent_images'] = pinned_items + unpinned_items
+    save_config(cfg)
+  rescue StandardError
+    nil
+  end
+
+  def self.toggle_pin_recent_image(file_path)
+    cfg = load_config
+    list = (cfg['recent_images'] || []).dup
+    item = list.find { |i| i['file_path'] == file_path }
+    return { success: false, message: 'Image tidak ditemukan di daftar Recent.' } unless item
+
+    item['pinned'] = !(item['pinned'] == true)
+    pinned_items = list.select { |i| i['pinned'] == true }
+    unpinned_items = list.reject { |i| i['pinned'] == true }
+    cfg['recent_images'] = pinned_items + unpinned_items
+    save_config(cfg)
+    { success: true, pinned: item['pinned'], message: item['pinned'] ? "#{item['file_name']} di-pin!" : "#{item['file_name']} di-unpin." }
+  end
+
+  def self.remove_recent_image(file_path)
+    cfg = load_config
+    list = (cfg['recent_images'] || []).reject { |i| i['file_path'] == file_path }
+    cfg['recent_images'] = list
+    save_config(cfg)
+    { success: true, message: 'Item dihapus dari Recent Images.' }
+  end
+
+  def self.clear_recent_images
+    cfg = load_config
+    cfg['recent_images'] = (cfg['recent_images'] || []).select { |i| i['pinned'] == true }
+    save_config(cfg)
+    { success: true, message: 'Daftar Recent Images (unpinned) dibersihkan.' }
+  end
+
+  def self.set_mount_profile(profile)
+    prof = profile.to_s.downcase
+    unless %w[normal forensic minimalist].include?(prof)
+      return { success: false, message: "Profile '#{profile}' tidak dikenal. Gunakan: normal | forensic | minimalist." }
+    end
+
+    cfg = load_config
+    cfg['global_settings'] ||= {}
+    cfg['global_settings']['mount_profile'] = prof
+    save_config(cfg)
+    invalidate_status_cache!
+    log('INFO', "[PROFILE] Mount Profile diubah ke: #{prof.upcase}")
+
+    msg = case prof
+          when 'forensic'
+            'Forensic / Safe Mode AKTIF: Semua mount baru & image dipaksa Strict Read-Only.'
+          when 'minimalist'
+            'Minimalist Mode AKTIF: Partisi sistem (EFI, MSR, Recovery) disembunyikan dari UI.'
+          else
+            'Normal Mode AKTIF: Auto-mount berjalan sesuai aturan per-UUID.'
+          end
+    { success: true, mount_profile: prof, message: msg }
+  end
+
+  def self.export_debug_bundle
+    ts = Time.now.strftime('%Y%m%d-%H%M%S')
+    desktop = File.expand_path('~/Desktop')
+    if root? && ENV['SUDO_USER'].to_s.empty?
+      console_user = `/usr/bin/stat -f '%Su' /dev/console 2>/dev/null`.strip
+      desktop = "/Users/#{console_user}/Desktop" if !console_user.empty? && console_user != 'root' && Dir.exist?("/Users/#{console_user}/Desktop")
+    end
+    out_dir = Dir.exist?(desktop) && File.writable?(desktop) ? desktop : '/tmp'
+    zip_path = File.join(out_dir, "UniMount-Debug-#{ts}.zip")
+    staging = "/tmp/unimount_debug_#{Process.pid}_#{ts}"
+    FileUtils.mkdir_p(staging)
+
+    begin
+      # 1. System & Engine versions
+      sw_vers = `/usr/bin/sw_vers 2>&1`
+      engines = detect_engines(force_refresh: true)
+      img_engines = detect_image_engines
+      parts = scan_partitions(force_refresh: true)
+      mounts = `/sbin/mount 2>&1`
+      disks = `/usr/sbin/diskutil list 2>&1`
+
+      File.write(File.join(staging, 'system_info.txt'), <<~INFO)
+        UniMount Debug Bundle (#{Time.now.iso8601})
+        Daemon PID: #{Process.pid} | UID: #{Process.uid} | Root: #{root?}
+        Mount Profile: #{load_config.dig('global_settings', 'mount_profile') || 'normal'}
+
+        === macOS Version ===
+        #{sw_vers}
+        === Active Mounts ===
+        #{mounts}
+        === Diskutil List ===
+        #{disks}
+      INFO
+
+      File.write(File.join(staging, 'status_snapshot.json'), JSON.pretty_generate({
+        engines: engines,
+        image_engines: img_engines,
+        partitions: parts,
+        mounted_images: load_mounted_images
+      }))
+
+      FileUtils.cp(SYSTEM_LOG_PATH, File.join(staging, 'unimountd.log')) if File.exist?(SYSTEM_LOG_PATH)
+      FileUtils.cp(USER_LOG_PATH, File.join(staging, 'unimountd_user.log')) if File.exist?(USER_LOG_PATH)
+
+      _o, err, st = Open3.capture3('/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', staging, zip_path)
+      if st.success? && File.exist?(zip_path)
+        File.chmod(0o644, zip_path) rescue nil
+        log('INFO', "[DEBUG-BUNDLE] Debug bundle diekspor ke #{zip_path}")
+        { success: true, zip_path: zip_path, message: "Debug Bundle berhasil diekspor ke #{zip_path}" }
+      else
+        { success: false, message: "Gagal membuat zip debug bundle: #{err.strip}" }
+      end
+    ensure
+      FileUtils.rm_rf(staging)
     end
   end
 

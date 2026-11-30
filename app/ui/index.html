@@ -159,6 +159,14 @@
 
         <!-- TAB 1: DISKS & PARTITIONS -->
         <section id="tab-disks" class="tab-pane active">
+          <div class="profile-switcher-bar" id="profileSwitcherBar">
+            <span class="profile-switcher-label">Mount Profile:</span>
+            <div class="profile-btn-group">
+              <button class="profile-btn active" data-profile="normal" onclick="setMountProfile('normal')">🟢 Normal Mode</button>
+              <button class="profile-btn" data-profile="forensic" onclick="setMountProfile('forensic')">🛡 Forensic / Safe Mode</button>
+              <button class="profile-btn" data-profile="minimalist" onclick="setMountProfile('minimalist')">🧹 Minimalist Mode</button>
+            </div>
+          </div>
           <div class="partition-grid" id="partitionList">
             <div class="empty-card" data-i18n="scanning_partitions">Scanning GPT partitions &amp; Superblock headers...</div>
           </div>
@@ -184,7 +192,13 @@
             </div>
           </div>
 
-          <h3 class="section-subheading" data-i18n="img_mounted_title">Active Mounted Images &amp; Archives</h3>
+          <div class="section-head-inline" style="margin-top:18px;display:flex;align-items:center;justify-content:space-between;">
+            <h3 class="section-subheading" style="margin:0;">Recent &amp; Pinned Images</h3>
+            <button class="btn btn-secondary btn-sm" onclick="clearRecentImages()">Clear Unpinned</button>
+          </div>
+          <div class="recent-images-list" id="recentImagesList"></div>
+
+          <h3 class="section-subheading" style="margin-top:20px;" data-i18n="img_mounted_title">Active Mounted Images &amp; Archives</h3>
           <div class="mounted-images-grid" id="mountedImagesList"></div>
 
           <h3 class="section-subheading" style="margin-top:22px;" data-i18n="img_matrix_title">Supported Formats &amp; Engine Matrix</h3>
@@ -271,6 +285,7 @@
               <div class="log-actions">
                 <input type="text" id="logFilterInput" class="log-filter-input" placeholder="Filter logs..." oninput="filterLogs()">
                 <button class="btn btn-secondary btn-sm" onclick="refreshStatus()" data-i18n="btn_reload_log">Reload Logs</button>
+                <button class="btn btn-primary btn-sm" onclick="exportDebugBundle()">📦 Export Debug Bundle (.zip)</button>
                 <button class="btn btn-amber btn-sm" onclick="triggerUnmountAll()" data-i18n="btn_simulate_shutdown">Simulate Safe-Unmount</button>
               </div>
             </div>
