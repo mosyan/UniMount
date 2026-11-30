@@ -201,7 +201,14 @@ when 'help', '--help', '-h'
 
 when 'version', '--version', '-v'
   if $json_mode
-    puts JSON.generate({ name: 'unimount', version: VERSION, author: 'Mosyans', url: 'https://mosyans.web.id' })
+    puts JSON.generate({
+      name: 'unimount',
+      version: VERSION,
+      author: 'Mochamad Syaiful Anwar',
+      github_owner: 'https://github.com/mosyans',
+      github_contributor: 'https://github.com/mosyan',
+      url: 'https://mosyans.web.id'
+    })
   else
     puts "unimount v#{VERSION}"
   end
@@ -212,14 +219,17 @@ when 'about'
     puts JSON.generate({
       name: 'UniMount',
       version: VERSION,
-      author: 'Mosyans',
+      author: 'Mochamad Syaiful Anwar',
+      github_owner: 'https://github.com/mosyans/UniMount',
+      github_contributor: 'https://github.com/mosyan',
       website: 'https://mosyans.web.id',
       description: 'Universal Partition Mounter, Forensic Write-Blocker, Images/Archives & Crypto Mounter for macOS.'
     })
   else
     puts c('1;36', "UniMount v#{VERSION}") + ' — Universal Partition Mounter & Multi-Boot Protection Daemon'
     puts 'Features: NTFS/EXT4/UFS2 R/W, 0-Bit Write-Blocker, Smart Disk Doctor, BitLocker/LUKS2, Images & Archives'
-    puts "Created by #{c('1', 'Mosyans')} — #{c('4;34', 'https://mosyans.web.id')}"
+    puts "Created & Engineered by #{c('1', 'Mochamad Syaiful Anwar')} — #{c('4;34', 'https://mosyans.web.id')}"
+    puts "GitHub: Owner #{c('36', '@mosyans')} (https://github.com/mosyans/UniMount) | Contributor #{c('36', '@mosyan')} (https://github.com/mosyan)"
   end
   exit EXIT_OK
 

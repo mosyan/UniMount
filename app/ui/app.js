@@ -989,12 +989,28 @@ function openAboutModal() {
         <div class="about-creator-box">
           <div style="text-align:left;">
             <div style="font-size:11px;color:var(--text-muted);">Created &amp; Engineered by</div>
-            <div style="font-size:13.5px;font-weight:600;color:var(--text-primary);">Mosyans</div>
+            <div style="font-size:13.5px;font-weight:600;color:var(--text-primary);">Mochamad Syaiful Anwar</div>
           </div>
           <button class="about-web-btn" onclick="openExternalUrl('https://mosyans.web.id')">
             <span>mosyans.web.id</span>
             <span>↗</span>
           </button>
+        </div>
+        <div class="about-creator-box" style="margin-top:8px;">
+          <div style="text-align:left;">
+            <div style="font-size:11px;color:var(--text-muted);">GitHub Maintainer &amp; Contributor</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Owner: <strong>@mosyans</strong> · Contributor: <strong>@mosyan</strong></div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="about-web-btn" onclick="openExternalUrl('https://github.com/mosyans/UniMount')">
+              <span>@mosyans</span>
+              <span>↗</span>
+            </button>
+            <button class="about-web-btn" onclick="openExternalUrl('https://github.com/mosyan')">
+              <span>@mosyan</span>
+              <span>↗</span>
+            </button>
+          </div>
         </div>
       </div>
     `
