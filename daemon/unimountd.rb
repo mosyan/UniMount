@@ -1681,12 +1681,19 @@ module UniMount
       invalidate_status_cache!
 
       if enabled && part[:mounted] && part[:read_write]
-        unmount_partition(part[:gpt_uuid], force: false)
+        unm = unmount_partition(part[:gpt_uuid], force: false)
+        unless unm[:success]
+          return {
+            success: false,
+            locked_by: unm[:locked_by],
+            message: "Write-Blocker disimpan ON, tapi gagal remount R/O karena drive sedang dipakai: #{unm[:message]}"
+          }
+        end
         mount_res = mount_partition(part[:gpt_uuid], 'ro')
         log('INFO', "[WRITE-BLOCKER] #{part[:bsd_name]} dikunci ke Strict Read-Only.")
         return {
           success: mount_res[:success],
-          message: "Write-Blocker AKTIF pada #{part[:resolved_name]} — Di-remount Strict Read-Only (0-bit write)."
+          message: mount_res[:success] ? "Write-Blocker AKTIF pada #{part[:resolved_name]} — Di-remount Strict Read-Only (0-bit write)." : mount_res[:message]
         }
       end
 

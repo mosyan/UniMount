@@ -12,6 +12,8 @@ require 'net/http'
 require 'uri'
 require 'io/console'
 require 'open3'
+require 'timeout'
+require 'securerandom'
 
 VERSION = '1.0.0'
 API_URI = URI('http://127.0.0.1:19845/api')
@@ -71,15 +73,20 @@ rescue StandardError
   end
 
   if action == 'status'
-    out, _, st = Open3.capture3('/usr/bin/ruby', DAEMON_SCRIPT, 'status')
+    out, _, st = Timeout.timeout(timeout) { Open3.capture3('/usr/bin/ruby', DAEMON_SCRIPT, 'status') }
     return (JSON.parse(out) rescue { 'success' => false, 'message' => 'Gagal membaca status lokal.' }) if st.success?
   end
 
-  tmp = "/tmp/unimount_cli_#{Process.pid}_#{rand(1000)}.json"
-  File.write(tmp, JSON.generate(body))
-  out, err, st = Open3.capture3('/usr/bin/ruby', DAEMON_SCRIPT, 'exec-file', tmp)
-  File.delete(tmp) if File.exist?(tmp)
-  JSON.parse(out) rescue { 'success' => st.success?, 'message' => (out + err).strip }
+  tmp = "/tmp/unimount_cli_#{Process.pid}_#{SecureRandom.hex(6)}.json"
+  begin
+    File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(JSON.generate(body)) }
+    out, err, st = Timeout.timeout(timeout) { Open3.capture3('/usr/bin/ruby', DAEMON_SCRIPT, 'exec-file', tmp) }
+    JSON.parse(out) rescue { 'success' => st.success?, 'message' => (out + err).strip }
+  rescue Timeout::Error
+    { 'success' => false, 'message' => "Timeout (#{timeout}s) saat menjalankan '#{action}'." }
+  ensure
+    File.delete(tmp) if File.exist?(tmp)
+  end
 end
 
 def resolve_partition(state, query)
@@ -297,10 +304,10 @@ when 'mount'
   st = api_call('status')
   part = resolve_partition(st, target)
   id = part ? part['gpt_uuid'] : target
-  res = api_call('mount', { 'id' => id, 'mode' => mode || (part && part.dig('rule', 'mount_mode')) || 'rw' })
+  res = api_call('mount', { 'id' => id, 'mode' => mode || (part && part.dig('rule', 'mount_mode')) || 'rw' }, timeout: 60)
   exit emit_result(res)
 
-when 'unmount'
+when 'unmount', 'eject'
   target = ARGV.shift
   force = ARGV.include?('--force')
   if target.to_s.empty?
@@ -310,15 +317,15 @@ when 'unmount'
   st = api_call('status')
   part = resolve_partition(st, target)
   id = part ? part['gpt_uuid'] : target
-  res = api_call('unmount', { 'id' => id, 'force' => force })
+  res = api_call('unmount', { 'id' => id, 'force' => force }, timeout: 60)
   exit emit_result(res)
 
 when 'mount-all'
-  exit emit_result(api_call('mount_all'))
+  exit emit_result(api_call('mount_all', {}, timeout: 90))
 
 when 'unmount-all'
   shutdown = ARGV.include?('--shutdown')
-  exit emit_result(api_call('unmount_all', { 'shutdown' => shutdown }))
+  exit emit_result(api_call('unmount_all', { 'shutdown' => shutdown }, timeout: 90))
 
 when 'open'
   target = ARGV.shift
@@ -417,12 +424,12 @@ when 'kill-eject'
   st = api_call('status')
   part = resolve_partition(st, target)
   id = part ? part['gpt_uuid'] : target
-  exit emit_result(api_call('kill_locks_and_eject', { 'id' => id }))
+  exit emit_result(api_call('kill_locks_and_eject', { 'id' => id }, timeout: 60))
 
 when 'unlock'
   target = ARGV.shift
   if target.to_s.empty?
-    warn 'Usage: unimount unlock <disk0sX | file.hc> [--rw|--ro] [--key <48-digit>] [--stdin]'
+    warn 'Usage: unimount unlock <disk0sX | file.hc> [--rw|--ro] [--type <bitlocker|luks2|veracrypt>] [--password <pw>] [--key <48-digit>] [--stdin]'
     exit EXIT_INVALID_ARGS
   end
   mode = ARGV.include?('--ro') ? 'ro' : 'rw'
@@ -431,9 +438,19 @@ when 'unlock'
   if (idx = ARGV.index('--key')) && ARGV[idx + 1]
     rec_key = ARGV[idx + 1]
   end
+  explicit_pw = nil
+  if (idx = ARGV.index('--password')) && ARGV[idx + 1]
+    explicit_pw = ARGV[idx + 1]
+  end
+  explicit_type = ''
+  if (idx = ARGV.index('--type')) && ARGV[idx + 1]
+    explicit_type = ARGV[idx + 1].to_s.downcase
+  end
 
   pw = ''
-  if use_stdin
+  if !explicit_pw.nil?
+    pw = explicit_pw
+  elsif use_stdin || !$stdin.tty?
     pw = $stdin.gets.to_s.chomp
   elsif rec_key.empty?
     $stderr.print "Enter encryption password for #{target}: "
@@ -444,7 +461,7 @@ when 'unlock'
   st = api_call('status')
   part = File.exist?(target) ? nil : resolve_partition(st, target)
   real_target = part ? part['gpt_uuid'] : File.expand_path(target)
-  enc_type = part ? part['encryption_type'].to_s : ''
+  enc_type = explicit_type.empty? ? (part ? part['encryption_type'].to_s : '') : explicit_type
   res = api_call('unlock_encrypted', {
     'target' => real_target,
     'password' => pw,
@@ -529,20 +546,35 @@ when 'rule'
     rule = (part['rule'] || {}).dup
     rule['gpt_uuid'] = part['gpt_uuid']
     rule['filesystem'] = part['filesystem']
+    naming_explicit = false
     while (flag = ARGV.shift)
       val = ARGV.shift
+      if val.nil?
+        warn "Missing value for flag: #{flag}"
+        exit EXIT_INVALID_ARGS
+      end
       case flag
       when '--boot'   then rule['auto_mount_boot'] = (val == 'on' || val == 'true')
-      when '--mode'
-        if val == 'ask'
+      when '--mode', '--policy'
+        if val == 'ignore'
+          rule['ignored'] = true
+          rule['auto_mount_boot'] = false
+        elsif val == 'ask'
           rule['auto_mount_policy'] = 'ask'
           rule['auto_mount_boot'] = false
-        else
+        elsif %w[rw ro].include?(val)
           rule['auto_mount_policy'] = val
           rule['mount_mode'] = val
+        else
+          warn "Invalid mode/policy '#{val}'. Use: rw | ro | ask | ignore"
+          exit EXIT_INVALID_ARGS
         end
-      when '--naming' then rule['naming_mode'] = (val == 'custom' ? 'custom' : 'auto_gparted')
-      when '--label'  then rule['custom_name'] = val.to_s
+      when '--naming'
+        naming_explicit = true
+        rule['naming_mode'] = (val == 'custom' ? 'custom' : 'auto_gparted')
+      when '--label'
+        rule['custom_name'] = val.to_s
+        rule['naming_mode'] = 'custom' unless naming_explicit
       when '--icon'   then rule['custom_icon'] = val.to_s
       when '--ignore' then rule['ignored'] = (val == 'on' || val == 'true')
       when '--junk'   then rule['anti_macos_junk'] = (val == 'on' || val == 'true')
@@ -573,6 +605,10 @@ when 'guard'
   end
   while (flag = ARGV.shift)
     val = ARGV.shift
+    if val.nil?
+      warn "Missing value for guard flag: #{flag}"
+      exit EXIT_INVALID_ARGS
+    end
     case flag
     when '--boot'     then g['auto_mount_on_boot'] = (val == 'on' || val == 'true')
     when '--shutdown' then g['safe_unmount_on_shutdown'] = (val == 'on' || val == 'true')
