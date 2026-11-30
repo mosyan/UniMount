@@ -572,7 +572,9 @@ function addMenuItemTo(menu, title, actionName, keyEq, repObj, checked) {
 }
 
 function rebuildStatusMenu() {
-  statusMenu.removeAllItems();
+  while (Number(statusMenu.numberOfItems) > 0) {
+    statusMenu.removeItemAtIndex(0);
+  }
   const st = readLatestStateForTray();
   const activeProfile = st.mount_profile || (st.config && st.config.global_settings && st.config.global_settings.mount_profile) || 'normal';
   const recents = Array.isArray(st.recent_images) ? st.recent_images : [];
