@@ -317,10 +317,13 @@ function renderPartitions(data) {
       : `<span><strong>${formatBytes(totalBytes)}</strong></span><span>${p.mounted ? (p.read_write ? 'R/W' : 'R/O') : t('unmounted')}</span>`;
 
     const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
+    const isWriteBlocked = rule.write_blocker === true;
     const rwBtnText = (p.mounted && p.apple_ro_trap) ? t('btn_remount_rw') : t('btn_mount_rw');
-    const rwBtn = isUfsLocked
-      ? `<button class="btn btn-secondary" disabled title="Install fuse-ufs for UFS R/W">${t('btn_ro_only')}</button>`
-      : `<button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">${rwBtnText}</button>`;
+    const rwBtn = isWriteBlocked
+      ? `<button class="btn btn-secondary" disabled title="Strict Write-Blocker Active (0-bit Read-Only)">🛡 ${t('wb_active_badge')}</button>`
+      : (isUfsLocked
+        ? `<button class="btn btn-secondary" disabled title="Install fuse-ufs for UFS R/W">${t('btn_ro_only')}</button>`
+        : `<button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">${rwBtnText}</button>`);
 
     let primaryRowHtml = '';
     let secondaryRowHtml = '';
@@ -394,6 +397,17 @@ function renderPartitions(data) {
           </div>
           <div class="storage-stats">${storageText}</div>
         </div>
+
+        <label class="write-blocker-row ${isWriteBlocked ? 'active' : ''}">
+          <span class="wb-label-group">
+            <span>🛡</span>
+            <span>${t('wb_label')}</span>
+          </span>
+          <div class="switch-wrap" style="transform:scale(0.84);transform-origin:right center;">
+            <input type="checkbox" ${isWriteBlocked ? 'checked' : ''} onchange="toggleWriteBlocker('${p.gpt_uuid}', this.checked)">
+            <span class="switch-slider"></span>
+          </div>
+        </label>
 
         <button class="part-details-toggle" onclick="toggleMetaPanel('${p.gpt_uuid}')">
           <span>${t('meta_details_toggle')}</span>
@@ -1076,3 +1090,32 @@ async function submitUnlockEncrypted(target, encType) {
     openModal('Unlock Failed / Engine Required', (encType || 'CRYPTO').toUpperCase(), 'warn', `<p>${escapeHtml(res.message || 'Failed to unlock.')}</p>`);
   }
 }
+
+async function toggleWriteBlocker(uuid, enabled) {
+  showToast(enabled ? 'Enabling Strict Write-Blocker (0-bit Read-Only)...' : 'Disabling Write-Blocker...');
+  const res = await callApi('toggle_write_blocker', { gpt_uuid: uuid, enabled });
+  showToast(res.message || 'Write-Blocker updated.');
+  await refreshStatus();
+}
+
+// In-App Drag & Drop support on Images & Archives dropzone
+window.addEventListener('DOMContentLoaded', () => {
+  const dropCard = document.querySelector('.image-picker-card');
+  if (dropCard) {
+    dropCard.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropCard.classList.add('drag-over');
+    });
+    dropCard.addEventListener('dragleave', () => {
+      dropCard.classList.remove('drag-over');
+    });
+    dropCard.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropCard.classList.remove('drag-over');
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0 && files[0].path) {
+        onImageFileSelected(files[0].path);
+      }
+    });
+  }
+});

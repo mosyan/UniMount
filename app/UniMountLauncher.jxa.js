@@ -332,6 +332,32 @@ ObjC.registerSubclass({
         return true;
       }
     },
+    'application:openFile:': {
+      types: ['bool', ['id', 'id']],
+      implementation: function(theApp, filename) {
+        const pathStr = ObjC.unwrap(filename);
+        mainWindow.makeKeyAndOrderFront(null);
+        theApp.activateIgnoringOtherApps(true);
+        const js = 'if (typeof switchTab === "function") switchTab("images"); if (typeof onImageFileSelected === "function") { onImageFileSelected(' + JSON.stringify(pathStr) + '); mountSelectedImage(); }';
+        webView.evaluateJavaScriptCompletionHandler($(js), null);
+        return true;
+      }
+    },
+    'application:openFiles:': {
+      types: ['void', ['id', 'id']],
+      implementation: function(theApp, filenames) {
+        try {
+          if (filenames && filenames.count > 0) {
+            const pathStr = ObjC.unwrap(filenames.objectAtIndex(0));
+            mainWindow.makeKeyAndOrderFront(null);
+            theApp.activateIgnoringOtherApps(true);
+            const js = 'if (typeof switchTab === "function") switchTab("images"); if (typeof onImageFileSelected === "function") { onImageFileSelected(' + JSON.stringify(pathStr) + '); mountSelectedImage(); }';
+            webView.evaluateJavaScriptCompletionHandler($(js), null);
+          }
+        } catch (e) {}
+        theApp.replyToOpenOrPrint($.NSApplicationDelegateReplySuccess);
+      }
+    },
     'applicationWillTerminate:': {
       types: ['void', ['id']],
       implementation: function(notification) {

@@ -1663,3 +1663,42 @@ html[data-theme="light"] .fs-crypto {
 .pw-input-wrap .ui-input {
   flex: 1;
 }
+
+/* ============================================================================
+ * 1-Click Write-Blocker & Drag-and-Drop Dropzone
+ * ============================================================================ */
+
+.write-blocker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.write-blocker-row.active {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fbbf24;
+}
+
+html[data-theme="light"] .write-blocker-row.active {
+  color: #b45309;
+}
+
+.wb-label-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.image-picker-card.drag-over {
+  border-color: var(--accent-blue);
+  background: rgba(96, 150, 248, 0.08);
+}

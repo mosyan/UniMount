@@ -70,6 +70,27 @@ cat << 'PLIST_EOF' > "$DIST_APP/Contents/Info.plist"
         <key>NSAllowsArbitraryLoads</key>
         <true/>
     </dict>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Disk Image or Archive</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>dmg</string><string>iso</string><string>cdr</string><string>sparseimage</string>
+                <string>img</string><string>raw</string><string>dd</string>
+                <string>qcow2</string><string>vmdk</string><string>vdi</string><string>vhd</string><string>vhdx</string>
+                <string>zip</string><string>tar</string><string>gz</string><string>xz</string><string>zst</string><string>7z</string><string>rar</string>
+                <string>squashfs</string><string>appimage</string><string>erofs</string><string>wim</string><string>esd</string>
+                <string>bin</string><string>cue</string><string>nrg</string><string>mdf</string><string>ccd</string><string>chd</string>
+                <string>e01</string><string>ex01</string><string>aff</string><string>ova</string><string>ipsw</string><string>hc</string><string>tc</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST_EOF

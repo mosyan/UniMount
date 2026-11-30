@@ -867,6 +867,7 @@ module UniMount
   # ---------------------------------------------------------------------------
   def self.apply_macos_hygiene(mount_point, rule)
     return unless Dir.exist?(mount_point)
+    return if rule && rule['write_blocker'] == true
 
     # 1. Spotlight Immunization (Blocks mds and mdworker indexing)
     if rule.nil? || rule['disable_spotlight'] != false
@@ -1022,7 +1023,15 @@ module UniMount
     dev = part[:device_node]
     fs = part[:filesystem]
     rule = part[:rule] || {}
-    mode = (requested_mode || rule['mount_mode'] || 'rw').downcase
+    write_blocker = rule['write_blocker'] == true
+    if write_blocker && requested_mode.to_s.downcase == 'rw'
+      return {
+        success: false,
+        write_blocked: true,
+        message: "DITOLAK (Write-Blocker Aktif): Partisi #{bsd} dikunci Strict Read-Only demi integritas data & forensik."
+      }
+    end
+    mode = write_blocker ? 'ro' : (requested_mode || rule['mount_mode'] || 'rw').downcase
     vol_name = part[:resolved_name]
     mount_point = "/Volumes/#{vol_name}"
     engines = detect_engines
@@ -1098,7 +1107,7 @@ module UniMount
         "volname=#{vol_name}",
         "fsname=ntfs://#{bsd}"
       ]
-      opts << 'recover' if effective_mode == 'rw'
+      opts << (effective_mode == 'rw' ? 'recover' : 'norecover,noatime')
 
       out, err, st = Open3.capture3(ntfs3g, dev, mount_point, '-o', opts.join(','))
       mounted_now = false
@@ -1365,8 +1374,10 @@ module UniMount
 
     log('INFO', "Memulai safe unmount #{bsd} (#{fs.upcase}) dari #{mp}...")
 
-    # Pre-unmount: Clean stray macOS metadata & flush buffers
-    clean_macos_junk(mp)
+    # Pre-unmount: Clean stray macOS metadata & flush buffers (skipped if Write-Blocker is active)
+    unless part.dig(:rule, 'write_blocker') == true
+      clean_macos_junk(mp)
+    end
 
     # 1. Flush kernel VFS caches first
     system('/bin/sync')
@@ -1622,6 +1633,38 @@ module UniMount
       part = parts.find { |p| p[:gpt_uuid] == payload['id'] || p[:bsd_name] == payload['id'] }
       locks = part ? inspect_locking_processes(part[:mount_point]) : []
       { success: true, locks: locks }
+    when 'toggle_write_blocker'
+      uuid = payload['gpt_uuid'] || payload['id']
+      enabled = payload['enabled'] == true
+      parts = scan_partitions(force_refresh: true)
+      part = parts.find { |p| p[:gpt_uuid] == uuid || p[:bsd_name] == uuid }
+      return { success: false, message: "Partisi #{uuid} tidak ditemukan." } unless part
+
+      cfg = load_config
+      rule = (cfg['partition_rules'][part[:gpt_uuid]] || part[:rule] || {}).dup
+      rule['gpt_uuid'] = part[:gpt_uuid]
+      rule['filesystem'] = part[:filesystem]
+      rule['write_blocker'] = enabled
+      rule['mount_mode'] = enabled ? 'ro' : 'rw'
+      cfg['partition_rules'][part[:gpt_uuid]] = rule
+      save_config(cfg)
+      invalidate_status_cache!
+
+      if enabled && part[:mounted] && part[:read_write]
+        unmount_partition(part[:gpt_uuid], force: false)
+        mount_res = mount_partition(part[:gpt_uuid], 'ro')
+        log('INFO', "[WRITE-BLOCKER] #{part[:bsd_name]} dikunci ke Strict Read-Only.")
+        return {
+          success: mount_res[:success],
+          message: "Write-Blocker AKTIF pada #{part[:resolved_name]} — Di-remount Strict Read-Only (0-bit write)."
+        }
+      end
+
+      log('INFO', "[WRITE-BLOCKER] #{part[:bsd_name]} Write-Blocker = #{enabled ? 'ON' : 'OFF'}")
+      {
+        success: true,
+        message: enabled ? "Write-Blocker AKTIF pada #{part[:resolved_name]} (Strict Read-Only)." : "Write-Blocker dimatikan pada #{part[:resolved_name]}."
+      }
     when 'save_rule'
       cfg = load_config
       cfg['partition_rules'] ||= {}
