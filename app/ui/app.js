@@ -127,7 +127,7 @@ function callApi(action, payload = {}) {
         refreshStatus();
         resolve({ success: true });
       }
-    }, 15000);
+    }, 35000);
   });
 }
 
@@ -411,6 +411,10 @@ function toggleCustomNameInput(uid) {
 
 function renderRules(data) {
   const container = document.getElementById('rulesContainer');
+  if (!container) return;
+  if (currentTabId === 'rules' && document.activeElement && container.contains(document.activeElement)) {
+    return;
+  }
   const parts = data.partitions || [];
   const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
 
@@ -771,6 +775,10 @@ function initTheme() {
   const saved = localStorage.getItem('unimount_theme') || 'dark';
   applyTheme(saved);
 }
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeModal();
+});
 
 window.addEventListener('DOMContentLoaded', () => {
   initTheme();

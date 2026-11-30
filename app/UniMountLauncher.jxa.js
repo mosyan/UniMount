@@ -53,7 +53,7 @@ function syncStateFromDaemonOrLocal(onDone) {
     return;
   }
   syncInFlight = true;
-  const cmd = "/usr/bin/curl -sf --max-time 8 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1";
+  const cmd = "/usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1";
   runAsyncShell(cmd, function() {
     syncInFlight = false;
     if (onDone) onDone();

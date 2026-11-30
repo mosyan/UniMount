@@ -551,7 +551,15 @@ module UniMount
   # ---------------------------------------------------------------------------
   # Full Universal Partition Scanner
   # ---------------------------------------------------------------------------
-  def self.scan_partitions
+  def self.invalidate_status_cache!
+    @partitions_cache = nil
+    @partitions_cache_at = nil
+  end
+
+  def self.scan_partitions(force_refresh: false)
+    if !force_refresh && @partitions_cache && @partitions_cache_at && (Time.now - @partitions_cache_at) < 5
+      return @partitions_cache
+    end
     cfg = load_config
     rules = cfg['partition_rules'] || {}
     ioreg_map = fetch_ioreg_gpt_metadata
@@ -727,6 +735,8 @@ module UniMount
       partitions << part_hash
     end
 
+    @partitions_cache = partitions
+    @partitions_cache_at = Time.now
     partitions
   end
 
@@ -1522,8 +1532,9 @@ module UniMount
 
       response_data = handle_action(action, payload)
       if action == 'status'
-        write_live_state_js!
+        write_live_state_js!(nil, response_data)
       else
+        invalidate_status_cache!
         write_live_state_js!({ req_id: payload['id'], action: action, result: response_data })
       end
       res.status = 200
@@ -1995,8 +2006,8 @@ module UniMount
     []
   end
 
-  def self.write_live_state_js!(last_event = nil)
-    state = handle_action('status')
+  def self.write_live_state_js!(last_event = nil, precomputed_state = nil)
+    state = precomputed_state || handle_action('status')
     state[:last_event] = last_event if last_event
     js_content = "window.__UNIMOUNT_RECEIVE_STATE__(#{JSON.generate(state)});\n"
 
