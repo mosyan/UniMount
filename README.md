@@ -34,6 +34,30 @@ On macOS, working across multi-boot partitions and virtual disk images has alway
 
 ---
 
+## 📸 Screenshots
+
+| Control Center — Disks &amp; Partitions | Images, Archives &amp; CoW Overlay |
+| :---: | :---: |
+| <img src="docs/screenshots/SS1-Unimount.png" alt="Disks and Partitions" width="430" /> | <img src="docs/screenshots/SS2-Unimount.png" alt="Images and Archives" width="430" /> |
+| **Per-UUID Rules &amp; Custom Icons** | **Multi-Engine &amp; Drivers Status** |
+| <img src="docs/screenshots/SS3-UniMount.png" alt="Auto-Mount and Naming" width="430" /> | <img src="docs/screenshots/SS4-UniMount.png" alt="Engines and Drivers" width="430" /> |
+| **Safety Guard &amp; Real-Time Audit Logs** | **About UniMount** |
+| <img src="docs/screenshots/SS5-UniMount.png" alt="Safety Guard and Logs" width="430" /> | <img src="docs/screenshots/SS6-UniMount.png" alt="About UniMount" width="430" /> |
+
+<details>
+<summary><strong>📂 Live Finder Integration Proofs (FreeBSD UFS2, Kali Linux EXT4, Windows 11 NTFS)</strong></summary>
+<br />
+<table>
+  <tr>
+    <td align="center"><strong>FreeBSD (UFS2 R/W)</strong><br /><img src="docs/screenshots/SS7-UniMount-MountedUFS.png" width="280" /></td>
+    <td align="center"><strong>Kali Linux (EXT4 R/W)</strong><br /><img src="docs/screenshots/SS8-UniMount-MountedEXT4.png" width="280" /></td>
+    <td align="center"><strong>Windows 11 (NTFS R/W)</strong><br /><img src="docs/screenshots/SS9-UniMount-MountedNTFS.png" width="280" /></td>
+  </tr>
+</table>
+</details>
+
+---
+
 ## ✨ Complete Feature Matrix
 
 ### 1. Multi-OS Partition Mounting & Protection
