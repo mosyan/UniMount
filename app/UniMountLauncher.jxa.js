@@ -26,6 +26,7 @@ function resolveProjectRoot() {
 const PROJECT_ROOT = resolveProjectRoot();
 const DAEMON_SCRIPT = PROJECT_ROOT + '/daemon/unimountd.rb';
 const UI_HTML_PATH = PROJECT_ROOT + '/app/ui/index.html';
+const LIVE_STATE_JS = '/tmp/unimount_live_state.js';
 const CMD_TMP_FILE = '/tmp/unimount_ui_cmd.json';
 
 let syncInFlight = false;
@@ -540,7 +541,9 @@ statusMenu.setDelegate(delegate);
 
 function readLatestStateForTray() {
   try {
-    const raw = $.NSString.stringWithContentsOfFileEncodingError($(LIVE_STATE_JS), $.NSUTF8StringEncoding, null);
+    const fm = $.NSFileManager.defaultManager;
+    const statePath = fm.fileExistsAtPath($(LIVE_STATE_JS)) ? LIVE_STATE_JS : (PROJECT_ROOT + '/app/ui/live_state.js');
+    const raw = $.NSString.stringWithContentsOfFileEncodingError($(statePath), $.NSUTF8StringEncoding, null);
     if (!raw || raw.isNil()) return {};
     const str = ObjC.unwrap(raw).replace(/^window\.__UNIMOUNT_LIVE_STATE__\s*=\s*/, '').replace(/;\s*$/, '');
     return JSON.parse(str) || {};

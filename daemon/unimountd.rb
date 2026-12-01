@@ -77,10 +77,10 @@ module UniMount
 
   DAEMON_PID_FILE = '/tmp/unimountd.pid'
   LIVE_STATE_PATHS = [
-    File.join(PROJECT_ROOT, 'app', 'ui', 'live_state.js'),
-    '/Applications/UniMount.app/Contents/Resources/app/ui/live_state.js',
+    '/tmp/unimount_live_state.js',
+    (PROJECT_ROOT.start_with?('/Applications/UniMount.app') ? nil : File.join(PROJECT_ROOT, 'app', 'ui', 'live_state.js')),
     '/Users/mosyans/Sites/UniMount/app/ui/live_state.js'
-  ].freeze
+  ].compact.uniq.freeze
 
   def self.process_alive?(pid)
     return false if pid.nil? || pid <= 0
