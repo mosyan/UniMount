@@ -1,0 +1,38 @@
+name: UniMount CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  syntax-and-tests:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ruby syntax checks
+        run: |
+          ruby -c daemon/unimountd.rb
+          ruby -c bin/unimount
+          ruby -c tests/test_magic_bytes.rb
+
+      - name: Shell syntax checks
+        run: |
+          zsh -n scripts/build-app.sh
+          zsh -n scripts/build-pkg.sh
+          zsh -n scripts/build-dmg.sh
+          zsh -n scripts/install-cli.sh
+          zsh -n scripts/install-all-root.sh
+          zsh -n completions/_unimount
+          bash -n completions/unimount.bash
+
+      - name: JXA launcher compile check
+        run: |
+          osacompile -l JavaScript -o /tmp/unimount_ci_check.scpt app/UniMountLauncher.jxa.js
+          rm -f /tmp/unimount_ci_check.scpt
+
+      - name: Run 64KB Magic-Bytes Detector unit tests
+        run: ruby tests/test_magic_bytes.rb
