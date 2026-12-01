@@ -15,9 +15,10 @@ jobs:
 
       - name: Ruby syntax checks
         run: |
-          ruby -c daemon/unimountd.rb
-          ruby -c bin/unimount
-          ruby -c tests/test_magic_bytes.rb
+          /usr/bin/ruby -c daemon/unimountd.rb
+          /usr/bin/ruby -c bin/unimount
+          /usr/bin/ruby -c tests/test_magic_bytes.rb
+          /usr/bin/ruby -c tests/test_cli.rb
 
       - name: Shell syntax checks
         run: |
@@ -34,5 +35,7 @@ jobs:
           osacompile -l JavaScript -o /tmp/unimount_ci_check.scpt app/UniMountLauncher.jxa.js
           rm -f /tmp/unimount_ci_check.scpt
 
-      - name: Run 64KB Magic-Bytes Detector unit tests
-        run: ruby tests/test_magic_bytes.rb
+      - name: Run 64KB Magic-Bytes Detector & CLI unit tests
+        run: |
+          /usr/bin/ruby tests/test_magic_bytes.rb
+          /usr/bin/ruby tests/test_cli.rb
