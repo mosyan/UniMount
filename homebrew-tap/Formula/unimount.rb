@@ -3,7 +3,7 @@ class Unimount < Formula
   desc "Universal Partition Mounter, Forensic Write-Blocker & Multi-Boot Daemon for macOS"
   homepage "https://mosyans.web.id"
   url "https://github.com/mosyans/UniMount/archive/refs/tags/v1.0.0.tar.gz"
-  sha256 "REPLACE_WITH_TAG_TARBALL_SHA256"
+  sha256 "3f81d01c7557751825e6803b8936643e60aa229bed6a61a44616d9c30dcab9f9"
   license "MIT"
   head "https://github.com/mosyans/UniMount.git", branch: "main"
 
