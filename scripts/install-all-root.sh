@@ -95,7 +95,7 @@ PLIST_SRC="$PROJECT_ROOT/daemon/com.mosyans.unimountd.plist"
 PLIST_DST="/Library/LaunchDaemons/com.mosyans.unimountd.plist"
 
 /bin/launchctl bootout system "$PLIST_DST" 2>/dev/null || /bin/launchctl unload "$PLIST_DST" 2>/dev/null || true
-cp "$PLIST_SRC" "$PLIST_DST"
+sed "s|/Users/mosyans/Sites/UniMount|$PROJECT_ROOT|g" "$PLIST_SRC" > "$PLIST_DST"
 chown root:wheel "$PLIST_DST"
 chmod 644 "$PLIST_DST"
 
@@ -111,10 +111,5 @@ if [ -n "$DAEMON_PID" ]; then
 fi
 
 /usr/bin/ruby "$PROJECT_ROOT/daemon/unimountd.rb" write-state >/dev/null 2>&1 || true
-
-if [ -d "/Applications/UniMount.app/Contents/Resources/app/ui" ]; then
-    cp -f "$PROJECT_ROOT/app/ui/live_state.js" "/Applications/UniMount.app/Contents/Resources/app/ui/live_state.js" 2>/dev/null || true
-    chmod 666 "/Applications/UniMount.app/Contents/Resources/app/ui/live_state.js" 2>/dev/null || true
-fi
 
 exit 0

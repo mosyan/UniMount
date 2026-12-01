@@ -22,6 +22,7 @@ cp -R "$PROJECT_ROOT/daemon" "$DIST_APP/Contents/Resources/"
 cp -R "$PROJECT_ROOT/scripts" "$DIST_APP/Contents/Resources/"
 cp -R "$PROJECT_ROOT/vendor" "$DIST_APP/Contents/Resources/"
 rm -f "$DIST_APP/Contents/Resources/vendor/macfuse.dmg"
+echo "window.__UNIMOUNT_LIVE_STATE__ = {};" > "$DIST_APP/Contents/Resources/app/ui/live_state.js"
 
 # Copy AppIcon ICNS variants (default light + dark mode variant)
 if [ -d "$PROJECT_ROOT/app/resources" ]; then
