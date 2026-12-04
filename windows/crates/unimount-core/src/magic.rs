@@ -126,6 +126,9 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
 
     // 5. Archives & Compound Packages
     if slice_eq(&head, 0x101, b"ustar") {
+        if ext == "ova" {
+            return magic("ova", "Open Virtual Appliance (OVA TAR Archive)");
+        }
         return magic("tar", "POSIX TAR Archive (ustar)");
     }
     if slice_eq(&head, 0, b"\x1F\x8B\x08") {

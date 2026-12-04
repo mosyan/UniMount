@@ -7,11 +7,11 @@
 //! verification, UAC elevation on install, live verification log stream, and
 //! post-install service PID verification.
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -19,7 +19,51 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
 use tauri_plugin_dialog::DialogExt;
 
 const EMBEDDED_MSI: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded.msi"));
+const EMBEDDED_MSI_SHA256: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded.msi.sha256"));
 const PRODUCT_VERSION: &str = "1.0.0";
+
+struct StagingGuard(PathBuf);
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn hidden_cmd(prog: &str) -> Command {
+    let mut cmd = Command::new(prog);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+fn csprng_hex(len_bytes: usize) -> String {
+    let mut buf = vec![0u8; len_bytes];
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            return buf.iter().map(|b| format!("{:02x}", b)).collect();
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:016x}{:08x}", nanos, std::process::id())
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct InstallOptions {
@@ -64,17 +108,27 @@ fn sha256_hex(data: &[u8]) -> String {
 fn find_msi_source() -> Option<(Vec<u8>, String, bool)> {
     if EMBEDDED_MSI.len() > 65_536 {
         let hash = sha256_hex(EMBEDDED_MSI);
+        let expected = EMBEDDED_MSI_SHA256.trim();
+        if !expected.is_empty() && !hash.eq_ignore_ascii_case(expected) {
+            return None;
+        }
         return Some((EMBEDDED_MSI.to_vec(), hash, true));
     }
-    // Fallback: look for adjacent UniMount-1.0.0-win-x64.msi next to setup exe
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for name in ["UniMount-1.0.0-win-x64.msi", "UniMount-1.0.0-win-x86.msi"] {
-                let p = dir.join(name);
-                if let Ok(bytes) = fs::read(&p) {
-                    if bytes.len() > 65_536 {
-                        let hash = sha256_hex(&bytes);
-                        return Some((bytes, hash, false));
+    // Only allow adjacent unsigned dev MSI in debug builds (never side-load unverified MSI in release)
+    if cfg!(debug_assertions) {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                for name in [
+                    "UniMount-1.0.0-win-x64.msi",
+                    "UniMount-1.0.0-x64.msi",
+                    "UniMount-1.0.0-win-x86.msi",
+                ] {
+                    let p = dir.join(name);
+                    if let Ok(bytes) = fs::read(&p) {
+                        if bytes.len() > 65_536 {
+                            let hash = sha256_hex(&bytes);
+                            return Some((bytes, hash, false));
+                        }
                     }
                 }
             }
@@ -86,7 +140,7 @@ fn find_msi_source() -> Option<(Vec<u8>, String, bool)> {
 fn query_windows_os_info() -> (String, String) {
     #[cfg(windows)]
     {
-        if let Ok(out) = Command::new("reg.exe")
+        if let Ok(out) = hidden_cmd("reg.exe")
             .args([
                 "query",
                 r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
@@ -145,14 +199,24 @@ fn query_windows_os_info() -> (String, String) {
     ("Windows 11".to_string(), std::env::consts::ARCH.to_string())
 }
 
-fn free_disk_gb_c() -> f64 {
+fn drive_root_for_path(raw: &str) -> String {
+    let bytes = raw.trim().as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        format!("{}:\\", (bytes[0] as char).to_ascii_uppercase())
+    } else {
+        r"C:\".to_string()
+    }
+}
+
+fn free_disk_gb_for_path(raw: &str) -> f64 {
     #[cfg(windows)]
     {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-        let mut root: Vec<u16> = OsStr::new(r"C:\").encode_wide().collect();
+        let root_str = drive_root_for_path(raw);
+        let mut root: Vec<u16> = OsStr::new(&root_str).encode_wide().collect();
         root.push(0);
         let mut avail: u64 = 0;
         let mut total: u64 = 0;
@@ -161,13 +225,68 @@ fn free_disk_gb_c() -> f64 {
             return (avail as f64) / (1024.0 * 1024.0 * 1024.0);
         }
     }
+    let _ = raw;
     0.0
+}
+
+fn query_existing_install_dir() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+        };
+
+        let subkey: Vec<u16> = OsStr::new(r"SOFTWARE\Mosyans\UniMount")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_name: Vec<u16> = OsStr::new("InstallPath")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut hkey = std::ptr::null_mut();
+        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) }
+            == 0
+        {
+            let mut buf = [0u16; 512];
+            let mut reg_type = 0u32;
+            let mut size = (buf.len() * 2) as u32;
+            let ok = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    std::ptr::null(),
+                    &mut reg_type,
+                    buf.as_mut_ptr() as *mut u8,
+                    &mut size,
+                )
+            };
+            unsafe { RegCloseKey(hkey) };
+            if ok == 0 && reg_type == REG_SZ && size >= 2 {
+                let len = (size as usize / 2).saturating_sub(1);
+                let path = String::from_utf16_lossy(&buf[..len])
+                    .trim_end_matches('\0')
+                    .trim_end_matches('\\')
+                    .to_string();
+                if !path.is_empty() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    let def = Path::new(r"C:\Program Files\UniMount");
+    if def.join("UniMount.exe").exists() || def.join("unimountd.exe").exists() {
+        return Some(def.to_string_lossy().to_string());
+    }
+    None
 }
 
 fn query_service_pid() -> Option<u32> {
     #[cfg(windows)]
     {
-        if let Ok(out) = Command::new("sc.exe")
+        if let Ok(out) = hidden_cmd("sc.exe")
             .args(["queryex", "UniMountService"])
             .output()
         {
@@ -303,10 +422,12 @@ fn run_msiexec_elevated(_params: &str) -> Result<u32, String> {
 #[tauri::command]
 fn get_preflight() -> Value {
     let (os_name, os_detail) = query_windows_os_info();
-    let free_gb = free_disk_gb_c();
+    let existing_dir = query_existing_install_dir();
+    let already_installed = existing_dir.is_some();
+    let default_dir = existing_dir.unwrap_or_else(|| r"C:\Program Files\UniMount".to_string());
+    let free_gb = free_disk_gb_for_path(&default_dir);
     let winfsp_installed = Path::new(r"C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll").exists()
         || Path::new(r"C:\Program Files\WinFsp\bin\winfsp-x64.dll").exists();
-    let already_installed = Path::new(r"C:\Program Files\UniMount\UniMount.exe").exists();
 
     let (msi_embedded, msi_size_mb, sha_full) = match find_msi_source() {
         Some((bytes, hash, embedded)) => (
@@ -331,11 +452,20 @@ fn get_preflight() -> Value {
         "free_disk_gb": free_gb,
         "winfsp_installed": winfsp_installed,
         "already_installed": already_installed,
+        "default_install_dir": default_dir,
         "msi_embedded": msi_embedded,
         "msi_size_mb": msi_size_mb,
         "msi_sha256": sha_full,
         "msi_sha256_short": sha_short,
         "elevated": is_elevated()
+    })
+}
+
+#[tauri::command]
+fn get_drive_free_gb(path: String) -> Value {
+    json!({
+        "root": drive_root_for_path(&path),
+        "free_disk_gb": free_disk_gb_for_path(&path)
     })
 }
 
@@ -349,7 +479,9 @@ async fn pick_install_dir(app: AppHandle<Wry>) -> Result<Option<String>, String>
             let p = fp.and_then(|f| f.into_path().ok().map(|pb| pb.to_string_lossy().to_string()));
             let _ = tx.send(p);
         });
-    Ok(rx.recv().ok().flatten())
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -365,8 +497,16 @@ fn sanitize_install_dir(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Ok(r"C:\Program Files\UniMount".to_string());
     }
-    if trimmed.contains('"') || trimmed.bytes().any(|b| b < 0x20 || b == b'|' || b == b'&') {
-        return Err("Install directory contains disallowed characters.".to_string());
+    if trimmed.contains('"')
+        || trimmed.contains("..")
+        || trimmed.starts_with("\\\\")
+        || trimmed.bytes().any(|b| b < 0x20 || b == b'|' || b == b'&' || b == b';' || b == b'<' || b == b'>')
+    {
+        return Err("Install directory contains disallowed path characters.".to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err("Install directory must be an absolute local drive path (e.g. C:\\Program Files\\UniMount).".to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -377,7 +517,15 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         Err(e) => return json!({ "success": false, "message": e }),
     };
 
-    // Stage 1: Verify & Extract Embedded MSI
+    let free_gb = free_disk_gb_for_path(&install_dir);
+    if free_gb > 0.0 && free_gb < 0.08 {
+        return json!({
+            "success": false,
+            "message": format!("Insufficient free disk space on {} ({:.2} GB free, at least 80 MB required).", drive_root_for_path(&install_dir), free_gb)
+        });
+    }
+
+    // Stage 1: Verify & Extract Embedded MSI into secure randomized staging path
     let t1 = Instant::now();
     emit_progress(
         app,
@@ -405,25 +553,56 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
                 stage: Some(1),
                 stage_status: Some("failed".to_string()),
                 stage_tag: Some("FAIL".to_string()),
-                log: Some("Embedded UniMount MSI payload not found.".to_string()),
+                log: Some("Embedded UniMount MSI payload missing or SHA-256 check failed.".to_string()),
                 level: Some("err".to_string()),
             },
         );
         return json!({
             "success": false,
-            "message": "Embedded UniMount-1.0.0-win-x64.msi payload not found."
+            "message": "Embedded UniMount-1.0.0-win-x64.msi payload missing or failed integrity verification."
         });
     };
 
-    let staging = std::env::temp_dir().join(format!("UniMount-Setup-{}", Utc::now().timestamp()));
+    let nonce = csprng_hex(12);
+    let staging_base = if is_elevated() {
+        std::env::var_os("SystemRoot")
+            .map(|r| PathBuf::from(r).join("Temp"))
+            .unwrap_or_else(std::env::temp_dir)
+    } else {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|l| PathBuf::from(l).join("UniMountSetup"))
+            .unwrap_or_else(std::env::temp_dir)
+    };
+    let staging = staging_base.join(format!("UniMount-Setup-{}", nonce));
     if let Err(e) = fs::create_dir_all(&staging) {
-        return json!({ "success": false, "message": format!("Failed to create temp folder: {}", e) });
+        return json!({ "success": false, "message": format!("Failed to create staging folder: {}", e) });
     }
-    let msi_path = staging.join("UniMount-1.0.0-win-x64.msi");
-    let log_path = std::env::temp_dir().join("unimount-setup.log");
+    let _staging_guard = StagingGuard(staging.clone());
 
-    if let Err(e) = fs::write(&msi_path, &msi_bytes) {
-        return json!({ "success": false, "message": format!("Failed to extract MSI: {}", e) });
+    let msi_path = staging.join("UniMount-1.0.0-win-x64.msi");
+    let log_path = std::env::temp_dir().join(format!("unimount-setup-{}.log", &nonce[..8]));
+
+    let write_res = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&msi_path)
+        .and_then(|mut f| {
+            f.write_all(&msi_bytes)?;
+            f.flush()
+        });
+    if let Err(e) = write_res {
+        return json!({ "success": false, "message": format!("Failed to extract MSI cleanly: {}", e) });
+    }
+
+    // Re-verify extracted MSI bytes on disk right before passing to elevated msiexec.exe
+    match fs::read(&msi_path) {
+        Ok(disk_bytes) if sha256_hex(&disk_bytes) == sha_hex => {}
+        _ => {
+            return json!({
+                "success": false,
+                "message": "Extracted MSI failed pre-execution SHA-256 verification."
+            });
+        }
     }
 
     let short_sha = format!("{}...{}", &sha_hex[..8], &sha_hex[sha_hex.len() - 4..]);
@@ -455,6 +634,9 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
     if options.install_cli {
         features.push("OfficialCli");
     }
+    if options.context_menu && options.install_gui {
+        features.push("ExplorerContextMenu");
+    }
     let addlocal = features.join(",");
 
     emit_progress(
@@ -480,8 +662,10 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         log_path.display()
     );
 
+    let mut reboot_required = false;
     match run_msiexec_elevated(&msi_args) {
-        Ok(0) | Ok(3010) => {
+        Ok(code @ (0 | 3010)) => {
+            reboot_required = code == 3010;
             emit_progress(
                 app,
                 ProgressEvent {
@@ -492,13 +676,17 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
                     stage: Some(2),
                     stage_status: Some("done".to_string()),
                     stage_tag: Some(format!("{:.1}s", t2.elapsed().as_secs_f32())),
-                    log: Some(format!("Core binaries & Explorer shell menus deployed to {}", install_dir)),
+                    log: Some(format!(
+                        "Core binaries & features [{}] deployed to {}{}",
+                        addlocal,
+                        install_dir,
+                        if reboot_required { " (reboot requested by MSI)" } else { "" }
+                    )),
                     level: Some("ok".to_string()),
                 },
             );
         }
         Ok(1602) => {
-            let _ = fs::remove_dir_all(&staging);
             emit_progress(
                 app,
                 ProgressEvent {
@@ -516,7 +704,6 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
             return json!({ "success": false, "message": "Installation was cancelled by user." });
         }
         Ok(code) => {
-            let _ = fs::remove_dir_all(&staging);
             emit_progress(
                 app,
                 ProgressEvent {
@@ -537,7 +724,6 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
             });
         }
         Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
             emit_progress(
                 app,
                 ProgressEvent {
@@ -556,7 +742,7 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         }
     }
 
-    // Stage 3: Verify UniMountService PID & 256-bit API token
+    // Stage 3: Verify UniMountService PID & configure boot behavior
     let t3 = Instant::now();
     emit_progress(
         app,
@@ -573,6 +759,12 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         },
     );
 
+    if !options.boot_daemon && is_elevated() {
+        let _ = hidden_cmd("sc.exe")
+            .args(["config", "UniMountService", "start=", "demand"])
+            .output();
+    }
+
     let mut svc_pid = None;
     for _ in 0..8 {
         if let Some(pid) = query_service_pid() {
@@ -584,14 +776,14 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
 
     let svc_log = match svc_pid {
         Some(pid) => format!("daemon: UniMountService ACTIVE (PID {}, 256-bit TokenAuth ON)", pid),
-        None => "daemon: UniMountService registered (starts automatically at boot)".to_string(),
+        None => "daemon: UniMountService registered (starts on demand / next boot)".to_string(),
     };
     emit_progress(
         app,
         ProgressEvent {
             percent: 90,
             headline: Some("Applying Profile & Verifying CLI...".to_string()),
-            subtext: Some("Applying chosen protection policy & checking System PATH.".to_string()),
+            subtext: Some("Applying chosen protection policy & checking binaries.".to_string()),
             eta: Some("~1s left".to_string()),
             stage: Some(3),
             stage_status: Some("done".to_string()),
@@ -601,8 +793,13 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         },
     );
 
-    // Stage 4: Apply Profile & Verify CLI binary
+    // Stage 4: Apply Profile & Verify CLI binary (with elevated ProgramData fallback when CLI wasn't selected)
     let t4 = Instant::now();
+    let profile_arg = if options.forensic_default || options.preset == "forensic" {
+        "forensic"
+    } else {
+        "normal"
+    };
     emit_progress(
         app,
         ProgressEvent {
@@ -613,27 +810,25 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
             stage: Some(4),
             stage_status: Some("running".to_string()),
             stage_tag: Some("RUN".to_string()),
-            log: Some(format!("profile: applying '{}' preset (forensic={})", options.preset, options.forensic_default)),
+            log: Some(format!("profile: applying '{}' policy (boot_daemon={})", profile_arg, options.boot_daemon)),
             level: Some("active".to_string()),
         },
     );
 
     let cli_exe = PathBuf::from(&install_dir).join("bin").join("unimount.exe");
     if cli_exe.is_file() {
-        let profile_arg = if options.forensic_default || options.preset == "forensic" {
-            "forensic"
-        } else {
-            "normal"
-        };
-        let _ = Command::new(&cli_exe)
+        let _ = hidden_cmd(cli_exe.to_string_lossy().as_ref())
             .args(["profile", profile_arg])
             .output();
         if !options.boot_daemon {
-            let _ = Command::new(&cli_exe)
-                .args(["guard", "--no-boot"])
+            let _ = hidden_cmd(cli_exe.to_string_lossy().as_ref())
+                .args(["guard", "--boot", "off"])
                 .output();
         }
-        let ver_out = Command::new(&cli_exe).arg("version").output().ok();
+        let ver_out = hidden_cmd(cli_exe.to_string_lossy().as_ref())
+            .arg("version")
+            .output()
+            .ok();
         let ver_str = ver_out
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty())
@@ -653,6 +848,28 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
             },
         );
     } else {
+        // CLI not selected: update %ProgramData%\UniMount\config.json directly if writable (elevated)
+        let cfg_path = std::env::var_os("ProgramData")
+            .map(|p| PathBuf::from(p).join("UniMount").join("config.json"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\UniMount\config.json"));
+        let mut cfg: Value = fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({ "version": "1.0.0", "global_settings": {}, "partitions": {} }));
+        if let Some(obj) = cfg.as_object_mut() {
+            let gs = obj.entry("global_settings").or_insert_with(|| json!({}));
+            if let Some(gso) = gs.as_object_mut() {
+                gso.insert("mount_profile".to_string(), json!(profile_arg));
+                gso.insert("auto_mount_on_boot".to_string(), json!(options.boot_daemon));
+            }
+        }
+        if let Some(parent) = cfg_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(pretty) = serde_json::to_string_pretty(&cfg) {
+            let _ = fs::write(&cfg_path, pretty);
+        }
+
         emit_progress(
             app,
             ProgressEvent {
@@ -669,13 +886,14 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         );
     }
 
-    let _ = fs::remove_dir_all(&staging);
-    std::thread::sleep(std::time::Duration::from_millis(450));
+    drop(_staging_guard);
+    std::thread::sleep(std::time::Duration::from_millis(350));
 
     json!({
         "success": true,
         "install_dir": install_dir,
         "service_pid": svc_pid,
+        "reboot_required": reboot_required,
         "log_path": log_path.to_string_lossy()
     })
 }
@@ -725,6 +943,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_preflight,
+            get_drive_free_gb,
             pick_install_dir,
             run_installation,
             launch_unimount,

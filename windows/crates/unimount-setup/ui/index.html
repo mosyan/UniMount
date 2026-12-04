@@ -440,18 +440,18 @@
             <div class="hero-row">
               <img src="logo.png" alt="UniMount App Badge" class="hero-badge">
               <div>
-                <h1 class="display-title">UniMount is ready for action.</h1>
-                <p class="body-md">All core binaries, CLI tools, and the Multi-Boot Protection Service are installed and verified — no Windows reboot required.</p>
+                <h1 class="display-title" id="step4Headline">UniMount is ready for action.</h1>
+                <p class="body-md" id="step4Subtext">All core binaries, CLI tools, and the Multi-Boot Protection Service are installed and verified — no Windows reboot required.</p>
               </div>
             </div>
 
             <div class="col-stack-sm">
               <span class="section-label">Post-Install Actions</span>
 
-              <div class="module-row" onclick="togglePost('launchGui')">
+              <div class="module-row" id="rowLaunchGui" onclick="togglePost('launchGui')">
                 <div>
                   <div class="item-title">Launch UniMount Control Center</div>
-                  <div class="body-sm">Open the Partition Mounter, Images Engine &amp; Smart Disk Doctor immediately.</div>
+                  <div class="body-sm" id="launchGuiDesc">Open the Partition Mounter, Images Engine &amp; Smart Disk Doctor immediately.</div>
                 </div>
                 <button type="button" role="switch" aria-checked="true" id="sw-launchGui" class="switch-btn">
                   <span class="switch-thumb"></span>
@@ -474,7 +474,7 @@
           <aside class="elevated-card">
             <div class="card-head">
               <h2 class="headline-md">Verified Runtime</h2>
-              <span class="mono tag-ok">NO REBOOT</span>
+              <span class="mono tag-ok" id="rtRebootBadge">NO REBOOT</span>
             </div>
 
             <ul class="runtime-list">

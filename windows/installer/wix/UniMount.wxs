@@ -54,12 +54,23 @@
              Level="1">
       <ComponentRef Id="UniMountAppExecutable" />
       <ComponentRef Id="UniMountIconAsset" />
-      <ComponentRef Id="UniMountVolIcons" />
+      <ComponentRef Id="VolIconWindowsComp" />
+      <ComponentRef Id="VolIconLinuxComp" />
+      <ComponentRef Id="VolIconFreeBsdComp" />
+      <ComponentRef Id="VolIconHaikuComp" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
-      <ComponentRef Id="ExplorerContextMenuAndAssoc" />
-      <ComponentRef Id="PowerShellScripts" />
+      <ComponentRef Id="ScriptInstallDrivers" />
+      <ComponentRef Id="ScriptWhpxBridge" />
+      <ComponentRef Id="ScriptUninstallWin" />
       <ComponentRef Id="PowerShellCompletion" />
+    </Feature>
+
+    <Feature Id="ExplorerContextMenu"
+             Title="Explorer Context Menu Integration"
+             Description="Adds 'Mount with UniMount' to File Explorer right-click menu on .iso, .img, .qcow2, .vmdk, .vhdx, .vdi, .e01, and .dmg."
+             Level="1">
+      <ComponentRef Id="ExplorerContextMenuAndAssoc" />
     </Feature>
 
     <Feature Id="PrivilegedService"
@@ -67,6 +78,7 @@
              Description="LocalSystem Windows Service (unimountd.exe) for boot auto-mount, local API (:19845), and safe pre-shutdown unmount."
              Level="1">
       <ComponentRef Id="UniMountServiceBinary" />
+      <ComponentRef Id="UniMountInstallRegKey" />
     </Feature>
 
     <Feature Id="OfficialCli"
@@ -107,6 +119,10 @@
         <File Id="UniMountCliExe" Name="unimount.exe" Source="$(var.BinDir)\unimount-cli.exe" KeyPath="yes" />
       </Component>
 
+      <Component Id="UniMountInstallRegKey" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000017">
+        <RegistryValue Root="HKLM" Key="Software\Mosyans\UniMount" Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+
       <Component Id="SystemPathEnv" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000004">
         <Environment Id="PATH"
                      Name="PATH"
@@ -115,24 +131,34 @@
                      Part="last"
                      Action="set"
                      System="yes" />
-        <RegistryValue Root="HKLM" Key="Software\Mosyans\UniMount" Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Mosyans\UniMount" Name="CliInstalled" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
       <Component Id="UniMountIconAsset" Directory="IconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000005">
         <File Id="AppIconIco" Source="$(var.IconsDir)\icon.ico" KeyPath="yes" />
       </Component>
 
-      <Component Id="UniMountVolIcons" Directory="VolIconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000011">
+      <Component Id="VolIconWindowsComp" Directory="VolIconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000011">
         <File Id="VolIconWindows" Source="$(var.IconsDir)\vol_icons\windows.ico" KeyPath="yes" />
-        <File Id="VolIconLinux" Source="$(var.IconsDir)\vol_icons\linux.ico" />
-        <File Id="VolIconFreeBsd" Source="$(var.IconsDir)\vol_icons\freebsd.ico" />
-        <File Id="VolIconHaiku" Source="$(var.IconsDir)\vol_icons\haiku.ico" />
+      </Component>
+      <Component Id="VolIconLinuxComp" Directory="VolIconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000012">
+        <File Id="VolIconLinux" Source="$(var.IconsDir)\vol_icons\linux.ico" KeyPath="yes" />
+      </Component>
+      <Component Id="VolIconFreeBsdComp" Directory="VolIconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000013">
+        <File Id="VolIconFreeBsd" Source="$(var.IconsDir)\vol_icons\freebsd.ico" KeyPath="yes" />
+      </Component>
+      <Component Id="VolIconHaikuComp" Directory="VolIconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000014">
+        <File Id="VolIconHaiku" Source="$(var.IconsDir)\vol_icons\haiku.ico" KeyPath="yes" />
       </Component>
 
-      <Component Id="PowerShellScripts" Directory="ScriptsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000006">
+      <Component Id="ScriptInstallDrivers" Directory="ScriptsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000006">
         <File Id="InstallDriversPs1" Source="$(var.ScriptsDir)\install-drivers.ps1" KeyPath="yes" />
-        <File Id="WhpxBridgePs1" Source="$(var.ScriptsDir)\whpx-linux-bridge.ps1" />
-        <File Id="UninstallWinPs1" Source="$(var.ScriptsDir)\uninstall-windows.ps1" />
+      </Component>
+      <Component Id="ScriptWhpxBridge" Directory="ScriptsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000015">
+        <File Id="WhpxBridgePs1" Source="$(var.ScriptsDir)\whpx-linux-bridge.ps1" KeyPath="yes" />
+      </Component>
+      <Component Id="ScriptUninstallWin" Directory="ScriptsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000016">
+        <File Id="UninstallWinPs1" Source="$(var.ScriptsDir)\uninstall-windows.ps1" KeyPath="yes" />
       </Component>
 
       <Component Id="PowerShellCompletion" Directory="CompletionsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000007">

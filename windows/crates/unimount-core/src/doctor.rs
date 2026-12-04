@@ -1,17 +1,73 @@
 //! Smart Disk Doctor, Windows Fast Startup Guard & Anti-Gagal Eject (Restart Manager)
 //!
-//! - Health check: `fsutil dirty query` + Windows Fast Startup (`HiberbootEnabled`) + `e2fsck -n`
-//! - Safe Repair: `chkdsk /F` / `e2fsck -p` (blocked automatically when Write-Blocker is ON)
+//! - Health check: Native `FSCTL_IS_VOLUME_DIRTY` + Windows Fast Startup (`HiberbootEnabled`) + `e2fsck -n`
+//! - Safe Repair: `chkdsk /F` (or `/scan` on live OS drive) / `e2fsck -p` (blocked automatically when Write-Blocker / Forensic is ON)
 //! - Lock Inspector: Windows Restart Manager API + optional Sysinternals `handle.exe`
-//! - Kill Lock & Safe Eject: terminates non-critical locking PIDs and safely dismounts volume
+//! - Kill Lock & Safe Eject: terminates non-critical locking PIDs with Session 0 & PID-reuse protection and safely dismounts volume
 
 use crate::engines::{check_fast_startup_enabled, detect_engines, find_bin, is_elevated};
 use crate::logging::log;
 use crate::models::{HealthResult, LockInfo, PartitionInfo};
 use crate::mount::unmount_partition;
+use crate::security::{extract_drive_root_letter, hidden_command};
 use crate::win32_disk::{find_partition, invalidate_status_cache};
 use serde_json::{json, Value};
-use std::process::Command;
+
+#[cfg(windows)]
+fn is_volume_dirty_native(part: &PartitionInfo) -> Option<bool> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    const FSCTL_IS_VOLUME_DIRTY: u32 = 0x0009_0078;
+    const VOLUME_IS_DIRTY: u32 = 0x0000_0001;
+
+    let vol_target = if let Some(letter) = extract_drive_root_letter(&part.mount_point) {
+        format!(r"\\.\{}:", letter)
+    } else if !part.volume_guid_path.trim().is_empty() {
+        part.volume_guid_path.trim().trim_end_matches('\\').to_string()
+    } else {
+        return None;
+    };
+
+    let vol_w: Vec<u16> = OsStr::new(&vol_target).encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        let h = CreateFileW(
+            vol_w.as_ptr(),
+            0x8000_0000, // GENERIC_READ
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut dirty_flags: u32 = 0;
+        let mut returned: u32 = 0;
+        let ok = DeviceIoControl(
+            h,
+            FSCTL_IS_VOLUME_DIRTY,
+            std::ptr::null(),
+            0,
+            &mut dirty_flags as *mut _ as *mut _,
+            std::mem::size_of::<u32>() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(h);
+        if ok != 0 && returned >= std::mem::size_of::<u32>() as u32 {
+            Some((dirty_flags & VOLUME_IS_DIRTY) != 0)
+        } else {
+            None
+        }
+    }
+}
 
 pub fn check_partition_health(part: &PartitionInfo) -> HealthResult {
     if !is_elevated() && cfg!(windows) {
@@ -27,62 +83,66 @@ pub fn check_partition_health(part: &PartitionInfo) -> HealthResult {
     }
 
     match part.filesystem.as_str() {
-        "ntfs" | "exfat" | "fat32" => {
+        "ntfs" | "exfat" | "fat32" | "fat16" | "refs" => {
             let fast_startup = check_fast_startup_enabled();
-            if part.mounted && !part.mount_point.is_empty() {
-                let drive = part.mount_point.trim_end_matches('\\');
-                if let Ok(o) = Command::new("fsutil.exe")
-                    .args(["dirty", "query", drive])
-                    .output()
-                {
-                    let txt = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    let is_dirty = txt.to_lowercase().contains("is dirty")
-                        && !txt.to_lowercase().contains("is not dirty");
-                    if is_dirty {
-                        return HealthResult {
-                            healthy: false,
-                            clean: false,
-                            hibernated: false,
-                            dirty: true,
-                            requires_root: false,
-                            status: "dirty".to_string(),
-                            message: format!("Volume {} memiliki NTFS/FAT dirty bit! ({})", drive, txt),
-                        };
-                    }
-                    if fast_startup && part.mount_point.to_uppercase().starts_with("C:") {
-                        return HealthResult {
-                            healthy: false,
-                            clean: false,
-                            hibernated: true,
-                            dirty: false,
-                            requires_root: false,
-                            status: "hibernated".to_string(),
-                            message: "Windows Fast Startup (HiberbootEnabled=1) AKTIF! Nonaktifkan Fast Startup agar partisi Windows aman dibaca-tulis dari macOS/Linux.".to_string(),
-                        };
-                    }
+            #[cfg(windows)]
+            if let Some(is_dirty) = is_volume_dirty_native(part) {
+                let drive_lbl = if !part.mount_point.is_empty() {
+                    part.mount_point.trim_end_matches('\\').to_string()
+                } else {
+                    part.bsd_name.clone()
+                };
+                if is_dirty {
                     return HealthResult {
-                        healthy: true,
-                        clean: true,
+                        healthy: false,
+                        clean: false,
                         hibernated: false,
-                        dirty: false,
+                        dirty: true,
                         requires_root: false,
-                        status: "clean".to_string(),
-                        message: format!("Filesystem {} bersih ({}).", part.filesystem.to_uppercase(), txt),
+                        status: "dirty".to_string(),
+                        message: format!("Volume {} memiliki dirty bit (FSCTL_IS_VOLUME_DIRTY=1)!", drive_lbl),
                     };
                 }
+                if fast_startup && part.is_host_os_drive {
+                    return HealthResult {
+                        healthy: false,
+                        clean: false,
+                        hibernated: true,
+                        dirty: false,
+                        requires_root: false,
+                        status: "hibernated".to_string(),
+                        message: "Windows Fast Startup (HiberbootEnabled=1) AKTIF! Nonaktifkan Fast Startup agar partisi Windows aman dibaca-tulis dari macOS/Linux.".to_string(),
+                    };
+                }
+                return HealthResult {
+                    healthy: true,
+                    clean: true,
+                    hibernated: false,
+                    dirty: false,
+                    requires_root: false,
+                    status: "clean".to_string(),
+                    message: format!("Filesystem {} bersih (Native Kernel Probe OK).", part.filesystem.to_uppercase()),
+                };
+            }
+            if fast_startup && part.is_host_os_drive {
+                return HealthResult {
+                    healthy: false,
+                    clean: false,
+                    hibernated: true,
+                    dirty: false,
+                    requires_root: false,
+                    status: "hibernated".to_string(),
+                    message: "Windows Fast Startup (HiberbootEnabled=1) AKTIF! Nonaktifkan Fast Startup agar partisi Windows aman dibaca-tulis dari macOS/Linux.".to_string(),
+                };
             }
             HealthResult {
-                healthy: !fast_startup,
-                clean: !fast_startup,
-                hibernated: fast_startup,
+                healthy: true,
+                clean: true,
+                hibernated: false,
                 dirty: false,
                 requires_root: false,
-                status: if fast_startup { "hibernated" } else { "clean" }.to_string(),
-                message: if fast_startup {
-                    "Peringatan Multi-Boot: Windows Fast Startup aktif. Pertimbangkan menonaktifkan Fast Startup.".to_string()
-                } else {
-                    format!("Partisi {} terdeteksi bersih.", part.filesystem.to_uppercase())
-                },
+                status: "clean".to_string(),
+                message: format!("Partisi {} terdeteksi bersih.", part.filesystem.to_uppercase()),
             }
         }
         "ext4" | "ext3" | "ext2" => {
@@ -92,7 +152,7 @@ pub fn check_partition_health(part: &PartitionInfo) -> HealthResult {
             {
                 if !part.mounted {
                     let dev = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
-                    if let Ok(o) = Command::new(fsck).args(["-n", &dev]).output() {
+                    if let Ok(o) = hidden_command(fsck).args(["-n", &dev]).output() {
                         if o.status.success() {
                             return HealthResult {
                                 healthy: true,
@@ -208,7 +268,7 @@ pub fn repair_partition(identifier: &str) -> Value {
                     chkdsk_args[1..].join(" ")
                 ),
             );
-            match Command::new("chkdsk.exe").args(&chkdsk_args).output() {
+            match hidden_command("chkdsk.exe").args(&chkdsk_args).output() {
                 Ok(o) => {
                     invalidate_status_cache();
                     let combined = format!(
@@ -254,7 +314,7 @@ pub fn repair_partition(identifier: &str) -> Value {
             }
             let dev = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
             log("INFO", &format!("[DISK DOCTOR] Menjalankan e2fsck -p pada {}...", dev));
-            match Command::new(&fsck).args(["-p", &dev]).output() {
+            match hidden_command(&fsck).args(["-p", &dev]).output() {
                 Ok(o) => {
                     let code = o.status.code().unwrap_or(1);
                     let ok = code == 0 || code == 1;
@@ -290,7 +350,7 @@ pub fn inspect_locking_processes(mount_point: &str) -> Vec<LockInfo> {
 
     // Strategy 1: Sysinternals handle.exe / handle64.exe (most complete kernel handle table)
     if let Some(handle_bin) = find_bin(&["handle64.exe", "handle.exe"], &[]) {
-        if let Ok(o) = Command::new(&handle_bin)
+        if let Ok(o) = hidden_command(&handle_bin)
             .args(["-nobanner", "-accepteula", mount_point])
             .output()
         {
@@ -336,11 +396,21 @@ pub fn inspect_locking_processes(mount_point: &str) -> Vec<LockInfo> {
 }
 
 #[cfg(windows)]
-fn inspect_locks_via_restart_manager(mount_point: &str) -> Vec<LockInfo> {
+#[derive(Clone, Debug)]
+struct RmLockEntry {
+    info: LockInfo,
+    is_protected_app: bool,
+    start_time_low: u32,
+    start_time_high: u32,
+}
+
+#[cfg(windows)]
+fn inspect_rm_locks_detailed(mount_point: &str) -> Vec<RmLockEntry> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::RestartManager::{
-        RmEndSession, RmGetList, RmRegisterResources, RmStartSession, RM_PROCESS_INFO,
+        RmCritical, RmEndSession, RmGetList, RmRegisterResources, RmService, RmStartSession,
+        RM_PROCESS_INFO,
     };
 
     let mut found = Vec::new();
@@ -352,7 +422,6 @@ fn inspect_locks_via_restart_manager(mount_point: &str) -> Vec<LockInfo> {
             return found;
         }
 
-        // Collect up to 64 files on the volume root & 1st-level dirs to probe locks
         let mut wide_paths: Vec<Vec<u16>> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(mount_point) {
             for entry in entries.flatten().take(64) {
@@ -405,11 +474,18 @@ fn inspect_locks_via_restart_manager(mount_point: &str) -> Vec<LockInfo> {
                                 .position(|&c| c == 0)
                                 .unwrap_or(info.strAppName.len());
                             let name = String::from_utf16_lossy(&info.strAppName[..name_end]);
-                            found.push(LockInfo {
-                                pid: info.Process.dwProcessId,
-                                command: name,
-                                user: "Windows".to_string(),
-                                path: mount_point.to_string(),
+                            let protected = info.ApplicationType == RmCritical
+                                || info.ApplicationType == RmService;
+                            found.push(RmLockEntry {
+                                info: LockInfo {
+                                    pid: info.Process.dwProcessId,
+                                    command: name,
+                                    user: "Windows".to_string(),
+                                    path: mount_point.to_string(),
+                                },
+                                is_protected_app: protected,
+                                start_time_low: info.Process.ProcessStartTime.dwLowDateTime,
+                                start_time_high: info.Process.ProcessStartTime.dwHighDateTime,
                             });
                         }
                     }
@@ -423,6 +499,93 @@ fn inspect_locks_via_restart_manager(mount_point: &str) -> Vec<LockInfo> {
     found
 }
 
+#[cfg(windows)]
+fn inspect_locks_via_restart_manager(mount_point: &str) -> Vec<LockInfo> {
+    inspect_rm_locks_detailed(mount_point)
+        .into_iter()
+        .map(|e| e.info)
+        .collect()
+}
+
+fn is_protected_process_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "system"
+            | "registry"
+            | "idle"
+            | "smss.exe"
+            | "csrss.exe"
+            | "wininit.exe"
+            | "services.exe"
+            | "lsass.exe"
+            | "lsaiso.exe"
+            | "winlogon.exe"
+            | "svchost.exe"
+            | "dwm.exe"
+            | "sihost.exe"
+            | "fontdrvhost.exe"
+            | "msmpeng.exe"
+            | "securityhealthservice.exe"
+            | "explorer.exe"
+            | "unimount.exe"
+            | "unimountd.exe"
+            | "unimount-app.exe"
+    )
+}
+
+#[cfg(windows)]
+fn safe_terminate_locking_pid(
+    pid: u32,
+    expected_start: Option<(u32, u32)>,
+) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+
+    if pid <= 4 || pid == std::process::id() {
+        return false;
+    }
+
+    unsafe {
+        if !matches!(crate::engines::process_session_id(pid), Some(s) if s != 0) {
+            // Never kill Session 0 system services/daemons!
+            return false;
+        }
+
+        let handle = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            return false;
+        }
+
+        if let Some((exp_low, exp_high)) = expected_start {
+            let mut creation: FILETIME = std::mem::zeroed();
+            let mut exit_t: FILETIME = std::mem::zeroed();
+            let mut kernel_t: FILETIME = std::mem::zeroed();
+            let mut user_t: FILETIME = std::mem::zeroed();
+            let ok_times = GetProcessTimes(handle, &mut creation, &mut exit_t, &mut kernel_t, &mut user_t);
+            if ok_times == 0
+                || creation.dwLowDateTime != exp_low
+                || creation.dwHighDateTime != exp_high
+            {
+                // PID was recycled or could not verify start time — refuse kill!
+                CloseHandle(handle);
+                return false;
+            }
+        }
+
+        let killed = TerminateProcess(handle, 1) != 0;
+        CloseHandle(handle);
+        killed
+    }
+}
+
 pub fn kill_locks_and_eject(identifier: &str) -> Value {
     let Some(part) = find_partition(identifier, true) else {
         return json!({ "success": false, "message": format!("Partisi '{}' tidak ditemukan.", identifier) });
@@ -430,33 +593,48 @@ pub fn kill_locks_and_eject(identifier: &str) -> Value {
     if !part.mounted {
         return json!({ "success": true, "message": format!("{} sudah ter-unmount.", part.bsd_name) });
     }
-    if part.is_host_os_drive || part.mount_point.to_uppercase().starts_with("C:") {
+    if part.is_host_os_drive || extract_drive_root_letter(&part.mount_point) == Some('C') {
         return json!({ "success": false, "message": "Ditolak demi keamanan: Tidak boleh eject drive sistem aktif Windows (C:\\)." });
     }
 
     let mp = part.mount_point.clone();
     let locks = inspect_locking_processes(&mp);
+    #[cfg(windows)]
+    let rm_details = inspect_rm_locks_detailed(&mp);
     let my_pid = std::process::id();
     let mut killed = Vec::new();
 
     for l in &locks {
-        if l.pid <= 100 || l.pid == my_pid {
+        if l.pid <= 4 || l.pid == my_pid || is_protected_process_name(&l.command) {
             continue;
         }
-        let low = l.command.to_lowercase();
-        if matches!(
-            low.as_str(),
-            "system" | "csrss.exe" | "wininit.exe" | "services.exe" | "lsass.exe" | "explorer.exe"
-        ) {
-            continue;
-        }
-        if Command::new("taskkill.exe")
-            .args(["/PID", &l.pid.to_string(), "/F"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+
+        #[cfg(windows)]
         {
-            killed.push(format!("{} ({})", l.command, l.pid));
+            if let Some(rm) = rm_details.iter().find(|r| r.info.pid == l.pid) {
+                if rm.is_protected_app {
+                    log(
+                        "INFO",
+                        &format!(
+                            "[KILL-EJECT] Lewati proses sistem/service terlindungi {} (PID {})",
+                            l.command, l.pid
+                        ),
+                    );
+                    continue;
+                }
+                if safe_terminate_locking_pid(
+                    l.pid,
+                    Some((rm.start_time_low, rm.start_time_high)),
+                ) {
+                    killed.push(format!("{} ({})", l.command, l.pid));
+                }
+            } else if safe_terminate_locking_pid(l.pid, None) {
+                killed.push(format!("{} ({})", l.command, l.pid));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &killed;
         }
     }
 

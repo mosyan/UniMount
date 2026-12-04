@@ -2,7 +2,7 @@
 
 use crate::models::PartitionRule;
 
-pub const MIN_LISTABLE_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GB
+pub const MIN_LISTABLE_SIZE_BYTES: u64 = 64 * 1024 * 1024; // 64 MB (shows 512MB Linux /boot & USB drives while hiding tiny MSR)
 
 const GENERIC_GPT_NAMES: &[&str] = &[
     "",
@@ -115,26 +115,43 @@ pub fn meaningful_name(s: &str) -> bool {
 }
 
 pub fn sanitize_volume_name(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+    let mut out = String::with_capacity(s.len().min(64));
     let mut prev_space = false;
     for ch in s.trim().chars() {
+        if ch.is_control() {
+            continue;
+        }
         if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-            out.push('_');
+            if out.len() < 64 {
+                out.push('_');
+            }
             prev_space = false;
         } else if ch.is_whitespace() {
-            if !prev_space {
+            if !prev_space && out.len() < 64 {
                 out.push('_');
                 prev_space = true;
             }
-        } else {
+        } else if out.len() < 64 {
             out.push(ch);
             prev_space = false;
         }
     }
-    if out.is_empty() {
-        "Volume".to_string()
+    let trimmed = out.trim_matches(|c: char| c == '.' || c == ' ').replace("..", "_");
+    if trimmed.is_empty() {
+        return "Volume".to_string();
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let base_token = upper.split('.').next().unwrap_or("");
+    let is_reserved_dos = matches!(
+        base_token,
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    if is_reserved_dos {
+        format!("_{}", trimmed)
     } else {
-        out
+        trimmed
     }
 }
 
@@ -214,7 +231,7 @@ pub fn resolve_engine_badge(fs: &str, driver_used: Option<&str>, whpx_active: bo
     "WinFsp".to_string()
 }
 
-/// Find the first available Windows drive letter from E:..Z: (skipping C:, D: unless needed)
+/// Find the first available Windows drive letter from E:..Z: (trying D: if E..Z are all busy)
 pub fn pick_available_drive_letter(used_letters: &[char], preferred: Option<&str>) -> String {
     if let Some(pref) = preferred {
         if let Some(ch) = pref.trim().chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -223,12 +240,12 @@ pub fn pick_available_drive_letter(used_letters: &[char], preferred: Option<&str
             }
         }
     }
-    for letter in 'E'..='Z' {
+    for letter in ('E'..='Z').chain(std::iter::once('D')) {
         if !used_letters.contains(&letter) {
             return format!("{}:\\", letter);
         }
     }
-    "Z:\\".to_string()
+    String::new()
 }
 
 #[cfg(test)]

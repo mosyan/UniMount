@@ -48,6 +48,9 @@ fn fmt_bytes(bytes: u64) -> String {
 }
 
 fn api_call(action: &str, mut payload: Value, timeout_secs: u64) -> Value {
+    if !payload.is_object() {
+        payload = json!({});
+    }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("action".to_string(), json!(action));
     }
@@ -64,16 +67,102 @@ fn api_call(action: &str, mut payload: Value, timeout_secs: u64) -> Value {
         req = req.set("X-UniMount-Token", &tok);
     }
 
-    if let Ok(resp) = req.send_string(&payload.to_string()) {
-        if let Ok(text) = resp.into_string() {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+    match req.send_string(&payload.to_string()) {
+        Ok(resp) => {
+            if let Ok(text) = resp.into_string() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    return parsed;
+                }
+            }
+            json!({ "success": false, "message": "Invalid JSON response from UniMount service." })
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(&text) {
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.entry("http_status").or_insert(json!(code));
+                }
                 return parsed;
+            }
+            json!({
+                "success": false,
+                "http_status": code,
+                "message": format!("UniMount service rejected request (HTTP {}): {}", code, text.trim())
+            })
+        }
+        Err(ureq::Error::Transport(_)) => {
+            // Fallback to direct in-process core dispatcher when Windows Service is offline
+            handle_action(action, &payload)
+        }
+    }
+}
+
+fn init_windows_console() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            GetConsoleMode, GetStdHandle, SetConsoleCP, SetConsoleMode, SetConsoleOutputCP,
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let _ = SetConsoleOutputCP(65001);
+        let _ = SetConsoleCP(65001);
+        for handle_id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let h = GetStdHandle(handle_id);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                let mut mode = 0u32;
+                if GetConsoleMode(h, &mut mode) != 0 {
+                    let _ = SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+                }
             }
         }
     }
+}
 
-    // Fallback to direct in-process core dispatcher when Windows Service is offline
-    handle_action(action, &payload)
+fn resolve_abs_win_path(raw: &str) -> String {
+    let joined = {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(p)
+        } else {
+            p.to_path_buf()
+        }
+    };
+    let best = std::fs::canonicalize(&joined).unwrap_or(joined);
+    unimount_core::security::strip_verbatim_prefix(&best.to_string_lossy())
+}
+
+fn positional_args<'a>(args: &'a [String], value_flags: &[&str]) -> Vec<&'a String> {
+    let mut out = Vec::new();
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if value_flags.iter().any(|f| *f == a.as_str()) {
+            skip_next = true;
+            continue;
+        }
+        if a.starts_with('-') {
+            continue;
+        }
+        out.push(a);
+    }
+    out
+}
+
+fn parse_bool_flag(val: &str, flag: &str) -> Result<bool, i32> {
+    match val.to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Ok(true),
+        "off" | "false" | "0" | "no" => Ok(false),
+        _ => {
+            eprintln!("Invalid value '{}' for {}. Expected: on | off | true | false", val, flag);
+            Err(EXIT_INVALID_ARGS)
+        }
+    }
 }
 
 fn resolve_partition<'a>(state: &'a Value, query: &str) -> Option<&'a Value> {
@@ -109,9 +198,17 @@ fn emit_result(opts: &GlobalOpts, res: &Value, ok_exit: i32) -> i32 {
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or(if ok { "Done." } else { "Failed." });
-        println!("{} {}", prefix, msg);
-    } else if let Some(mp) = res.get("mount_point").and_then(|v| v.as_str()) {
-        println!("{}", mp);
+        if ok {
+            println!("{} {}", prefix, msg);
+        } else {
+            eprintln!("{} {}", prefix, msg);
+        }
+    } else if ok {
+        if let Some(mp) = res.get("mount_point").and_then(|v| v.as_str()) {
+            println!("{}", mp);
+        }
+    } else if let Some(msg) = res.get("message").and_then(|v| v.as_str()) {
+        eprintln!("{}", msg);
     }
 
     if ok {
@@ -219,8 +316,9 @@ Created by Mochamad Syaiful Anwar (https://mosyans.web.id)\n\n\
   bench <id>                    Run Quick I/O Speed Benchmark (64MB Seq Write/Read)\n\
   profile [normal|forensic|minimalist]  View or switch active Mount Profile\n\
   debug-bundle                  Export logs, engine versions & status to .zip on Desktop\n\
-  rule ls | rule set <id> [flags]       Manage Per-UUID rules (--boot, --policy, --label, --icon, --symlink, --ignore, --junk, --fsck)\n\
+  rule ls | rule set <id> [flags]       Manage Per-UUID rules (--boot, --policy, --label, --drive-letter, --icon, --symlink, --ignore, --junk, --fsck)\n\
   guard [--boot --shutdown --junk]      View or set global safety guard toggles\n\
+  disable-fast-startup                  Disable Windows Fast Startup (HiberbootEnabled=0) for safe multi-boot\n\
   logs [--tail N] [-f|--follow]         View or stream unimountd.log\n\
   engines | setup                       Show engine status or run Windows driver setup\n\
   completions <powershell|bash|zsh|fish> Print shell completion script\n\
@@ -248,6 +346,7 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn main() {
+    init_windows_console();
     let mut raw_args: Vec<String> = std::env::args().skip(1).collect();
 
     let mut json_mode = false;
@@ -481,7 +580,8 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
         }
 
         "mount" => {
-            let Some(target) = args.first() else {
+            let pos = positional_args(args, &[]);
+            let Some(target) = pos.first().copied() else {
                 eprintln!("Usage: unimount mount <id> [--rw | --ro]");
                 return EXIT_INVALID_ARGS;
             };
@@ -505,7 +605,8 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
         }
 
         "unmount" | "eject" => {
-            let Some(target) = args.first() else {
+            let pos = positional_args(args, &[]);
+            let Some(target) = pos.first().copied() else {
                 eprintln!("Usage: unimount unmount <id> [--force]");
                 return EXIT_INVALID_ARGS;
             };
@@ -538,10 +639,11 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
             let mp = resolve_partition(&st, target)
                 .and_then(|p| p["mount_point"].as_str())
                 .unwrap_or(target.as_str());
-            if mp.is_empty() || !Path::new(mp).exists() {
-                eprintln!("{}", opts.color("31", &format!("Volume '{}' is not mounted.", target)));
+            if mp.is_empty() || mp.starts_with("\\\\") || !Path::new(mp).is_dir() {
+                eprintln!("{}", opts.color("31", &format!("Volume '{}' is not a valid mounted directory or drive.", target)));
                 return EXIT_ERROR;
             }
+            let _ = api_call("open_explorer", json!({ "mount_point": mp }), 15);
             #[cfg(windows)]
             {
                 let _ = Command::new("explorer.exe").arg(mp).spawn();
@@ -756,14 +858,20 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                 String::new()
             };
 
+            let abs_target = if Path::new(target).is_file() {
+                Some(resolve_abs_win_path(target))
+            } else {
+                None
+            };
             let st = api_call("status", json!({}), 35);
-            let part = if Path::new(target).is_file() {
+            let part = if abs_target.is_some() {
                 None
             } else {
                 resolve_partition(&st, target)
             };
-            let real_target = part
-                .and_then(|p| p["gpt_uuid"].as_str())
+            let real_target = abs_target
+                .as_deref()
+                .or_else(|| part.and_then(|p| p["gpt_uuid"].as_str()))
                 .unwrap_or(target.as_str());
             let enc_type = if explicit_type.is_empty() {
                 part.and_then(|p| p["encryption_type"].as_str()).unwrap_or("")
@@ -790,15 +898,14 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
             let rest = if args.len() > 1 { &args[1..] } else { &[] };
             match sub {
                 "mount" => {
-                    let Some(file) = rest.first() else {
+                    let pos = positional_args(rest, &[]);
+                    let Some(file) = pos.first().copied() else {
                         eprintln!("Usage: unimount image mount <file> [--rw | --ro | --overlay]");
                         return EXIT_INVALID_ARGS;
                     };
                     let overlay = rest.iter().any(|a| a == "--overlay" || a == "--cow");
                     let mode = if rest.iter().any(|a| a == "--rw") { "rw" } else { "ro" };
-                    let abs = std::fs::canonicalize(file)
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| file.clone());
+                    let abs = resolve_abs_win_path(file);
                     let res = if overlay {
                         api_call("mount_image_overlay", json!({ "file_path": abs }), 90)
                     } else {
@@ -807,8 +914,9 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                     emit_result(opts, &res, EXIT_OK)
                 }
                 "unmount" | "detach" => {
-                    let Some(target) = rest.first() else {
-                        eprintln!("Usage: unimount image unmount <id | mount_point | filename> [--discard | --commit]");
+                    let pos = positional_args(rest, &[]);
+                    let Some(target) = pos.first().copied() else {
+                        eprintln!("Usage: unimount image unmount <id|mount_point|filename> [--discard | --commit]");
                         return EXIT_INVALID_ARGS;
                     };
                     let oa = if rest.iter().any(|a| a == "--commit") { "commit" } else { "discard" };
@@ -816,11 +924,13 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                     emit_result(opts, &res, EXIT_OK)
                 }
                 "inspect" => {
-                    let Some(file) = rest.first() else {
+                    let pos = positional_args(rest, &[]);
+                    let Some(file) = pos.first().copied() else {
                         eprintln!("Usage: unimount image inspect <file>");
                         return EXIT_INVALID_ARGS;
                     };
-                    let res = api_call("inspect_image", json!({ "file_path": file }), 60);
+                    let abs = resolve_abs_win_path(file);
+                    let res = api_call("inspect_image", json!({ "file_path": abs }), 60);
                     if opts.json_mode {
                         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                     } else if res["success"] == true {
@@ -831,18 +941,22 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                     if res["success"] == true { EXIT_OK } else { EXIT_ERROR }
                 }
                 "convert" => {
-                    let Some(file) = rest.first() else {
-                        eprintln!("Usage: unimount image convert <file> --to <qcow2|raw|vmdk|vdi|vhdx|vhd> [-o <output>]");
+                    let pos = positional_args(rest, &["--to", "-o"]);
+                    let Some(file) = pos.first().copied() else {
+                        eprintln!("Usage: unimount image convert <file> --to <qcow2|raw|vmdk|vdi|vhdx|vhd|iso> [-o <output>]");
                         return EXIT_INVALID_ARGS;
                     };
                     let Some(to_fmt) = flag_value(rest, "--to") else {
-                        eprintln!("Usage: unimount image convert <file> --to <qcow2|raw|vmdk|vdi|vhdx|vhd> [-o <output>]");
+                        eprintln!("Usage: unimount image convert <file> --to <qcow2|raw|vmdk|vdi|vhdx|vhd|iso> [-o <output>]");
                         return EXIT_INVALID_ARGS;
                     };
-                    let out_path = flag_value(rest, "-o").unwrap_or_default();
+                    let abs = resolve_abs_win_path(file);
+                    let out_path = flag_value(rest, "-o")
+                        .map(|p| resolve_abs_win_path(&p))
+                        .unwrap_or_default();
                     let res = api_call(
                         "convert_image",
-                        json!({ "file_path": file, "target_format": to_fmt, "output_path": out_path }),
+                        json!({ "file_path": abs, "target_format": to_fmt, "output_path": out_path }),
                         180,
                     );
                     emit_result(opts, &res, EXIT_OK)
@@ -963,18 +1077,23 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                 }
                 "set" => {
                     let Some(target) = args.get(1) else {
-                        eprintln!("Usage: unimount rule set <id> [--boot on|off] [--policy rw|ro|ask|ignore] [--label NAME] [--icon ICON] [--symlink PATH]");
+                        eprintln!("Usage: unimount rule set <id> [--boot on|off] [--policy rw|ro|ask|ignore] [--label NAME] [--drive-letter E:|auto] [--icon ICON] [--symlink PATH]");
                         return EXIT_INVALID_ARGS;
                     };
                     let Some(part) = resolve_partition(&st, target) else {
                         eprintln!("{}", opts.color("31", &format!("Partition '{}' not found.", target)));
                         return EXIT_ERROR;
                     };
+                    if part["is_host_os_drive"].as_bool() == Some(true) {
+                        eprintln!("{}", opts.color("31", "Host OS system partition cannot be modified by per-UUID mount rules."));
+                        return EXIT_ERROR;
+                    }
                     let mut rule = part["rule"].clone();
                     let uuid = part["gpt_uuid"].as_str().unwrap_or(target).to_string();
                     let rest = &args[2..];
                     let mut i = 0;
                     let mut naming_explicit = false;
+                    let mut pending_symlink: Option<String> = None;
                     while i < rest.len() {
                         let flag = rest[i].as_str();
                         let Some(val) = rest.get(i + 1).map(|s| s.as_str()) else {
@@ -982,9 +1101,11 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                             return EXIT_INVALID_ARGS;
                         };
                         i += 2;
-                        let on = val == "on" || val == "true";
                         match flag {
-                            "--boot" => rule["auto_mount_boot"] = json!(on),
+                            "--boot" => {
+                                let Ok(on) = parse_bool_flag(val, flag) else { return EXIT_INVALID_ARGS; };
+                                rule["auto_mount_boot"] = json!(on);
+                            }
                             "--mode" | "--policy" => match val {
                                 "ignore" => {
                                     rule["ignored"] = json!(true);
@@ -1015,11 +1136,38 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                                     rule["naming_mode"] = json!("custom");
                                 }
                             }
+                            "--drive-letter" => {
+                                let cleaned = val.trim();
+                                if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("auto") {
+                                    rule["drive_letter"] = Value::Null;
+                                } else if let Some(letter) = unimount_core::security::extract_drive_root_letter(cleaned) {
+                                    if matches!(letter, 'A' | 'B' | 'C') {
+                                        eprintln!("Drive letter {}: is reserved and cannot be assigned.", letter);
+                                        return EXIT_INVALID_ARGS;
+                                    }
+                                    rule["drive_letter"] = json!(format!("{}:", letter));
+                                } else {
+                                    eprintln!("Invalid drive letter '{}'. Use e.g. E: or auto", val);
+                                    return EXIT_INVALID_ARGS;
+                                }
+                            }
                             "--icon" => rule["custom_icon"] = json!(val),
-                            "--symlink" => rule["symlink_path"] = json!(val),
-                            "--ignore" => rule["ignored"] = json!(on),
-                            "--junk" => rule["anti_macos_junk"] = json!(on),
-                            "--fsck" => rule["run_fsck_premount"] = json!(on),
+                            "--symlink" => {
+                                rule["symlink_path"] = json!(val);
+                                pending_symlink = Some(val.to_string());
+                            }
+                            "--ignore" => {
+                                let Ok(on) = parse_bool_flag(val, flag) else { return EXIT_INVALID_ARGS; };
+                                rule["ignored"] = json!(on);
+                            }
+                            "--junk" => {
+                                let Ok(on) = parse_bool_flag(val, flag) else { return EXIT_INVALID_ARGS; };
+                                rule["anti_macos_junk"] = json!(on);
+                            }
+                            "--fsck" => {
+                                let Ok(on) = parse_bool_flag(val, flag) else { return EXIT_INVALID_ARGS; };
+                                rule["run_fsck_premount"] = json!(on);
+                            }
                             _ => {
                                 eprintln!("Unknown flag: {}", flag);
                                 return EXIT_INVALID_ARGS;
@@ -1027,6 +1175,15 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                         }
                     }
                     let res = api_call("save_rule", json!({ "gpt_uuid": uuid, "rule": rule }), 35);
+                    if res["success"] != true {
+                        return emit_result(opts, &res, EXIT_OK);
+                    }
+                    if let Some(sym) = pending_symlink {
+                        let sym_res = api_call("set_symlink_pin", json!({ "gpt_uuid": uuid, "symlink_path": sym }), 35);
+                        if sym_res["success"] != true {
+                            return emit_result(opts, &sym_res, EXIT_OK);
+                        }
+                    }
                     emit_result(opts, &res, EXIT_OK)
                 }
                 _ => {
@@ -1058,7 +1215,7 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                     return EXIT_INVALID_ARGS;
                 };
                 i += 2;
-                let on = val == "on" || val == "true";
+                let Ok(on) = parse_bool_flag(val, flag) else { return EXIT_INVALID_ARGS; };
                 match flag {
                     "--boot" => g["auto_mount_on_boot"] = json!(on),
                     "--shutdown" => g["safe_unmount_on_shutdown"] = json!(on),
@@ -1074,6 +1231,11 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                 }
             }
             let res = api_call("save_global", json!({ "global_settings": g }), 35);
+            emit_result(opts, &res, EXIT_OK)
+        }
+
+        "disable-fast-startup" => {
+            let res = api_call("disable_fast_startup", json!({}), 35);
             emit_result(opts, &res, EXIT_OK)
         }
 

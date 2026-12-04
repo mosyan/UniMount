@@ -4,6 +4,8 @@ let currentState = null;
 let currentTabId = 'disks';
 let _lastSeenEventId = null;
 let _pendingCallbacks = {};
+let _refreshInFlight = false;
+let _rulesDirty = false;
 const _expandedMetaIds = new Set();
 const _renderCache = {};
 
@@ -183,23 +185,29 @@ async function callApi(action, payload = {}) {
 }
 
 async function refreshStatus() {
-  if (IS_TAURI) {
-    try {
-      const data = await window.__TAURI__.core.invoke('api_call', { action: 'status', payload: {} });
-      if (data && data.success) {
-        window.__UNIMOUNT_RECEIVE_STATE__(data);
+  if (_refreshInFlight) return;
+  _refreshInFlight = true;
+  try {
+    if (IS_TAURI) {
+      try {
+        const data = await window.__TAURI__.core.invoke('api_call', { action: 'status', payload: {} });
+        if (data && data.success) {
+          window.__UNIMOUNT_RECEIVE_STATE__(data);
+        }
+      } catch (e) {
+        console.error('UniMount Tauri status refresh failed:', e);
       }
-    } catch (e) {
-      console.error('UniMount Tauri status refresh failed:', e);
+      return;
     }
-    return;
+    const oldScript = document.getElementById('liveStateLoader');
+    if (oldScript) oldScript.remove();
+    const s = document.createElement('script');
+    s.id = 'liveStateLoader';
+    s.src = 'live_state.js?t=' + Date.now();
+    document.body.appendChild(s);
+  } finally {
+    _refreshInFlight = false;
   }
-  const oldScript = document.getElementById('liveStateLoader');
-  if (oldScript) oldScript.remove();
-  const s = document.createElement('script');
-  s.id = 'liveStateLoader';
-  s.src = 'live_state.js?t=' + Date.now();
-  document.body.appendChild(s);
 }
 
 function renderHeaderStatus(data) {
@@ -428,7 +436,12 @@ function renderPartitions(data) {
   const hiddenCount = allParts.length - parts.length;
   if (!hasStateChanged('partitions', { parts, hiddenCount, activeProfile, ufs: data.engines?.ufs_engine?.rw_capable, expanded: [..._expandedMetaIds] })) return;
   if (parts.length === 0) {
-    list.innerHTML = `<div class="empty-card">${hiddenCount > 0 ? `${hiddenCount} partition(s) hidden by Per-UUID Rules.` : t('no_partitions')}</div>`;
+    const emptyMsg = hiddenCount > 0
+      ? `${hiddenCount} partition(s) hidden by Per-UUID Rules.`
+      : (isWindowsPlatform(data)
+        ? (currentLang === 'id' ? 'Tidak ada partisi eksternal / non-sistem yang terdeteksi.' : 'No external or non-system partitions detected.')
+        : t('no_partitions'));
+    list.innerHTML = `<div class="empty-card">${emptyMsg}</div>`;
     return;
   }
 
@@ -604,10 +617,10 @@ function renderPartitions(data) {
 
         <button class="part-details-toggle" onclick="toggleMetaPanel('${escapeJsAttr(p.gpt_uuid)}')">
           <span>${t('meta_details_toggle')}</span>
-          <span id="meta_arrow_${p.gpt_uuid}">${isMetaOpen ? '▴' : '▾'}</span>
+          <span id="meta_arrow_${escapeHtml(p.gpt_uuid)}">${isMetaOpen ? '▴' : '▾'}</span>
         </button>
 
-        <div class="part-meta-panel ${isMetaOpen ? 'open' : ''}" id="meta_${p.gpt_uuid}">
+        <div class="part-meta-panel ${isMetaOpen ? 'open' : ''}" id="meta_${escapeHtml(p.gpt_uuid)}">
           <div class="meta-row">
             <span class="meta-label">${t('meta_target_mount')}</span>
             <span class="meta-val mono">${escapeHtml(p.target_mount_point)}</span>
@@ -628,10 +641,11 @@ function renderPartitions(data) {
             <span class="meta-label">${t('meta_gpt_uuid')}</span>
             <button class="copy-uuid-btn" onclick="copyGptUuid('${escapeJsAttr(p.gpt_uuid)}')" title="Click to copy UUID">${escapeHtml(p.gpt_uuid)}</button>
           </div>
+          ${isHostOs ? '' : `
           <div class="meta-row">
             <span class="meta-label">Symlink Pin</span>
             <button class="copy-uuid-btn" onclick="editSymlinkPin('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(rule.symlink_path || '')}')">${escapeHtml(rule.symlink_path || (isWindowsPlatform(data) ? 'Set C:\\mnt\\... (optional)' : 'Set ~/mnt/... (optional)'))}</button>
-          </div>
+          </div>`}
         </div>
 
         <div class="part-actions">
@@ -654,15 +668,35 @@ function toggleCustomNameInput(uid) {
 function renderRules(data) {
   const container = document.getElementById('rulesContainer');
   if (!container) return;
-  if (currentTabId === 'rules' && document.activeElement && container.contains(document.activeElement)) {
+  if (currentTabId === 'rules' && (_rulesDirty || (document.activeElement && container.contains(document.activeElement)))) {
     return;
   }
   const parts = (data.partitions || []).filter(p => !p.is_host_os_drive);
   const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
+  const isWin = isWindowsPlatform(data);
+  if (!hasStateChanged('rules', {
+    parts: parts.map(p => ({ u: p.gpt_uuid, n: p.resolved_name, fs: p.filesystem, r: p.rule })),
+    ufsRwCapable,
+    isWin
+  })) {
+    return;
+  }
+
+  const namingLabel = isWin
+    ? (currentLang === 'id' ? 'Mode Label Volume di File Explorer' : 'Volume Naming Mode in File Explorer')
+    : t('rule_naming_mode');
+  const antiJunkLabel = isWin
+    ? (currentLang === 'id' ? 'Aktifkan Proteksi Anti-Sampah Windows (Thumbs.db & desktop.ini)' : 'Enable Anti-Windows Junk Protection (Thumbs.db & desktop.ini)')
+    : t('rule_anti_junk');
+  const defaultDiskLabel = isWin
+    ? (currentLang === 'id' ? 'Ikon Disk Default Sistem' : 'Default System Disk')
+    : 'Default macOS Disk';
 
   container.innerHTML = parts.map(p => {
     const r = p.rule || {};
     const uid = p.gpt_uuid;
+    const uidEsc = escapeHtml(uid);
+    const uidJs = escapeJsAttr(uid);
     const isLinux = ['ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem);
     const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
     const namingMode = r.naming_mode || 'auto_gparted';
@@ -675,7 +709,7 @@ function renderRules(data) {
             <strong>${escapeHtml(p.resolved_name)}</strong>
             <span class="part-bsd">${escapeHtml(formatDevicePath(p.bsd_name, data))}</span>
           </div>
-          <span class="rule-uuid-tag">UUID: ${escapeHtml(uid)}</span>
+          <span class="rule-uuid-tag">UUID: ${uidEsc}</span>
         </div>
 
         <div class="settings-rows">
@@ -684,7 +718,7 @@ function renderRules(data) {
               <strong>${t('rule_auto_mount_boot')}</strong>
             </div>
             <div class="switch-wrap">
-              <input type="checkbox" id="boot_${uid}" ${r.auto_mount_boot !== false ? 'checked' : ''}>
+              <input type="checkbox" id="boot_${uidEsc}" ${r.auto_mount_boot !== false ? 'checked' : ''}>
               <span class="switch-slider"></span>
             </div>
           </label>
@@ -693,7 +727,7 @@ function renderRules(data) {
             <div class="setting-label">
               <strong>${t('rule_mount_mode')}</strong>
             </div>
-            <select class="ui-select" id="mode_${uid}">
+            <select class="ui-select" id="mode_${uidEsc}">
               ${isUfsLocked ? `
               <option value="ro" selected>${t('rule_mode_ro')}</option>
               ` : `
@@ -705,9 +739,9 @@ function renderRules(data) {
 
           <div class="setting-row">
             <div class="setting-label">
-              <strong>${t('rule_naming_mode')}</strong>
+              <strong>${namingLabel}</strong>
             </div>
-            <select class="ui-select" id="naming_${uid}" onchange="toggleCustomNameInput('${uid}')">
+            <select class="ui-select" id="naming_${uidEsc}" onchange="toggleCustomNameInput('${uidJs}')">
               <option value="auto_gparted" ${namingMode === 'auto_gparted' ? 'selected' : ''}>${t('rule_naming_auto')}</option>
               <option value="custom" ${namingMode === 'custom' ? 'selected' : ''}>${t('rule_naming_custom')}</option>
             </select>
@@ -718,16 +752,16 @@ function renderRules(data) {
               <strong>${t('rule_custom_name')}</strong>
               <span>${t('rule_custom_name_hint')}</span>
             </div>
-            <input type="text" class="ui-input" id="cname_${uid}" placeholder="e.g. WINDOWS_11 / FREEBSD" value="${escapeHtml(r.custom_name || '')}" style="width:220px;" ${namingMode !== 'custom' ? 'disabled' : ''}>
+            <input type="text" class="ui-input" id="cname_${uidEsc}" placeholder="e.g. WINDOWS_11 / FREEBSD" value="${escapeHtml(r.custom_name || '')}" style="width:220px;" ${namingMode !== 'custom' ? 'disabled' : ''}>
           </div>
 
-          ${isWindowsPlatform(data) ? `
+          ${isWin ? `
           <div class="setting-row">
             <div class="setting-label">
               <strong>Preferred Drive Letter</strong>
               <span>Assign a fixed Windows drive letter (Auto or E:–Z:)</span>
             </div>
-            <select class="ui-select" id="dletter_${uid}">
+            <select class="ui-select" id="dletter_${uidEsc}">
               <option value="" ${!r.drive_letter ? 'selected' : ''}>Auto (Next Available)</option>
               ${'EFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l => `<option value="${l}:" ${(r.drive_letter || '').toUpperCase().startsWith(l) ? 'selected' : ''}>${l}:\\</option>`).join('')}
             </select>
@@ -735,10 +769,10 @@ function renderRules(data) {
 
           <label class="toggle-row">
             <div class="toggle-row-text">
-              <strong>${t('rule_anti_junk')}</strong>
+              <strong>${antiJunkLabel}</strong>
             </div>
             <div class="switch-wrap">
-              <input type="checkbox" id="junk_${uid}" ${r.anti_macos_junk !== false ? 'checked' : ''}>
+              <input type="checkbox" id="junk_${uidEsc}" ${r.anti_macos_junk !== false ? 'checked' : ''}>
               <span class="switch-slider"></span>
             </div>
           </label>
@@ -747,13 +781,13 @@ function renderRules(data) {
             <div class="setting-label">
               <strong>${t('rule_custom_icon')}</strong>
             </div>
-            <select class="ui-select" id="icon_${uid}">
+            <select class="ui-select" id="icon_${uidEsc}">
               <option value="auto" ${(r.custom_icon || 'auto') === 'auto' ? 'selected' : ''}>Auto (Match OS / Filesystem)</option>
               <option value="windows" ${r.custom_icon === 'windows' ? 'selected' : ''}>Windows Emblem</option>
               <option value="linux" ${r.custom_icon === 'linux' ? 'selected' : ''}>Linux Tux</option>
               <option value="freebsd" ${r.custom_icon === 'freebsd' ? 'selected' : ''}>FreeBSD Daemon</option>
               <option value="haiku" ${r.custom_icon === 'haiku' ? 'selected' : ''}>Haiku Leaf</option>
-              <option value="none" ${r.custom_icon === 'none' ? 'selected' : ''}>Default macOS Disk</option>
+              <option value="none" ${r.custom_icon === 'none' ? 'selected' : ''}>${defaultDiskLabel}</option>
             </select>
           </div>
 
@@ -762,7 +796,7 @@ function renderRules(data) {
               <strong>${t('rule_ignore_part')}</strong>
             </div>
             <div class="switch-wrap">
-              <input type="checkbox" id="ignore_${uid}" ${r.ignored === true ? 'checked' : ''}>
+              <input type="checkbox" id="ignore_${uidEsc}" ${r.ignored === true ? 'checked' : ''}>
               <span class="switch-slider"></span>
             </div>
           </label>
@@ -775,17 +809,17 @@ function renderRules(data) {
             </div>
             <div class="linux-inline-controls">
               <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-                <input type="checkbox" id="fsck_${uid}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck
+                <input type="checkbox" id="fsck_${uidEsc}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck
               </label>
-              <input type="number" class="ui-input" id="uid_${uid}" value="${r.linux_uid || 1000}" style="width:74px;" title="Linux UID">
-              <input type="number" class="ui-input" id="gid_${uid}" value="${r.linux_gid || 1000}" style="width:74px;" title="Linux GID">
+              <input type="number" class="ui-input" id="uid_${uidEsc}" value="${r.linux_uid || 1000}" style="width:74px;" title="Linux UID">
+              <input type="number" class="ui-input" id="gid_${uidEsc}" value="${r.linux_gid || 1000}" style="width:74px;" title="Linux GID">
             </div>
           </div>
           ` : ''}
         </div>
 
         <div class="rule-card-footer">
-          <button class="btn btn-primary" onclick="savePartitionRule('${escapeJsAttr(uid)}', '${escapeJsAttr(p.filesystem)}')">${t('btn_save_rule')}</button>
+          <button class="btn btn-primary" onclick="savePartitionRule('${uidJs}', '${escapeJsAttr(p.filesystem)}')">${t('btn_save_rule')}</button>
         </div>
       </div>
     `;
@@ -967,10 +1001,13 @@ function filterLogs() {
 
 function renderGuardAndLogs(data) {
   const g = (data.config && data.config.global_settings) || {};
-  if (hasStateChanged('guard', g)) {
+  const isWin = isWindowsPlatform(data);
+  if (hasStateChanged('guard', { g, isWin })) {
     document.getElementById('chkBootMount').checked = g.auto_mount_on_boot !== false;
     document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
-    document.getElementById('chkAntiJunk').checked = g.anti_macos_junk !== false;
+    document.getElementById('chkAntiJunk').checked = isWin
+      ? (g.anti_windows_junk !== false && g.anti_macos_junk !== false)
+      : (g.anti_macos_junk !== false);
   }
 
   const logs = data.recent_logs || [];
@@ -1101,43 +1138,68 @@ async function killLocksAndEject(id, bsd) {
 }
 
 async function openFinder(mp) {
-  if (IS_TAURI) {
-    await window.__TAURI__.core.invoke('open_in_explorer', { path: mp }).catch(() => {});
+  if (!mp) {
+    showToast('Mount point unavailable.');
     return;
   }
-  await callApi('open_finder', { mount_point: mp });
+  if (IS_TAURI) {
+    try {
+      await window.__TAURI__.core.invoke('open_in_explorer', { path: mp });
+    } catch (e) {
+      showToast(String(e || 'Failed to open path in Explorer.'));
+    }
+    return;
+  }
+  const res = await callApi('open_finder', { mount_point: mp });
+  if (res && !res.success && res.message) {
+    showToast(res.message);
+  }
 }
 
 async function savePartitionRule(gpt_uuid, filesystem) {
+  const existingPart = (currentState?.partitions || []).find(p => p.gpt_uuid === gpt_uuid);
+  const prev = (existingPart && existingPart.rule) || {};
+  const modeVal = document.getElementById('mode_' + gpt_uuid).value;
+  const uidRaw = document.getElementById('uid_' + gpt_uuid) ? parseInt(document.getElementById('uid_' + gpt_uuid).value, 10) : 1000;
+  const gidRaw = document.getElementById('gid_' + gpt_uuid) ? parseInt(document.getElementById('gid_' + gpt_uuid).value, 10) : 1000;
+
   const rule = {
+    ...prev,
     gpt_uuid,
     filesystem,
     enabled: true,
     auto_mount_boot: document.getElementById('boot_' + gpt_uuid).checked,
-    mount_mode: document.getElementById('mode_' + gpt_uuid).value,
+    mount_mode: modeVal,
+    auto_mount_policy: prev.auto_mount_policy && prev.auto_mount_policy === 'ask' ? 'ask' : modeVal,
     naming_mode: document.getElementById('naming_' + gpt_uuid).value,
     custom_name: document.getElementById('cname_' + gpt_uuid).value.trim(),
-    drive_letter: document.getElementById('dletter_' + gpt_uuid) ? (document.getElementById('dletter_' + gpt_uuid).value || null) : null,
+    drive_letter: document.getElementById('dletter_' + gpt_uuid) ? (document.getElementById('dletter_' + gpt_uuid).value || null) : (prev.drive_letter ?? null),
     safe_ro_fallback: true,
     anti_macos_junk: document.getElementById('junk_' + gpt_uuid).checked,
     custom_icon: document.getElementById('icon_' + gpt_uuid) ? document.getElementById('icon_' + gpt_uuid).value : 'auto',
     ignored: document.getElementById('ignore_' + gpt_uuid) ? document.getElementById('ignore_' + gpt_uuid).checked : false,
     run_fsck_premount: document.getElementById('fsck_' + gpt_uuid) ? document.getElementById('fsck_' + gpt_uuid).checked : false,
-    linux_uid: document.getElementById('uid_' + gpt_uuid) ? parseInt(document.getElementById('uid_' + gpt_uuid).value, 10) : 1000,
-    linux_gid: document.getElementById('gid_' + gpt_uuid) ? parseInt(document.getElementById('gid_' + gpt_uuid).value, 10) : 1000
+    linux_uid: Number.isFinite(uidRaw) ? uidRaw : 1000,
+    linux_gid: Number.isFinite(gidRaw) ? gidRaw : 1000,
+    write_blocker: Boolean(prev.write_blocker),
+    symlink_path: prev.symlink_path || null,
+    notes: prev.notes || ''
   };
 
+  _rulesDirty = false;
   const res = await callApi('save_rule', { gpt_uuid, rule });
   showToast(res.message || 'Rule saved!');
   await refreshStatus();
 }
 
 async function saveGlobalToggles() {
+  const antiJunk = document.getElementById('chkAntiJunk').checked;
   const global_settings = {
     auto_mount_on_boot: document.getElementById('chkBootMount').checked,
     safe_unmount_on_shutdown: document.getElementById('chkShutdownUnmount').checked,
-    anti_macos_junk: document.getElementById('chkAntiJunk').checked,
-    disable_spotlight_indexing: document.getElementById('chkAntiJunk').checked
+    anti_macos_junk: antiJunk,
+    anti_windows_junk: antiJunk,
+    disable_spotlight_indexing: antiJunk
   };
   const res = await callApi('save_global', { global_settings });
   showToast(res.message || 'Global settings saved!');
@@ -1194,13 +1256,33 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeModal();
 });
 
-window.addEventListener('DOMContentLoaded', () => {
+window.addEventListener('DOMContentLoaded', async () => {
   initTheme();
   const savedLang = localStorage.getItem('unimount_lang') || 'en';
   setLanguage(savedLang);
   switchTab('disks');
-  refreshStatus();
-  setInterval(refreshStatus, 10000);
+  const rulesContainer = document.getElementById('rulesContainer');
+  if (rulesContainer) {
+    rulesContainer.addEventListener('input', () => { _rulesDirty = true; });
+    rulesContainer.addEventListener('change', () => { _rulesDirty = true; });
+  }
+  await refreshStatus();
+  setInterval(() => {
+    if (!document.hidden) refreshStatus();
+  }, 10000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStatus();
+  });
+  if (IS_TAURI) {
+    try {
+      const initialArg = await window.__TAURI__.core.invoke('take_initial_file_arg');
+      if (initialArg) {
+        switchTab('images');
+        onImageFileSelected(initialArg);
+        await mountSelectedImage();
+      }
+    } catch (_) {}
+  }
 });
 
 // ============================================================================
@@ -1313,7 +1395,7 @@ async function mountSelectedImage() {
   if (res.success) {
     showToast(res.message || 'Image mounted!');
   } else if (res.requires_password) {
-    openUnlockModal(filePath, filePath.split('/').pop(), res.encryption_type || 'veracrypt');
+    openUnlockModal(filePath, filePath.split(/[/\\]/).pop(), res.encryption_type || 'veracrypt');
     return;
   } else {
     openModal('Mount Image / Archive', 'INFO', 'warn', `<p>${escapeHtml(res.message || 'Unable to mount file.')}</p>`);
@@ -1323,14 +1405,15 @@ async function mountSelectedImage() {
 
 async function unmountImage(id, isOverlay = false) {
   if (isOverlay) {
+    const isForensic = currentState?.mount_profile === 'forensic';
     openModal(
       'Unmount CoW Overlay',
       'COPY-ON-WRITE',
       'warn',
-      `<p>Image ini di-mount dengan <strong>Temporary Writable Overlay</strong>. Pilih apa yang harus dilakukan pada perubahan Anda:</p>
+      `<p>Image ini di-mount dengan <strong>Temporary Writable Overlay</strong>. Pilih apa yang harus dilakukan pada perubahan Anda:${isForensic ? '<br><span style="color:var(--accent-amber);">Forensic / Safe Mode aktif — opsi Commit dinonaktifkan agar file asli tetap utuh (0-bit intact).</span>' : ''}</p>
        <div style="display:flex;gap:10px;margin-top:14px;">
          <button class="btn btn-secondary" onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'discard')">🗑 Discard Changes (File Asli Utuh)</button>
-         <button class="btn btn-primary" onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'commit')">💾 Commit ke File Asli</button>
+         <button class="btn btn-primary" ${isForensic ? 'disabled title="Disabled in Forensic Mode"' : ''} onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'commit')">💾 Commit ke File Asli</button>
        </div>`
     );
     return;
@@ -1354,7 +1437,13 @@ function renderImagesTab(data) {
   const recentEl = document.getElementById('recentImagesList');
   const matrixEl = document.getElementById('imageFormatsMatrix');
   if (!listEl || !matrixEl) return;
-  if (!hasStateChanged('images', { mounted: data.mounted_images || [], recent: data.recent_images || [], ie: data.image_engines || {} })) return;
+  if (!hasStateChanged('images', {
+    mounted: data.mounted_images || [],
+    recent: data.recent_images || [],
+    ie: data.image_engines || {},
+    profile: data.mount_profile || 'normal',
+    isWin: isWindowsPlatform(data)
+  })) return;
 
   if (recentEl) {
     const recents = data.recent_images || [];

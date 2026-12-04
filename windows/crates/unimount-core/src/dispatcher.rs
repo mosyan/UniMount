@@ -2,8 +2,8 @@
 
 use crate::benchmark::benchmark_partition;
 use crate::config::{
-    clear_recent_images, load_config, remove_recent_image, save_config, set_mount_profile,
-    toggle_pin_recent_image,
+    clear_recent_images, load_config, remove_recent_image, set_mount_profile,
+    toggle_pin_recent_image, update_config,
 };
 use crate::crypto::unlock_encrypted_volume;
 use crate::diagnostics::export_debug_bundle;
@@ -12,7 +12,7 @@ use crate::doctor::{
 };
 use crate::engines::{
     detect_daemon_status, detect_engines, detect_image_engines, invalidate_engine_caches,
-    project_root,
+    is_elevated, project_root, running_in_session_zero,
 };
 use crate::images::{
     convert_image, inspect_image, load_mounted_images, mount_image_or_archive, mount_image_overlay,
@@ -23,13 +23,13 @@ use crate::models::{GlobalSettings, PartitionRule};
 use crate::mount::{
     mount_all_configured, mount_partition, set_symlink_pin, unmount_all_managed, unmount_partition,
 };
+use crate::security::{extract_drive_root_letter, hidden_command};
 use crate::win32_disk::{
     find_partition, invalidate_status_cache, scan_partitions, set_partition_readonly_attr,
 };
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::Command;
 
 pub fn handle_action(action: &str, payload: &Value) -> Value {
     match action {
@@ -111,29 +111,53 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let Some(part) = find_partition(uuid, true) else {
                 return json!({ "success": false, "message": format!("Partisi '{}' tidak ditemukan.", uuid) });
             };
-            if part.is_host_os_drive {
+            if part.is_host_os_drive || extract_drive_root_letter(&part.mount_point) == Some('C') {
                 return json!({
                     "success": false,
                     "message": "DILINDUNGI: Write-Blocker tidak boleh diaktifkan pada partisi sistem aktif Windows (C:\\)."
                 });
             }
 
-            let mut cfg = load_config();
-            let mut rule = cfg
-                .partition_rules
-                .get(&part.gpt_uuid)
-                .cloned()
-                .unwrap_or_else(|| part.rule.clone());
-            rule.gpt_uuid = part.gpt_uuid.clone();
-            rule.filesystem = part.filesystem.clone();
-            rule.write_blocker = enabled;
-            rule.mount_mode = if enabled { "ro" } else { "rw" }.to_string();
-            cfg.partition_rules.insert(part.gpt_uuid.clone(), rule);
-            let _ = save_config(&cfg);
+            let forensic = load_config()
+                .global_settings
+                .mount_profile
+                .eq_ignore_ascii_case("forensic");
+            if forensic && !enabled {
+                return json!({
+                    "success": false,
+                    "write_blocked": true,
+                    "message": "DITOLAK: Global Forensic Profile sedang aktif. Ubah profile ke Normal terlebih dahulu untuk menonaktifkan Write-Blocker."
+                });
+            }
 
-            // Apply kernel-level Windows Read-Only attribute immediately
+            // Apply kernel-level Windows Read-Only attribute FIRST so we never lie on failure
             if let Err(e) = set_partition_readonly_attr(&part, enabled) {
-                log("WARN", &format!("[WRITE-BLOCKER] {}", e));
+                log("WARN", &format!("[WRITE-BLOCKER] Kernel RO attribute failed on {}: {}", part.bsd_name, e));
+                return json!({
+                    "success": false,
+                    "message": format!(
+                        "Gagal menerapkan atribut Write-Blocker kernel pada {}: {}",
+                        part.resolved_name, e
+                    )
+                });
+            }
+
+            let part_uuid = part.gpt_uuid.clone();
+            let part_fs = part.filesystem.clone();
+            let default_rule = part.rule.clone();
+            if let Err(e) = update_config(|cfg| {
+                let mut rule = cfg
+                    .partition_rules
+                    .get(&part_uuid)
+                    .cloned()
+                    .unwrap_or_else(|| default_rule.clone());
+                rule.gpt_uuid = part_uuid.clone();
+                rule.filesystem = part_fs.clone();
+                rule.write_blocker = enabled;
+                rule.mount_mode = if enabled { "ro" } else { "rw" }.to_string();
+                cfg.partition_rules.insert(part_uuid.clone(), rule);
+            }) {
+                return json!({ "success": false, "message": e });
             }
             invalidate_status_cache();
 
@@ -156,48 +180,110 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         }
 
         "save_rule" => {
-            let uuid = payload.get("gpt_uuid").and_then(|v| v.as_str()).unwrap_or("");
-            let rule_val = payload.get("rule");
-            if uuid.is_empty() || rule_val.is_none() {
+            let uuid = payload.get("gpt_uuid").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let Some(rule_obj) = payload.get("rule").and_then(|v| v.as_object()) else {
                 return json!({ "success": false, "message": "Parameter gpt_uuid / rule tidak valid." });
+            };
+            if uuid.is_empty() {
+                return json!({ "success": false, "message": "Parameter gpt_uuid tidak valid." });
             }
-            match serde_json::from_value::<PartitionRule>(rule_val.unwrap().clone()) {
-                Ok(mut rule) => {
-                    rule.gpt_uuid = uuid.to_string();
-                    let mut cfg = load_config();
-                    cfg.partition_rules.insert(uuid.to_string(), rule);
-                    match save_config(&cfg) {
-                        Ok(_) => {
-                            invalidate_status_cache();
-                            json!({ "success": true, "message": format!("Pengaturan partisi {} berhasil disimpan.", uuid) })
+
+            let part = find_partition(uuid, false);
+            if let Some(ref p) = part {
+                if p.is_host_os_drive || extract_drive_root_letter(&p.mount_point) == Some('C') {
+                    return json!({
+                        "success": false,
+                        "message": "DILINDUNGI: Aturan mount partisi sistem Windows (C:\\) tidak dapat diubah."
+                    });
+                }
+            }
+
+            let forensic = load_config()
+                .global_settings
+                .mount_profile
+                .eq_ignore_ascii_case("forensic");
+            if forensic
+                && (rule_obj.get("mount_mode").and_then(|v| v.as_str()) == Some("rw")
+                    || rule_obj.get("write_blocker").and_then(|v| v.as_bool()) == Some(false))
+            {
+                return json!({
+                    "success": false,
+                    "write_blocked": true,
+                    "message": "DITOLAK (Forensic Profile Aktif): Tidak dapat mengatur mode R/W atau membuka Write-Blocker."
+                });
+            }
+
+            let uuid_s = uuid.to_string();
+            let incoming = rule_obj.clone();
+            let mut result = json!({ "success": false, "message": "Gagal menyimpan rule." });
+            if let Err(e) = update_config(|cfg| {
+                let existing = cfg.partition_rules.get(&uuid_s).cloned().unwrap_or_default();
+                if let Ok(mut merged_map) = serde_json::to_value(&existing) {
+                    if let Some(dst) = merged_map.as_object_mut() {
+                        for (k, v) in &incoming {
+                            dst.insert(k.clone(), v.clone());
                         }
-                        Err(e) => json!({ "success": false, "message": e }),
+                        dst.insert("gpt_uuid".to_string(), Value::String(uuid_s.clone()));
+                    }
+                    match serde_json::from_value::<PartitionRule>(merged_map) {
+                        Ok(mut merged_rule) => {
+                            merged_rule.gpt_uuid = uuid_s.clone();
+                            cfg.partition_rules.insert(uuid_s.clone(), merged_rule);
+                            result = json!({
+                                "success": true,
+                                "message": format!("Pengaturan partisi {} berhasil disimpan.", uuid_s)
+                            });
+                        }
+                        Err(e) => {
+                            result = json!({
+                                "success": false,
+                                "message": format!("Format rule tidak valid: {}", e)
+                            });
+                        }
                     }
                 }
-                Err(e) => json!({ "success": false, "message": format!("Format rule tidak valid: {}", e) }),
+            }) {
+                return json!({ "success": false, "message": e });
             }
+            if result["success"] == true {
+                invalidate_status_cache();
+            }
+            result
         }
 
         "save_global" => {
-            let Some(gs_val) = payload.get("global_settings") else {
+            let Some(gs_obj) = payload.get("global_settings").and_then(|v| v.as_object()) else {
                 return json!({ "success": false, "message": "Parameter global_settings tidak valid." });
             };
-            let mut cfg = load_config();
-            if let Ok(mut cur_map) = serde_json::to_value(&cfg.global_settings) {
-                if let (Some(dst), Some(src)) = (cur_map.as_object_mut(), gs_val.as_object()) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-                if let Ok(merged) = serde_json::from_value::<GlobalSettings>(cur_map) {
-                    cfg.global_settings = merged;
-                    return match save_config(&cfg) {
-                        Ok(_) => json!({ "success": true, "message": "Global settings berhasil disimpan." }),
-                        Err(e) => json!({ "success": false, "message": e }),
-                    };
+            if let Some(prof) = gs_obj.get("mount_profile").and_then(|v| v.as_str()) {
+                if !matches!(prof.to_lowercase().as_str(), "normal" | "forensic") {
+                    return json!({
+                        "success": false,
+                        "message": "Nilai mount_profile tidak valid (hanya 'normal' atau 'forensic')."
+                    });
                 }
             }
-            json!({ "success": false, "message": "Gagal memproses global_settings." })
+            let incoming = gs_obj.clone();
+            let mut result = json!({ "success": false, "message": "Gagal memproses global_settings." });
+            if let Err(e) = update_config(|cfg| {
+                if let Ok(mut cur_map) = serde_json::to_value(&cfg.global_settings) {
+                    if let Some(dst) = cur_map.as_object_mut() {
+                        for (k, v) in &incoming {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Ok(merged) = serde_json::from_value::<GlobalSettings>(cur_map) {
+                        cfg.global_settings = merged;
+                        result = json!({ "success": true, "message": "Global settings berhasil disimpan." });
+                    }
+                }
+            }) {
+                return json!({ "success": false, "message": e });
+            }
+            if result["success"] == true {
+                invalidate_status_cache();
+            }
+            result
         }
 
         "set_mount_profile" => {
@@ -281,22 +367,33 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "logs" => json!({ "success": true, "recent_logs": read_recent_logs(200) }),
 
         "open_finder" | "open_explorer" => {
-            let mp = payload.get("mount_point").and_then(|v| v.as_str()).unwrap_or("");
-            if !mp.is_empty() && Path::new(mp).is_dir() {
-                #[cfg(windows)]
-                {
-                    let _ = Command::new("explorer.exe").arg(mp).spawn();
-                }
-                json!({ "success": true, "message": format!("Membuka {} di File Explorer.", mp) })
-            } else {
-                json!({ "success": false, "message": format!("Folder/Drive '{}' bukan direktori mount yang valid.", mp) })
+            let mp = payload.get("mount_point").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if mp.is_empty() || mp.starts_with(r"\\") || !Path::new(mp).is_dir() {
+                return json!({
+                    "success": false,
+                    "message": format!("Folder/Drive '{}' bukan direktori mount lokal yang valid.", mp)
+                });
             }
+            if running_in_session_zero() {
+                // LocalSystem service runs in Session 0; UI desktop client executes explorer.exe in interactive session
+                return json!({
+                    "success": true,
+                    "delegated_to_client": true,
+                    "mount_point": mp,
+                    "message": format!("Membuka {} di File Explorer...", mp)
+                });
+            }
+            #[cfg(windows)]
+            {
+                let _ = hidden_command("explorer.exe").arg(mp).spawn();
+            }
+            json!({ "success": true, "message": format!("Membuka {} di File Explorer.", mp) })
         }
 
         "install_system" | "install_drivers" => {
             let script = project_root().join("scripts").join("install-drivers.ps1");
             if script.exists() {
-                if !crate::engines::is_elevated() && cfg!(windows) {
+                if !is_elevated() && !running_in_session_zero() && cfg!(windows) {
                     if launch_elevated_powershell(&format!(
                         "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
                         script.display()
@@ -307,7 +404,7 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                         });
                     }
                 }
-                match Command::new("powershell.exe")
+                match hidden_command("powershell.exe")
                     .args([
                         "-NoProfile",
                         "-ExecutionPolicy",
@@ -341,41 +438,79 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "disable_fast_startup" => {
             #[cfg(windows)]
             {
-                if !crate::engines::is_elevated() {
-                    if launch_elevated_powershell(
-                        "-NoProfile -Command \"reg.exe add 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' /v HiberbootEnabled /t REG_DWORD /d 0 /f\"",
-                    ) {
+                if !is_elevated() {
+                    if !running_in_session_zero()
+                        && launch_elevated_powershell(
+                            "-NoProfile -Command \"Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -Value 0 -Type DWord\"",
+                        )
+                    {
                         invalidate_engine_caches();
                         return json!({
                             "success": true,
                             "message": "Prompt UAC dibuka untuk menonaktifkan Windows Fast Startup (HiberbootEnabled=0)."
                         });
                     }
+                    return json!({
+                        "success": false,
+                        "message": "Hak Administrator diperlukan untuk menonaktifkan Windows Fast Startup."
+                    });
                 }
-                let out = Command::new("reg.exe")
-                    .args([
-                        "add",
-                        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
-                        "/v",
-                        "HiberbootEnabled",
-                        "/t",
-                        "REG_DWORD",
-                        "/d",
-                        "0",
-                        "/f",
-                    ])
-                    .output();
+
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+                use windows_sys::Win32::System::Registry::{
+                    RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
+                    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+                };
+
+                let to_w = |s: &str| -> Vec<u16> {
+                    let mut v: Vec<u16> = OsStr::new(s).encode_wide().collect();
+                    v.push(0);
+                    v
+                };
+                let key_w = to_w(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power");
+                let val_w = to_w("HiberbootEnabled");
+                let zero: u32 = 0;
+                let rc = unsafe {
+                    let mut hkey: HKEY = std::ptr::null_mut();
+                    let open_rc = RegCreateKeyExW(
+                        HKEY_LOCAL_MACHINE,
+                        key_w.as_ptr(),
+                        0,
+                        std::ptr::null(),
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_WRITE,
+                        std::ptr::null(),
+                        &mut hkey,
+                        std::ptr::null_mut(),
+                    );
+                    if open_rc == ERROR_SUCCESS {
+                        let set_rc = RegSetValueExW(
+                            hkey,
+                            val_w.as_ptr(),
+                            0,
+                            REG_DWORD,
+                            &zero as *const u32 as *const u8,
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                        RegCloseKey(hkey);
+                        set_rc
+                    } else {
+                        open_rc
+                    }
+                };
                 invalidate_engine_caches();
-                match out {
-                    Ok(o) if o.status.success() => json!({
+                if rc == ERROR_SUCCESS {
+                    json!({
                         "success": true,
                         "message": "Windows Fast Startup dinonaktifkan (HiberbootEnabled=0). Partisi NTFS kini 100% aman untuk dual-boot!"
-                    }),
-                    Ok(o) => json!({
+                    })
+                } else {
+                    json!({
                         "success": false,
-                        "message": String::from_utf8_lossy(&o.stderr).trim().to_string()
-                    }),
-                    Err(e) => json!({ "success": false, "message": e.to_string() }),
+                        "message": format!("Gagal menulis registry HiberbootEnabled (Win32 error {}).", rc)
+                    })
                 }
             }
             #[cfg(not(windows))]

@@ -10,23 +10,22 @@ use crate::call_daemon_api;
 
 pub const TRAY_ID: &str = "unimount-tray";
 
-pub fn build_tray_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
-    let st = call_daemon_api("status", json!({}), 5);
+pub fn build_tray_menu_from_state(app: &AppHandle<Wry>, st: Option<&Value>) -> tauri::Result<Menu<Wry>> {
     let active_profile = st
-        .get("mount_profile")
+        .and_then(|v| v.get("mount_profile"))
         .and_then(|v| v.as_str())
         .unwrap_or("normal");
     let recents = st
-        .get("recent_images")
+        .and_then(|v| v.get("recent_images"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
 
-    let open_cc = MenuItemBuilder::with_id("tray_show_dashboard", "Buka Control Center (UniMount)")
+    let open_cc = MenuItemBuilder::with_id("tray_show_dashboard", "Open Control Center (UniMount)")
         .build(app)?;
 
     // Submenu 1: Mount Profiles
-    let prof_normal = CheckMenuItemBuilder::with_id("tray_profile_normal", "Normal Mode (Auto-Mount RW)")
+    let prof_normal = CheckMenuItemBuilder::with_id("tray_profile_normal", "Normal Mode (Auto-Mount R/W)")
         .checked(active_profile == "normal")
         .build(app)?;
     let prof_forensic = CheckMenuItemBuilder::with_id("tray_profile_forensic", "Forensic / Safe Mode (Strict R/O)")
@@ -48,7 +47,7 @@ pub fn build_tray_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         format!("Recent & Pinned Images ({})", recents.len()),
     );
     if recents.is_empty() {
-        let empty = MenuItemBuilder::with_id("tray_recent_empty", "Belum ada image yang di-mount")
+        let empty = MenuItemBuilder::with_id("tray_recent_empty", "No recent images mounted")
             .enabled(false)
             .build(app)?;
         rec_builder = rec_builder.item(&empty);
@@ -62,17 +61,17 @@ pub fn build_tray_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
             rec_builder = rec_builder.item(&mi);
         }
         let sep = PredefinedMenuItem::separator(app)?;
-        let clear_item = MenuItemBuilder::with_id("tray_clear_recent", "Bersihkan Unpinned Recent").build(app)?;
+        let clear_item = MenuItemBuilder::with_id("tray_clear_recent", "Clear Unpinned Recent").build(app)?;
         rec_builder = rec_builder.item(&sep).item(&clear_item);
     }
     let rec_sub = rec_builder.build()?;
 
     let mount_all = MenuItemBuilder::with_id("tray_mount_all", "Mount All Partitions (Read-Write)").build(app)?;
     let unmount_all = MenuItemBuilder::with_id("tray_unmount_all", "Safe Unmount All (Sync & Flush)").build(app)?;
-    let open_explorer = MenuItemBuilder::with_id("tray_open_explorer", "Buka This PC di File Explorer").build(app)?;
+    let open_explorer = MenuItemBuilder::with_id("tray_open_explorer", "Open This PC in File Explorer").build(app)?;
     let debug_bundle = MenuItemBuilder::with_id("tray_debug_bundle", "Export Debug Bundle (.zip)").build(app)?;
     let about_item = MenuItemBuilder::with_id("tray_about", "About UniMount by Mosyans").build(app)?;
-    let quit_item = MenuItemBuilder::with_id("tray_quit", "Keluar UI (Service Tetap Jaga Disk)").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("tray_quit", "Quit UI (Service Keeps Guarding Disks)").build(app)?;
 
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -97,6 +96,11 @@ pub fn build_tray_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     )
 }
 
+pub fn build_tray_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
+    let st = call_daemon_api("status", json!({}), 5);
+    build_tray_menu_from_state(app, Some(&st))
+}
+
 pub fn refresh_tray(app: &AppHandle<Wry>) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         if let Ok(menu) = build_tray_menu(app) {
@@ -106,7 +110,7 @@ pub fn refresh_tray(app: &AppHandle<Wry>) {
 }
 
 pub fn setup_tray(app: &AppHandle<Wry>) -> tauri::Result<()> {
-    let menu = build_tray_menu(app)?;
+    let menu = build_tray_menu_from_state(app, None)?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("UniMount by Mosyans — Windows Native")
         .menu(&menu)
@@ -172,9 +176,13 @@ pub fn handle_tray_menu_event(app: &AppHandle<Wry>, id: &str) {
                 if let Some(zip_path) = res.get("zip_path").and_then(|v| v.as_str()) {
                     #[cfg(windows)]
                     {
-                        let _ = Command::new("explorer.exe")
-                            .args(["/select,", zip_path])
-                            .spawn();
+                        if std::path::Path::new(zip_path).is_file() {
+                            use std::os::windows::process::CommandExt;
+                            let safe_zip = zip_path.replace('"', "");
+                            let _ = Command::new("explorer.exe")
+                                .raw_arg(format!("/select,\"{}\"", safe_zip))
+                                .spawn();
+                        }
                     }
                 }
                 if let Some(win) = app_clone.get_webview_window("main") {

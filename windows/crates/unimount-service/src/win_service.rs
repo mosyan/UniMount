@@ -38,9 +38,10 @@ pub mod scm {
     fn run_service() -> Result<(), String> {
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown_flag);
-        let guard_triggered = Arc::new(AtomicBool::new(false));
-        let guard_clone = Arc::clone(&guard_triggered);
+        let is_preshutdown_flag = Arc::new(AtomicBool::new(false));
+        let is_preshutdown_clone = Arc::clone(&is_preshutdown_flag);
 
+        // Keep Windows SCM event_handler strictly non-blocking (< 1ms) per MSDN guidelines!
         let event_handler = move |control_event| -> ServiceControlHandlerResult {
             match control_event {
                 ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
@@ -48,15 +49,8 @@ pub mod scm {
                         control_event,
                         ServiceControl::Shutdown | ServiceControl::Preshutdown
                     );
-                    if !guard_clone.swap(true, Ordering::SeqCst) {
-                        log(
-                            "INFO",
-                            &format!(
-                                "[PRESHUTDOWN-GUARD] Menerima event {:?} dari Windows SCM!",
-                                control_event
-                            ),
-                        );
-                        let _ = unmount_all_managed(is_shutdown);
+                    if is_shutdown {
+                        is_preshutdown_clone.store(true, Ordering::SeqCst);
                     }
                     shutdown_clone.store(true, Ordering::SeqCst);
                     ServiceControlHandlerResult::NoError
@@ -73,9 +67,7 @@ pub mod scm {
             .set_service_status(ServiceStatus {
                 service_type: ServiceType::OWN_PROCESS,
                 current_state: ServiceState::Running,
-                controls_accepted: ServiceControlAccept::STOP
-                    | ServiceControlAccept::SHUTDOWN
-                    | ServiceControlAccept::PRESHUTDOWN,
+                controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
                 exit_code: ServiceExitCode::Win32(0),
                 checkpoint: 0,
                 wait_hint: Duration::default(),
@@ -95,8 +87,27 @@ pub mod scm {
             process_id: None,
         });
 
-        if !guard_triggered.swap(true, Ordering::SeqCst) {
-            let _ = unmount_all_managed(false);
+        let cfg = unimount_core::config::load_config();
+        let is_shutdown = is_preshutdown_flag.load(Ordering::SeqCst);
+        if cfg.global_settings.safe_unmount_on_shutdown {
+            log(
+                "INFO",
+                if is_shutdown {
+                    "[PRESHUTDOWN-GUARD] Menjalankan Safe Auto-Unmount sebelum shutdown/restart Windows..."
+                } else {
+                    "[SCM-STOP] Melepas mount UniMount yang aktif sebelum service berhenti..."
+                },
+            );
+            let _ = unmount_all_managed(is_shutdown);
+            let _ = status_handle.set_service_status(ServiceStatus {
+                service_type: ServiceType::OWN_PROCESS,
+                current_state: ServiceState::StopPending,
+                controls_accepted: ServiceControlAccept::empty(),
+                exit_code: ServiceExitCode::Win32(0),
+                checkpoint: 2,
+                wait_hint: Duration::from_secs(5),
+                process_id: None,
+            });
         }
 
         let _ = status_handle.set_service_status(ServiceStatus {
