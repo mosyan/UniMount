@@ -7,7 +7,7 @@ license.workspace = true
 description = "UniMount Official Windows CLI (unimount.exe) — 100% parity with macOS CLI & Control Center"
 
 [[bin]]
-name = "unimount"
+name = "unimount-cli"
 path = "src/main.rs"
 
 [dependencies]

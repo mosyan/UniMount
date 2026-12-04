@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     UniMount Classic / Legacy Edition Build Pipeline (Windows XP SP3 -> Windows 11, x86 32-bit & x64 64-bit)
@@ -40,7 +40,7 @@ $ZipOut = Join-Path $DistDir "UniMount-$Version-Legacy-$Arch-Portable.zip"
 Compress-Archive -Path @(
     (Join-Path $BinDir "UniMount.exe"),
     (Join-Path $BinDir "unimountd.exe"),
-    (Join-Path $BinDir "unimount.exe")
+    (Join-Path $BinDir "unimount-cli.exe")
 ) -DestinationPath $ZipOut -Force
 Write-Host "[OK] Portable ZIP ready: $ZipOut" -ForegroundColor Green
 

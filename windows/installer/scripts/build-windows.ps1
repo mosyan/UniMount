@@ -98,7 +98,7 @@ try {
 
 # 4. Verify CLI Smoke Tests
 Write-Host "[4/5] Running automated CLI smoke tests..." -ForegroundColor Yellow
-$CliExe = Join-Path $TargetBin "unimount.exe"
+$CliExe = Join-Path $TargetBin "unimount-cli.exe"
 $verOut = & $CliExe version --json | ConvertFrom-Json
 if ($verOut.name -ne "unimount" -or $verOut.platform -ne "windows") {
     throw "CLI version --json check failed!"
