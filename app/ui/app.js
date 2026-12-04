@@ -214,6 +214,21 @@ function renderHeaderStatus(data) {
     if (imgInput && imgInput.placeholder.startsWith('/path/')) {
       imgInput.placeholder = 'C:\\path\\to\\image.iso, disk.vhdx, or archive.zip';
     }
+    const rulesBanner = document.querySelector('[data-i18n-html="rules_banner"]');
+    if (rulesBanner && !rulesBanner.dataset.winPatched) {
+      rulesBanner.dataset.winPatched = '1';
+      rulesBanner.innerHTML = currentLang === 'id'
+        ? '<strong>Sinkron Otomatis GParted (GPT Partition GUID):</strong> Semua aturan diikat ke <code>GPT GUID</code> unik partisi. Anda bisa mengikat huruf drive tetap (<code>E:</code>–<code>Z:</code>) atau sinkron label otomatis di File Explorer.'
+        : '<strong>Automatic GParted Sync (GPT Partition GUID):</strong> All rules bind to each partition\'s permanent <code>GPT GUID</code>. Pin fixed drive letters (<code>E:</code>–<code>Z:</code>) or auto-sync labels in File Explorer.';
+    }
+    const auditTitle = document.querySelector('[data-i18n="guard_audit_title"]');
+    if (auditTitle) auditTitle.textContent = 'Real-Time Audit Log (%ProgramData%\\UniMount\\logs\\unimountd.log)';
+    const chkShut = document.querySelector('[data-i18n-html="guard_chk_shutdown"]');
+    if (chkShut) chkShut.innerHTML = '<strong>Safe Auto-Unmount on Restart / Shut Down</strong><span>Traps Windows <code>PRESHUTDOWN</code> + <code>FlushFileBuffers</code> (45s Guard)</span>';
+    const chkJunk = document.querySelector('[data-i18n-html="guard_chk_antijunk"]');
+    if (chkJunk) chkJunk.innerHTML = '<strong>Anti-Windows Junk &amp; Multi-Boot Guard</strong><span>Cleans <code>Thumbs.db</code> / <code>desktop.ini</code> &amp; monitors Windows Fast Startup</span>';
+    const chkBoot = document.querySelector('[data-i18n-html="guard_chk_boot"]');
+    if (chkBoot) chkBoot.innerHTML = '<strong>Auto-Mount on System Startup (Boot)</strong><span>Runs automatically via <code>UniMountService</code> (LocalSystem)</span>';
   }
 
   // Sidebar status pill summary
@@ -609,7 +624,7 @@ function renderRules(data) {
           <div class="rule-card-title">
             <span class="fs-badge ${fsBadgeClass(p.filesystem)}">${escapeHtml(p.filesystem.toUpperCase())}</span>
             <strong>${escapeHtml(p.resolved_name)}</strong>
-            <span class="part-bsd">/dev/${escapeHtml(p.bsd_name)}</span>
+            <span class="part-bsd">${escapeHtml(formatDevicePath(p.bsd_name, data))}</span>
           </div>
           <span class="rule-uuid-tag">UUID: ${escapeHtml(uid)}</span>
         </div>
@@ -656,6 +671,18 @@ function renderRules(data) {
             </div>
             <input type="text" class="ui-input" id="cname_${uid}" placeholder="e.g. WINDOWS_11 / FREEBSD" value="${escapeHtml(r.custom_name || '')}" style="width:220px;" ${namingMode !== 'custom' ? 'disabled' : ''}>
           </div>
+
+          ${isWindowsPlatform(data) ? `
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>Preferred Drive Letter</strong>
+              <span>Assign a fixed Windows drive letter (Auto or E:–Z:)</span>
+            </div>
+            <select class="ui-select" id="dletter_${uid}">
+              <option value="" ${!r.drive_letter ? 'selected' : ''}>Auto (Next Available)</option>
+              ${'EFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l => `<option value="${l}:" ${(r.drive_letter || '').toUpperCase().startsWith(l) ? 'selected' : ''}>${l}:\\</option>`).join('')}
+            </select>
+          </div>` : ''}
 
           <label class="toggle-row">
             <div class="toggle-row-text">
@@ -1032,6 +1059,7 @@ async function savePartitionRule(gpt_uuid, filesystem) {
     mount_mode: document.getElementById('mode_' + gpt_uuid).value,
     naming_mode: document.getElementById('naming_' + gpt_uuid).value,
     custom_name: document.getElementById('cname_' + gpt_uuid).value.trim(),
+    drive_letter: document.getElementById('dletter_' + gpt_uuid) ? (document.getElementById('dletter_' + gpt_uuid).value || null) : null,
     safe_ro_fallback: true,
     anti_macos_junk: document.getElementById('junk_' + gpt_uuid).checked,
     custom_icon: document.getElementById('icon_' + gpt_uuid) ? document.getElementById('icon_' + gpt_uuid).value : 'auto',
@@ -1315,7 +1343,37 @@ function renderImagesTab(data) {
   }
 
   const ie = data.image_engines || {};
-  const categories = [
+  const isWin = isWindowsPlatform(data);
+  const categories = isWin ? [
+    {
+      title: 'Native VirtDisk + VM Disks',
+      ready: Boolean(ie.virtdisk || ie.hdiutil),
+      badge: ie.qemu_img ? 'VirtDisk + QEMU Ready' : 'VirtDisk Ready (QEMU Optional)',
+      tags: ['.iso', '.vhd', '.vhdx', '.qcow2', '.vmdk', '.vdi', '.img', '.raw', '.dd', '.dmg'],
+      note: ie.qemu_img ? 'Windows Native VirtDisk & qemu-img active (CoW Differencing VHDX Ready).' : 'Native ISO/VHD/VHDX active. Install qemu-img / Arsenal Image Mounter for QCOW2/VMDK/VDI/RAW.'
+    },
+    {
+      title: 'Archives, WIM & Linux FS',
+      ready: Boolean(ie.bsdtar || ie.dism),
+      badge: ie.sevenzip || ie.fuse_archive ? 'DISM + bsdtar + 7z Ready' : 'Native tar.exe + DISM Ready',
+      tags: ['.zip', '.tar', '.tar.gz', '.tar.xz', '.tar.zst', '.7z', '.rar', '.wim', '.esd', '.squashfs', '.erofs'],
+      note: 'Windows tar.exe (bsdtar) & DISM native active. Optional: 7-Zip, WinFsp fuse-archive, squashfuse.'
+    },
+    {
+      title: 'Optical & Emulator',
+      ready: Boolean(ie.optical || ie.chdman),
+      badge: (ie.optical || ie.chdman) ? 'Tools Ready' : 'Optional Engines',
+      tags: ['.bin+.cue', '.nrg', '.mdf', '.ccd', '.chd'],
+      note: 'Requires bchunk.exe / iat / mdf2iso / nrg2iso or chdman.exe (MAME).'
+    },
+    {
+      title: 'Forensic & Compound',
+      ready: Boolean(ie.bsdtar || ie.aim_cli || ie.ewfmount),
+      badge: (ie.aim_cli || ie.ewfmount || ie.affuse) ? 'Full Forensic Ready' : 'IPSW/OVA Native Ready',
+      tags: ['.ipsw', '.ova', '.hc', '.tc', '.e01', '.ex01', '.aff'],
+      note: '.ipsw & .ova native. .hc/.tc via VeraCrypt. .e01 via Arsenal Image Mounter / libewf.'
+    }
+  ] : [
     {
       title: 'Native + VM Disks',
       ready: Boolean(ie.hdiutil),
@@ -1465,6 +1523,16 @@ window.addEventListener('DOMContentLoaded', () => {
         onImageFileSelected(files[0].path);
       }
     });
+  }
+  // Tauri v2 Native OS File Drag & Drop (provides real Windows absolute paths)
+  if (IS_TAURI && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
+    window.__TAURI__.event.listen('tauri://drag-drop', (event) => {
+      const paths = event && event.payload && event.payload.paths;
+      if (Array.isArray(paths) && paths.length > 0) {
+        switchTab('images');
+        onImageFileSelected(paths[0]);
+      }
+    }).catch(() => {});
   }
 });
 

@@ -20,39 +20,49 @@ on:
 jobs:
   build-and-package-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust stable toolchain
+      - name: Setup Rust stable toolchain (${{ matrix.target }})
         uses: dtolnay/rust-toolchain@stable
         with:
+          targets: ${{ matrix.target }}
           components: clippy
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows -> target
+          key: ${{ matrix.target }}
 
-      - name: Install WiX Toolset v4/v5 CLI
+      - name: Install WiX Toolset v5 CLI
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.0
           wix extension add -g WixToolset.UI.wixext/5.0.0
 
-      - name: Run Rust unit tests (Magic-Bytes, Superblock, Naming, Config, Logs)
+      - name: Run Rust unit tests (${{ matrix.target }})
         shell: pwsh
         working-directory: windows
-        run: cargo test --workspace --verbose
+        run: cargo test --workspace --target ${{ matrix.target }} --verbose
 
-      - name: Build Release Binaries & Enterprise WiX MSI
+      - name: Build Release Binaries & Enterprise WiX MSI (${{ matrix.arch }})
         shell: pwsh
-        run: ./windows/installer/scripts/build-windows.ps1 -Version 1.0.0 -Arch x64 -SkipTests
+        run: ./windows/installer/scripts/build-windows.ps1 -Version 1.0.0 -Arch ${{ matrix.arch }} -SkipTests
 
-      - name: Verify CLI exit codes and PowerShell completions
+      - name: Verify CLI exit codes and PowerShell completions (${{ matrix.arch }})
         shell: pwsh
         run: |
-          $cli = "windows/target/release/unimount.exe"
+          $cli = "windows/target/${{ matrix.target }}/release/unimount.exe"
           & $cli version --json | Out-Host
           & $cli about --json | Out-Host
           $comp = & $cli completions powershell | Out-String
@@ -67,13 +77,13 @@ jobs:
           if ($LASTEXITCODE -ne 2) {
             throw "Expected exit code 2 for missing target, got $LASTEXITCODE"
           }
-          Write-Host "[PASS] All Windows CLI automated verification checks passed!" -ForegroundColor Green
+          Write-Host "[PASS] All Windows (${{ matrix.arch }}) CLI checks passed!" -ForegroundColor Green
 
-      - name: Upload Enterprise MSI & Checksums
+      - name: Upload Enterprise MSI & Checksums (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: UniMount-Windows-x64-MSI
+          name: UniMount-Windows-${{ matrix.arch }}-MSI
           path: |
-            dist/UniMount-1.0.0-x64.msi
+            dist/UniMount-1.0.0-${{ matrix.arch }}.msi
             dist/SHA256SUMS-windows.txt
 

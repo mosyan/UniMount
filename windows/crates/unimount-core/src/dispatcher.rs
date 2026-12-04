@@ -290,6 +290,17 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "install_system" | "install_drivers" => {
             let script = project_root().join("scripts").join("install-drivers.ps1");
             if script.exists() {
+                if !crate::engines::is_elevated() && cfg!(windows) {
+                    if launch_elevated_powershell(&format!(
+                        "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                        script.display()
+                    )) {
+                        return json!({
+                            "success": true,
+                            "message": "Prompt UAC Administrator Windows dibuka untuk memasang Drivers & UniMountService."
+                        });
+                    }
+                }
                 match Command::new("powershell.exe")
                     .args([
                         "-NoProfile",
@@ -324,6 +335,17 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "disable_fast_startup" => {
             #[cfg(windows)]
             {
+                if !crate::engines::is_elevated() {
+                    if launch_elevated_powershell(
+                        "-NoProfile -Command \"reg.exe add 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' /v HiberbootEnabled /t REG_DWORD /d 0 /f\"",
+                    ) {
+                        invalidate_engine_caches();
+                        return json!({
+                            "success": true,
+                            "message": "Prompt UAC dibuka untuk menonaktifkan Windows Fast Startup (HiberbootEnabled=0)."
+                        });
+                    }
+                }
                 let out = Command::new("reg.exe")
                     .args([
                         "add",
@@ -361,5 +383,37 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             "message": format!("Action tidak dikenal: {}", action)
         }),
     }
+}
+
+#[cfg(windows)]
+fn launch_elevated_powershell(args: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        let mut v: Vec<u16> = OsStr::new(s).encode_wide().collect();
+        v.push(0);
+        v
+    };
+    let verb = to_wide("runas");
+    let file = to_wide("powershell.exe");
+    let params = to_wide(args);
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    (ret as isize) > 32
+}
+
+#[cfg(not(windows))]
+fn launch_elevated_powershell(_args: &str) -> bool {
+    false
 }
 
