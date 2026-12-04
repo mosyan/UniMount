@@ -622,14 +622,16 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                 return mount_via_whpx_bridge(&part, &target_mp, &mode);
             }
 
-            // Apply Read-Only kernel attribute before mounting when RO / Write-Blocker
-            if let Err(e) = set_partition_readonly_attr(&part, mode != "rw") {
-                if write_blocker {
-                    return json!({
-                        "success": false,
-                        "write_blocked": true,
-                        "message": format!("DITOLAK (Write-Blocker/Forensic): Gagal mengunci atribut Read-Only kernel pada {}: {}", part.bsd_name, e)
-                    });
+            // Apply Read-Only kernel attribute only when enforcing RO/Write-Blocker or clearing an active RO state
+            if mode != "rw" || part.read_only || part.rule.write_blocker {
+                if let Err(e) = set_partition_readonly_attr(&part, mode != "rw") {
+                    if write_blocker {
+                        return json!({
+                            "success": false,
+                            "write_blocked": true,
+                            "message": format!("DITOLAK (Write-Blocker/Forensic): Gagal mengunci atribut Read-Only kernel pada {}: {}", part.bsd_name, e)
+                        });
+                    }
                 }
             }
 
@@ -1176,6 +1178,12 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
     }
 }
 
+fn is_protected_from_bulk_ops(part: &PartitionInfo) -> bool {
+    part.is_host_os_drive
+        || part.is_system_partition
+        || extract_drive_root_letter(&part.mount_point) == Some('C')
+}
+
 pub fn mount_all_configured(boot_mode: bool) -> Value {
     let cfg = load_config();
     if boot_mode && !cfg.global_settings.auto_mount_on_boot {
@@ -1199,7 +1207,7 @@ pub fn mount_all_configured(boot_mode: bool) -> Value {
         {
             continue;
         }
-        if part.is_host_os_drive || extract_drive_root_letter(&part.mount_point) == Some('C') {
+        if is_protected_from_bulk_ops(&part) {
             continue;
         }
         if boot_mode && crate::win32_disk::is_disk_offline(part.disk_number) {
@@ -1261,7 +1269,7 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     }
 
     for part in parts {
-        if part.is_host_os_drive || extract_drive_root_letter(&part.mount_point) == Some('C') {
+        if is_protected_from_bulk_ops(&part) {
             continue;
         }
         let managed = is_tracked_native_mount(&part.gpt_uuid)
@@ -1373,5 +1381,57 @@ pub fn set_symlink_pin(uuid: &str, symlink_path: &str) -> Value {
             format!("Symlink pin disimpan ({}); aktif saat partisi di-mount.", new_sym)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_protected_from_bulk_ops;
+    use crate::models::{PartitionInfo, PartitionRule};
+
+    fn dummy_part(system: bool, host_os: bool, mp: &str) -> PartitionInfo {
+        PartitionInfo {
+            bsd_name: "disk0p1".to_string(),
+            device_node: String::new(),
+            disk_number: 0,
+            partition_number: 1,
+            gpt_uuid: "TEST-UUID".to_string(),
+            volume_uuid: String::new(),
+            volume_guid_path: String::new(),
+            content_type: String::new(),
+            gpt_name: String::new(),
+            fs_label: String::new(),
+            filesystem: "ntfs".to_string(),
+            resolved_name: "TEST".to_string(),
+            naming_source: String::new(),
+            size_bytes: 1024,
+            free_bytes: 512,
+            mounted: !mp.is_empty(),
+            mount_point: mp.to_string(),
+            target_mount_point: String::new(),
+            read_only: false,
+            read_write: true,
+            is_system_partition: system,
+            is_host_os_drive: host_os,
+            internal: true,
+            encrypted: false,
+            encryption_type: None,
+            superblock_state: "clean".to_string(),
+            smart_health: None,
+            smart_temp_c: None,
+            driver: None,
+            engine_label: "Native".to_string(),
+            apple_ro_trap: false,
+            rule: PartitionRule::default(),
+        }
+    }
+
+    #[test]
+    fn bulk_ops_skip_system_and_host_os_partitions() {
+        assert!(is_protected_from_bulk_ops(&dummy_part(true, false, "")));
+        assert!(is_protected_from_bulk_ops(&dummy_part(false, true, "C:\\")));
+        assert!(is_protected_from_bulk_ops(&dummy_part(false, false, "C:\\")));
+        assert!(!is_protected_from_bulk_ops(&dummy_part(false, false, "D:\\")));
+        assert!(!is_protected_from_bulk_ops(&dummy_part(false, false, "")));
+    }
 }
 
