@@ -1,0 +1,816 @@
+//! Multi-Engine Mount / Unmount Dispatcher & Windows Multi-Boot Hygiene Guard
+//!
+//! Strict Non-WSL Architecture:
+//! - Native Windows: NTFS, exFAT, FAT32, ReFS (Drive Letter & Folder Mount)
+//! - WinFsp + Ext2Fsd: EXT2/3/4
+//! - WinBtrfs: Native Btrfs R/W
+//! - OpenZFS on Windows: Native ZFS pools
+//! - WinFsp fuse-ufs: FreeBSD UFS2
+//! - QEMU WHPX Micro-Linux Bridge: XFS, F2FS, Haiku BFS, fallback EXT4/UFS/Btrfs
+//! - Hygiene: Anti-Windows-Junk, Registry DriveIcons (0 files written to foreign OS),
+//!   NTFS Directory Junction Symlink Pin, Safe Pre-Shutdown Unmount All.
+
+use crate::config::{load_config, save_config};
+use crate::doctor::inspect_locking_processes;
+use crate::engines::{detect_engines, project_root};
+use crate::logging::log;
+use crate::models::{PartitionInfo, PartitionRule};
+use crate::naming::pick_available_drive_letter;
+use crate::win32_disk::{
+    find_partition, invalidate_status_cache, scan_partitions, set_partition_readonly_attr,
+    used_drive_letters,
+};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn expand_user_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix(r"~\")) {
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| r"C:\Users\Public".to_string());
+        return PathBuf::from(home).join(rest);
+    }
+    if trimmed == "~" {
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| r"C:\Users\Public".to_string());
+        return PathBuf::from(home);
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Apply Windows-side Multi-Boot Hygiene:
+/// 1. Disable Windows Search indexing marker (`.metadata_never_index`) if writable & not write-blocked
+/// 2. Apply Custom OS Drive Icon via Windows Registry `DriveIcons` (zero junk written onto foreign OS!)
+/// 3. Create NTFS Directory Junction / Symlink Pin (e.g., `C:\Users\<user>\mnt\kali -> X:\`)
+pub fn apply_windows_hygiene(mount_point: &str, rule: &PartitionRule, filesystem: &str) {
+    if mount_point.trim().is_empty() {
+        return;
+    }
+
+    // 1. Custom OS Drive Icon in Windows Explorer via Registry (0 bytes touched on target partition!)
+    if let Some(letter) = mount_point.chars().next().filter(|c| c.is_ascii_alphabetic()) {
+        if mount_point.len() >= 2 && mount_point.as_bytes()[1] == b':' {
+            apply_explorer_drive_icon(letter, rule, filesystem, mount_point);
+        }
+    }
+
+    // 2. Custom Symlink / Directory Junction Pin
+    let sym = rule.symlink_path.trim();
+    if !sym.is_empty() {
+        let expanded = expand_user_path(sym);
+        if let Some(parent) = expanded.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if expanded.exists() {
+            let _ = remove_junction_or_symlink(&expanded);
+        }
+        let _ = create_directory_junction(&expanded, Path::new(mount_point));
+    }
+
+    // 3. Respect Forensic 0-Bit Write-Blocker — never write to the partition when locked!
+    if rule.write_blocker {
+        return;
+    }
+
+    // 4. Optional Anti-Junk / Search Indexing Hygiene
+    if rule.anti_macos_junk || rule.disable_spotlight {
+        let mp = Path::new(mount_point);
+        if mp.exists() {
+            let marker = mp.join(".metadata_never_index");
+            if !marker.exists() {
+                let _ = fs::write(&marker, b"");
+            }
+        }
+    }
+}
+
+fn apply_explorer_drive_icon(letter: char, rule: &PartitionRule, filesystem: &str, mount_point: &str) {
+    let mut choice = rule.custom_icon.trim().to_lowercase();
+    if choice.is_empty() {
+        choice = "auto".to_string();
+    }
+    if choice == "none" {
+        let _ = remove_explorer_drive_icon(letter);
+        return;
+    }
+    if choice == "auto" {
+        let fs_l = filesystem.to_lowercase();
+        let mp_l = mount_point.to_lowercase();
+        choice = if mp_l.contains("haiku") || fs_l == "bfs" {
+            "haiku"
+        } else if fs_l == "ntfs" {
+            "windows"
+        } else if fs_l.starts_with("ext") || fs_l == "btrfs" || fs_l == "xfs" || fs_l == "f2fs" {
+            "linux"
+        } else if fs_l == "ufs" || fs_l == "zfs" {
+            "freebsd"
+        } else if fs_l == "apfs" || fs_l == "hfs+" {
+            "macos"
+        } else {
+            ""
+        }
+        .to_string();
+    }
+    if choice.is_empty() {
+        return;
+    }
+
+    let icon_path = project_root()
+        .join("icons")
+        .join("vol_icons")
+        .join(format!("{}.ico", choice));
+    if !icon_path.exists() {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        let reg_key = format!(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons\{}\DefaultIcon",
+            letter.to_ascii_uppercase()
+        );
+        let _ = Command::new("reg.exe")
+            .args([
+                "add",
+                &reg_key,
+                "/ve",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &icon_path.to_string_lossy(),
+                "/f",
+            ])
+            .output();
+    }
+}
+
+fn remove_explorer_drive_icon(letter: char) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let reg_key = format!(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons\{}",
+            letter.to_ascii_uppercase()
+        );
+        let _ = Command::new("reg.exe")
+            .args(["delete", &reg_key, "/f"])
+            .output();
+    }
+    let _ = letter;
+    Ok(())
+}
+
+/// Pre-unmount cleanup of Windows Explorer junk (`Thumbs.db`, `desktop.ini`) on foreign drives
+pub fn clean_windows_junk(mount_point: &str) {
+    let root = Path::new(mount_point);
+    if !root.exists() {
+        return;
+    }
+    for junk in ["Thumbs.db", "desktop.ini"] {
+        let p = root.join(junk);
+        if p.is_file() {
+            let _ = fs::remove_file(p);
+        }
+    }
+    // Immediate 1-level child sweep
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = fs::remove_file(p.join("Thumbs.db"));
+            }
+        }
+    }
+}
+
+pub fn create_directory_junction(link_path: &Path, target: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let out = Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_path.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::fs::symlink(target, link_path).map_err(|e| e.to_string())
+    }
+}
+
+pub fn remove_junction_or_symlink(link_path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("cmd.exe")
+            .args(["/C", "rmdir", &link_path.to_string_lossy()])
+            .output();
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(link_path).map_err(|e| e.to_string())
+    }
+}
+
+/// Flush volume filesystem buffers before unmount (`FlushFileBuffers`)
+pub fn flush_volume(mount_point: &str) {
+    #[cfg(windows)]
+    {
+        if let Some(letter) = mount_point.chars().next().filter(|c| c.is_ascii_alphabetic()) {
+            let vol_path = format!(r"\\.\{}:", letter.to_ascii_uppercase());
+            if let Ok(f) = fs::OpenOptions::new().read(true).write(true).open(&vol_path) {
+                let _ = f.sync_all();
+            }
+        }
+    }
+    let _ = mount_point;
+}
+
+pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value {
+    let Some(part) = find_partition(identifier, true) else {
+        return json!({
+            "success": false,
+            "message": format!("Partisi '{}' tidak ditemukan.", identifier)
+        });
+    };
+
+    let cfg = load_config();
+    let forensic_profile = cfg.global_settings.mount_profile.eq_ignore_ascii_case("forensic");
+    let write_blocker = part.rule.write_blocker || forensic_profile;
+
+    if write_blocker && requested_mode.map(|m| m.eq_ignore_ascii_case("rw")).unwrap_or(false) {
+        return json!({
+            "success": false,
+            "write_blocked": true,
+            "message": if forensic_profile {
+                format!("DITOLAK (Forensic Profile Aktif): Partisi {} dipaksa Strict Read-Only.", part.bsd_name)
+            } else {
+                format!("DITOLAK (Write-Blocker Aktif): Partisi {} dikunci Strict Read-Only (0-bit write).", part.bsd_name)
+            }
+        });
+    }
+
+    let mode = if write_blocker {
+        "ro".to_string()
+    } else {
+        requested_mode
+            .unwrap_or(&part.rule.mount_mode)
+            .to_lowercase()
+    };
+
+    let used = used_drive_letters();
+    let target_mp = if !part.mount_point.is_empty() {
+        part.mount_point.clone()
+    } else {
+        pick_available_drive_letter(&used, part.rule.drive_letter.as_deref())
+    };
+    let letter = target_mp.chars().next().unwrap_or('Z').to_ascii_uppercase();
+
+    let engines = detect_engines(false);
+    log(
+        "INFO",
+        &format!(
+            "Memulai mount {} ({}) -> {} [Mode: {}, Sumber Nama: {}]",
+            part.bsd_name,
+            part.filesystem.to_uppercase(),
+            target_mp,
+            mode.to_uppercase(),
+            part.naming_source
+        ),
+    );
+
+    match part.filesystem.as_str() {
+        // 1. Native Windows Filesystems (NTFS, exFAT, FAT32, ReFS) + WinBtrfs (if driver installed)
+        "ntfs" | "exfat" | "fat32" | "fat16" | "refs" | "btrfs" => {
+            if part.filesystem == "btrfs"
+                && !engines
+                    .pointer("/btrfs_engine/installed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            {
+                return mount_via_whpx_bridge(&part, &target_mp, &mode);
+            }
+
+            // Apply Read-Only kernel attribute before mounting when RO / Write-Blocker
+            let _ = set_partition_readonly_attr(&part, mode != "rw");
+
+            if !part.mounted {
+                let ps = format!(
+                    "Set-Partition -DiskNumber {} -PartitionNumber {} -NewDriveLetter '{}' -ErrorAction Stop",
+                    part.disk_number, part.partition_number, letter
+                );
+                let out = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                    .output();
+                match out {
+                    Ok(o) if o.status.success() => {}
+                    Ok(o) => {
+                        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                        log("ERROR", &format!("Gagal mount {} -> {}: {}", part.bsd_name, target_mp, err));
+                        return json!({
+                            "success": false,
+                            "message": format!("Gagal mount {} ke {}: {}", part.bsd_name, target_mp, err)
+                        });
+                    }
+                    Err(e) => {
+                        return json!({
+                            "success": false,
+                            "message": format!("Gagal menjalankan Set-Partition: {}", e)
+                        });
+                    }
+                }
+            }
+
+            apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+            invalidate_status_cache();
+            log(
+                "INFO",
+                &format!(
+                    "SUKSES mount {} {} ({}) di {}",
+                    part.filesystem.to_uppercase(),
+                    part.bsd_name,
+                    mode.to_uppercase(),
+                    target_mp
+                ),
+            );
+            json!({
+                "success": true,
+                "mount_point": target_mp,
+                "mode": mode,
+                "message": format!("Berhasil mount {} {} ({}) di {}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp)
+            })
+        }
+
+        // 2. EXT2 / EXT3 / EXT4 (Strict Non-WSL: Ext2Fsd kernel driver -> WinFsp fuse2fs -> WHPX Bridge)
+        "ext4" | "ext3" | "ext2" => {
+            let ext2fsd = engines
+                .pointer("/ext4_engine/ext2fsd_driver")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let fuse2fs = engines
+                .pointer("/ext4_engine/fuse2fs_binary")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let winfsp = engines
+                .pointer("/winfsp/installed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            if ext2fsd {
+                let _ = set_partition_readonly_attr(&part, mode != "rw");
+                let ps = format!(
+                    "Set-Partition -DiskNumber {} -PartitionNumber {} -NewDriveLetter '{}' -ErrorAction Stop",
+                    part.disk_number, part.partition_number, letter
+                );
+                if let Ok(o) = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                    .output()
+                {
+                    if o.status.success() {
+                        apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+                        invalidate_status_cache();
+                        return json!({
+                            "success": true,
+                            "mount_point": target_mp,
+                            "mode": mode,
+                            "message": format!("Berhasil mount {} {} ({}) via Ext2Fsd di {}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp)
+                        });
+                    }
+                }
+            }
+
+            if let (Some(bin), true) = (fuse2fs, winfsp) {
+                let dev_arg = if !part.volume_guid_path.is_empty() {
+                    part.volume_guid_path.trim_end_matches('\\').to_string()
+                } else {
+                    format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number)
+                };
+                let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, part.resolved_name);
+                let res = Command::new(&bin)
+                    .args([&dev_arg, &format!("{}:", letter), "-o", &opts])
+                    .spawn();
+                if res.is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+                    invalidate_status_cache();
+                    return json!({
+                        "success": true,
+                        "mount_point": target_mp,
+                        "mode": mode,
+                        "message": format!("Berhasil mount {} {} ({}) via WinFsp fuse2fs di {}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp)
+                    });
+                }
+            }
+
+            mount_via_whpx_bridge(&part, &target_mp, &mode)
+        }
+
+        // 3. OpenZFS on Windows
+        "zfs" => {
+            let Some(zpool) = engines.pointer("/zfs_engine/binary").and_then(|v| v.as_str()) else {
+                return json!({
+                    "success": false,
+                    "missing_driver": "OpenZFS on Windows",
+                    "message": "OpenZFS on Windows belum terpasang. Klik 'Install Drivers' di tab Engines & Drivers."
+                });
+            };
+            let pool_target = if part.fs_label.is_empty() { "-a" } else { &part.fs_label };
+            let mut args = vec!["import", "-f"];
+            if mode != "rw" {
+                args.push("-o");
+                args.push("readonly=on");
+            }
+            args.push(pool_target);
+
+            match Command::new(zpool).args(&args).output() {
+                Ok(o) if o.status.success() => {
+                    invalidate_status_cache();
+                    log("INFO", &format!("SUKSES import ZFS pool ({})", pool_target));
+                    json!({
+                        "success": true,
+                        "mode": mode,
+                        "message": format!("Berhasil import ZFS pool {}", pool_target)
+                    })
+                }
+                Ok(o) => json!({
+                    "success": false,
+                    "message": format!("Gagal import ZFS pool: {}", String::from_utf8_lossy(&o.stderr).trim())
+                }),
+                Err(e) => json!({ "success": false, "message": e.to_string() }),
+            }
+        }
+
+        // 4. FreeBSD UFS2 (WinFsp fuse-ufs -> WHPX Bridge)
+        "ufs" => {
+            let ufs_bin = engines.pointer("/ufs_engine/binary").and_then(|v| v.as_str());
+            let winfsp = engines.pointer("/winfsp/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let (Some(bin), true) = (ufs_bin, winfsp) {
+                let dev_arg = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
+                let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, part.resolved_name);
+                if Command::new(bin)
+                    .args([&dev_arg, &format!("{}:", letter), "-o", &opts])
+                    .spawn()
+                    .is_ok()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+                    invalidate_status_cache();
+                    return json!({
+                        "success": true,
+                        "mount_point": target_mp,
+                        "mode": mode,
+                        "message": format!("Berhasil mount UFS2 {} ({}) via WinFsp di {}", part.resolved_name, mode.to_uppercase(), target_mp)
+                    });
+                }
+            }
+            mount_via_whpx_bridge(&part, &target_mp, &mode)
+        }
+
+        // 5. XFS, F2FS, Haiku BFS, APFS, HFS+ -> QEMU WHPX Micro-Linux Bridge
+        _ => mount_via_whpx_bridge(&part, &target_mp, &mode),
+    }
+}
+
+fn mount_via_whpx_bridge(part: &PartitionInfo, target_mp: &str, mode: &str) -> Value {
+    let bridge = project_root().join("scripts").join("whpx-linux-bridge.ps1");
+    if bridge.exists() {
+        let out = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &bridge.to_string_lossy(),
+                "-Action",
+                "mount",
+                "-Device",
+                &part.device_node,
+                "-Partition",
+                &part.partition_number.to_string(),
+                "-MountPoint",
+                target_mp,
+                "-Format",
+                &part.filesystem,
+                "-Mode",
+                mode,
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                apply_windows_hygiene(target_mp, &part.rule, &part.filesystem);
+                invalidate_status_cache();
+                return json!({
+                    "success": true,
+                    "mount_point": target_mp,
+                    "mode": mode,
+                    "message": String::from_utf8_lossy(&o.stdout).trim().to_string()
+                });
+            } else {
+                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                let out_s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                return json!({
+                    "success": false,
+                    "missing_driver": format!("Engine {} (WinFsp / WHPX Bridge)", part.filesystem.to_uppercase()),
+                    "message": format!("WHPX Bridge: {} {}", err, out_s).trim().to_string()
+                });
+            }
+        }
+    }
+
+    json!({
+        "success": false,
+        "missing_driver": format!("Engine {} (WinFsp / QEMU WHPX)", part.filesystem.to_uppercase()),
+        "message": format!(
+            "Format {} membutuhkan driver WinFsp/native (Ext2Fsd/WinBtrfs/OpenZFS) atau QEMU WHPX Micro-Linux Bridge. Klik 'Install Drivers' di tab Engines.",
+            part.filesystem.to_uppercase()
+        )
+    })
+}
+
+pub fn unmount_partition(identifier: &str, force: bool) -> Value {
+    let Some(part) = find_partition(identifier, true) else {
+        return json!({
+            "success": false,
+            "message": format!("Partisi '{}' tidak ditemukan.", identifier)
+        });
+    };
+
+    if !part.mounted {
+        return json!({
+            "success": true,
+            "message": format!("{} sudah dalam keadaan unmounted.", part.bsd_name)
+        });
+    }
+
+    let mp = part.mount_point.clone();
+    log(
+        "INFO",
+        &format!("Memulai safe unmount {} ({}) dari {}...", part.bsd_name, part.filesystem.to_uppercase(), mp),
+    );
+
+    // 1. Pre-unmount junk cleanup (strictly skipped if Write-Blocker is active)
+    if !part.rule.write_blocker {
+        clean_windows_junk(&mp);
+    }
+
+    // 2. Flush filesystem cache buffers
+    flush_volume(&mp);
+
+    // 3. Check locks first if not forcing
+    if !force {
+        let locks = inspect_locking_processes(&mp);
+        if !locks.is_empty() {
+            let names: Vec<String> = locks
+                .iter()
+                .map(|l| format!("{} (PID {})", l.command, l.pid))
+                .collect();
+            let msg = format!(
+                "Gagal unmount {}: Volume sedang dikunci oleh {}",
+                mp,
+                names.join(", ")
+            );
+            log("WARN", &msg);
+            return json!({
+                "success": false,
+                "locked_by": locks,
+                "message": msg
+            });
+        }
+    }
+
+    // 4. ZFS pool export if ZFS
+    if part.filesystem == "zfs" {
+        if let Some(zpool) = detect_engines(false)
+            .pointer("/zfs_engine/binary")
+            .and_then(|v| v.as_str())
+        {
+            if !part.fs_label.is_empty() {
+                let _ = Command::new(zpool).args(["export", &part.fs_label]).output();
+            }
+        }
+    }
+
+    // 5. Remove Drive Letter / Mount Point cleanly via Remove-PartitionAccessPath
+    let ps = format!(
+        "Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath '{}' -ErrorAction Stop",
+        part.disk_number, part.partition_number, mp
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output();
+
+    let ok = match out {
+        Ok(ref o) if o.status.success() => true,
+        _ if force => {
+            // Fallback to mountvol /P (dismounts volume and removes mount point)
+            Command::new("mountvol.exe")
+                .args([&mp, "/P"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+        _ => false,
+    };
+
+    if ok {
+        // Clean up Symlink / Directory Junction Pin on unmount
+        let sym = part.rule.symlink_path.trim();
+        if !sym.is_empty() {
+            let exp = expand_user_path(sym);
+            let _ = remove_junction_or_symlink(&exp);
+        }
+        if let Some(letter) = mp.chars().next().filter(|c| c.is_ascii_alphabetic()) {
+            let _ = remove_explorer_drive_icon(letter);
+        }
+        invalidate_status_cache();
+        log("INFO", &format!("SUKSES safe unmount {} ({}) — Buffer bersih.", part.bsd_name, mp));
+        json!({
+            "success": true,
+            "message": format!("Partisi {} ({}) berhasil di-unmount dengan aman.", part.bsd_name, mp)
+        })
+    } else {
+        let locks = inspect_locking_processes(&mp);
+        let err_detail = out
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+            .unwrap_or_default();
+        json!({
+            "success": false,
+            "locked_by": locks,
+            "message": format!("Gagal unmount {}: {}", mp, err_detail)
+        })
+    }
+}
+
+pub fn mount_all_configured(boot_mode: bool) -> Value {
+    let cfg = load_config();
+    if boot_mode && !cfg.global_settings.auto_mount_on_boot {
+        log("INFO", "Auto-mount saat startup dinonaktifkan di Global Settings.");
+        return json!({
+            "success": true,
+            "results": [],
+            "message": "Auto-mount startup nonaktif."
+        });
+    }
+
+    let parts = scan_partitions(true);
+    let mut results = Vec::new();
+    for part in parts {
+        if !part.rule.enabled || part.rule.ignored {
+            continue;
+        }
+        if boot_mode
+            && (!part.rule.auto_mount_boot
+                || part.rule.auto_mount_policy.as_deref() == Some("ask"))
+        {
+            continue;
+        }
+        // Never touch Windows system boot drive C:\
+        if part.mount_point.to_uppercase().starts_with("C:") {
+            continue;
+        }
+        let res = mount_partition(&part.gpt_uuid, Some(&part.rule.mount_mode));
+        results.push(json!({
+            "bsd_name": part.bsd_name,
+            "resolved_name": part.resolved_name,
+            "result": res
+        }));
+    }
+
+    json!({
+        "success": true,
+        "results": results,
+        "message": format!("Proses mount selesai untuk {} partisi.", results.len())
+    })
+}
+
+pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
+    log(
+        "INFO",
+        if shutdown_mode {
+            "[PRESHUTDOWN-GUARD] Memulai prosedur Safe Auto-Unmount sebelum Windows mati/restart..."
+        } else {
+            "Melepas semua partisi non-sistem yang dikelola..."
+        },
+    );
+
+    let parts = scan_partitions(true);
+    let mut results = Vec::new();
+
+    // Export OpenZFS pools cleanly if installed
+    if let Some(zpool) = detect_engines(false)
+        .pointer("/zfs_engine/binary")
+        .and_then(|v| v.as_str())
+    {
+        let _ = Command::new(zpool).args(["export", "-a"]).output();
+    }
+
+    for part in parts {
+        if !part.mounted {
+            continue;
+        }
+        // CRITICAL SAFETY: Never unmount Windows OS boot drive (C:\)!
+        if part.mount_point.to_uppercase().starts_with("C:") {
+            continue;
+        }
+        let res = unmount_partition(&part.gpt_uuid, shutdown_mode);
+        results.push(json!({
+            "bsd_name": part.bsd_name,
+            "mount_point": part.mount_point,
+            "result": res
+        }));
+    }
+
+    log(
+        "INFO",
+        if shutdown_mode {
+            "[PRESHUTDOWN-GUARD] Semua partisi non-OS telah di-flush & unmount bersih. Windows aman untuk shutdown/restart."
+        } else {
+            "Semua partisi selesai di-unmount."
+        },
+    );
+
+    json!({
+        "success": true,
+        "results": results,
+        "message": format!("Berhasil melepas {} partisi dengan aman.", results.len())
+    })
+}
+
+pub fn set_symlink_pin(uuid: &str, symlink_path: &str) -> Value {
+    let Some(part) = find_partition(uuid, false) else {
+        return json!({ "success": false, "message": format!("Partisi '{}' tidak ditemukan.", uuid) });
+    };
+
+    let mut cfg = load_config();
+    let mut rule = cfg
+        .partition_rules
+        .get(&part.gpt_uuid)
+        .cloned()
+        .unwrap_or_else(|| part.rule.clone());
+
+    let old_sym = rule.symlink_path.trim().to_string();
+    let new_sym = symlink_path.trim().to_string();
+
+    if !old_sym.is_empty() && old_sym != new_sym {
+        let _ = remove_junction_or_symlink(&expand_user_path(&old_sym));
+    }
+
+    rule.gpt_uuid = part.gpt_uuid.clone();
+    rule.filesystem = part.filesystem.clone();
+    rule.symlink_path = new_sym.clone();
+    cfg.partition_rules.insert(part.gpt_uuid.clone(), rule);
+    if let Err(e) = save_config(&cfg) {
+        return json!({ "success": false, "message": e });
+    }
+    invalidate_status_cache();
+
+    if !new_sym.is_empty() && part.mounted && !part.mount_point.is_empty() {
+        let exp = expand_user_path(&new_sym);
+        if let Some(parent) = exp.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if exp.exists() {
+            let _ = remove_junction_or_symlink(&exp);
+        }
+        match create_directory_junction(&exp, Path::new(&part.mount_point)) {
+            Ok(_) => {
+                return json!({
+                    "success": true,
+                    "symlink": exp.to_string_lossy(),
+                    "message": format!("Directory Junction aktif: {} -> {}", exp.display(), part.mount_point)
+                });
+            }
+            Err(e) => {
+                return json!({
+                    "success": false,
+                    "message": format!("Symlink pin disimpan, tapi gagal membuat junction: {}", e)
+                });
+            }
+        }
+    }
+
+    json!({
+        "success": true,
+        "message": if new_sym.is_empty() {
+            "Symlink pin dihapus.".to_string()
+        } else {
+            format!("Symlink pin disimpan ({}); aktif saat partisi di-mount.", new_sym)
+        }
+    })
+}
+

@@ -1,0 +1,18 @@
+[package]
+name = "unimount-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "UniMount Official Windows CLI (unimount.exe) — 100% parity with macOS CLI & Control Center"
+
+[[bin]]
+name = "unimount"
+path = "src/main.rs"
+
+[dependencies]
+unimount-core = { path = "../unimount-core" }
+serde_json.workspace = true
+ureq.workspace = true
+rpassword.workspace = true
+

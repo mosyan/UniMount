@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/unimount-core",
+    "crates/unimount-service",
+    "crates/unimount-cli",
+    "crates/unimount-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["Mochamad Syaiful Anwar <mosyans@mosyans.web.id>"]
+license = "MIT"
+repository = "https://github.com/mosyans/UniMount"
+homepage = "https://mosyans.web.id"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+once_cell = "1.19"
+thiserror = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+rand = "0.8"
+ureq = { version = "2.10", default-features = false, features = ["json"] }
+tiny_http = "0.12"
+rpassword = "7.3"
+windows-service = "0.7"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_RestartManager",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
