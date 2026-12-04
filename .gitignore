@@ -21,6 +21,7 @@ dist/*.msi
 # Windows Rust / Tauri & Legacy C++ build artifacts
 windows/target/
 windows/Cargo.lock
+windows/whpx-vm/dist/
 windows-legacy/build*/
 
 # Private Engineering Notes & Non-Redistributable Binaries

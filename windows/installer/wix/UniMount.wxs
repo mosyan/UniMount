@@ -38,6 +38,7 @@
         <Directory Id="VendorBinFolder" Name="vendor">
           <Directory Id="VendorBinSubFolder" Name="bin" />
         </Directory>
+        <Directory Id="WhpxVmFolder" Name="whpx-vm" />
       </Directory>
     </StandardDirectory>
 
@@ -79,6 +80,11 @@
              Level="1">
       <ComponentRef Id="UniMountServiceBinary" />
       <ComponentRef Id="UniMountInstallRegKey" />
+      <?ifdef var.WhpxVmDir ?>
+      <ComponentRef Id="WhpxVmKernel" />
+      <ComponentRef Id="WhpxVmInitrd" />
+      <ComponentRef Id="WhpxVmSums" />
+      <?endif?>
     </Feature>
 
     <Feature Id="OfficialCli"
@@ -253,6 +259,18 @@
                   Icon="UniMountIcon.ico" />
         <RegistryValue Root="HKCU" Key="Software\Mosyans\UniMount" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+
+      <?ifdef var.WhpxVmDir ?>
+      <Component Id="WhpxVmKernel" Directory="WhpxVmFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000018">
+        <File Id="WhpxVmlinuzFile" Source="$(var.WhpxVmDir)\vmlinuz" KeyPath="yes" />
+      </Component>
+      <Component Id="WhpxVmInitrd" Directory="WhpxVmFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000019">
+        <File Id="WhpxInitramfsFile" Source="$(var.WhpxVmDir)\initramfs.cpio.zst" KeyPath="yes" />
+      </Component>
+      <Component Id="WhpxVmSums" Directory="WhpxVmFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000020">
+        <File Id="WhpxSha256File" Source="$(var.WhpxVmDir)\SHA256SUMS.txt" KeyPath="yes" />
+      </Component>
+      <?endif?>
     </ComponentGroup>
   </Package>
 </Wix>

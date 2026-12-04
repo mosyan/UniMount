@@ -549,8 +549,12 @@ pub fn detect_engines(force_refresh: bool) -> Value {
     let qemu = find_bin(&["qemu-system-x86_64.exe"], &[&qemu_dir]);
     let whpx_ready = check_whpx_available();
     let vm_dir = crate::logging::system_data_dir().join("whpx-vm");
-    let whpx_vm_assets = vm_dir.join("vmlinuz").is_file()
-        && (vm_dir.join("initramfs.cpio.gz").is_file() || vm_dir.join("initramfs.cpio.zst").is_file());
+    let app_vm_dir = project_root().join("whpx-vm");
+    let has_vm_pair = |d: &std::path::Path| {
+        d.join("vmlinuz").is_file()
+            && (d.join("initramfs.cpio.zst").is_file() || d.join("initramfs.cpio.gz").is_file())
+    };
+    let whpx_vm_assets = has_vm_pair(&vm_dir) || has_vm_pair(&app_vm_dir);
     let whpx_bridge_ready = qemu.is_some() && whpx_vm_assets;
     let vc_dir = pf.join("VeraCrypt").to_string_lossy().to_string();
     let veracrypt = find_bin(&["VeraCrypt.exe"], &[&vc_dir]);
