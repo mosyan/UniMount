@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="UniMount by Mosyans"
+           Manufacturer="Mochamad Syaiful Anwar (Mosyans)"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="B7C9F2A1-4E53-4D88-9F12-6A3B8C4D5E6F"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="UniMount — Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Encrypted Drive Unlocker &amp; Multi-Boot Guard (Strict Non-WSL)" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="UniMountIcon.ico" SourceFile="$(var.IconsDir)\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="UniMountIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/mosyans/UniMount" />
+    <Property Id="ARPURLINFOABOUT" Value="https://mosyans.web.id" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.WixDir)\License.rtf" />
+
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <!-- Directory Tree -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="UniMount">
+        <Directory Id="ScriptsFolder" Name="scripts" />
+        <Directory Id="CompletionsFolder" Name="completions" />
+        <Directory Id="IconsFolder" Name="icons" />
+        <Directory Id="VendorBinFolder" Name="vendor">
+          <Directory Id="VendorBinSubFolder" Name="bin" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="UniMount" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- Feature Tree (supports GPO / enterprise MSI selective install) -->
+    <Feature Id="MainApplication"
+             Title="UniMount Desktop App &amp; System Tray"
+             Description="Native Tauri v2 + Edge WebView2 Control Center and System Tray."
+             Level="1">
+      <ComponentRef Id="UniMountAppExecutable" />
+      <ComponentRef Id="UniMountIconAsset" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="ExplorerContextMenuAndAssoc" />
+      <ComponentRef Id="PowerShellScripts" />
+      <ComponentRef Id="PowerShellCompletion" />
+    </Feature>
+
+    <Feature Id="PrivilegedService"
+             Title="UniMount Privileged Windows Service (PRESHUTDOWN Guard)"
+             Description="LocalSystem Windows Service (unimountd.exe) for boot auto-mount, local API (:19845), and safe pre-shutdown unmount."
+             Level="1">
+      <ComponentRef Id="UniMountServiceBinary" />
+    </Feature>
+
+    <Feature Id="OfficialCli"
+             Title="Official CLI (unimount.exe) &amp; System PATH"
+             Description="Unix-grade CLI with --json output, POSIX exit codes, and PowerShell autocomplete."
+             Level="1">
+      <ComponentRef Id="UniMountCliBinary" />
+      <ComponentRef Id="SystemPathEnv" />
+    </Feature>
+
+    <!-- Core Components -->
+    <ComponentGroup Id="UniMountComponents">
+      <Component Id="UniMountAppExecutable" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000001">
+        <File Id="UniMountExe" Source="$(var.BinDir)\UniMount.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="UniMountServiceBinary" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000002">
+        <File Id="UniMountdExe" Source="$(var.BinDir)\unimountd.exe" KeyPath="yes" />
+        <ServiceInstall Id="InstallUniMountService"
+                        Name="UniMountService"
+                        DisplayName="UniMount Privileged Disk &amp; Multi-Boot Guard Service"
+                        Description="Universal Partition Mounter, Forensic 0-Bit Write-Blocker, and Safe Pre-Shutdown Multi-Boot Guard (Strict Non-WSL)."
+                        Type="ownProcess"
+                        Start="auto"
+                        Arguments="--service"
+                        Account="LocalSystem"
+                        ErrorControl="normal"
+                        Vital="yes" />
+        <ServiceControl Id="ControlUniMountService"
+                        Name="UniMountService"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+
+      <Component Id="UniMountCliBinary" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000003">
+        <File Id="UniMountCliExe" Source="$(var.BinDir)\unimount.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="SystemPathEnv" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000004">
+        <Environment Id="PATH"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Mosyans\UniMount" Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+
+      <Component Id="UniMountIconAsset" Directory="IconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000005">
+        <File Id="AppIconIco" Source="$(var.IconsDir)\icon.ico" KeyPath="yes" />
+      </Component>
+
+      <Component Id="PowerShellScripts" Directory="ScriptsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000006">
+        <File Id="InstallDriversPs1" Source="$(var.ScriptsDir)\install-drivers.ps1" KeyPath="yes" />
+        <File Id="WhpxBridgePs1" Source="$(var.ScriptsDir)\whpx-linux-bridge.ps1" />
+        <File Id="UninstallWinPs1" Source="$(var.ScriptsDir)\uninstall-windows.ps1" />
+      </Component>
+
+      <Component Id="PowerShellCompletion" Directory="CompletionsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000007">
+        <File Id="UniMountPs1Comp" Source="$(var.CompletionsDir)\unimount.ps1" KeyPath="yes" />
+      </Component>
+
+      <!-- Explorer Right-Click "Mount with UniMount" Context Menu on Disk Images & Archives -->
+      <Component Id="ExplorerContextMenuAndAssoc" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000008">
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.iso\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.iso\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.img\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.img\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.qcow2\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.qcow2\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.vmdk\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.vmdk\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.vhdx\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.vhdx\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.vdi\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.vdi\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.e01\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount Forensic Image with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.e01\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.dmg\shell\UniMount">
+          <RegistryValue Type="string" Value="Mount with UniMount" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]UniMount.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.dmg\shell\UniMount\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+
+      <!-- Shortcuts -->
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000009">
+        <Shortcut Id="UniMountStartMenuShortcut"
+                  Name="UniMount by Mosyans"
+                  Description="Universal Partition Mounter, Forensic Write-Blocker &amp; Multi-Boot Guard"
+                  Target="[INSTALLFOLDER]UniMount.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="UniMountIcon.ico" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Mosyans\UniMount" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000010">
+        <Shortcut Id="UniMountDesktopShortcut"
+                  Name="UniMount"
+                  Description="Universal Partition Mounter &amp; Multi-Boot Guard"
+                  Target="[INSTALLFOLDER]UniMount.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="UniMountIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Mosyans\UniMount" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>
+
