@@ -18,9 +18,10 @@ dist/*.dmg
 dist/*.pkg
 dist/*.msi
 
-# Windows Rust / Tauri build artifacts
+# Windows Rust / Tauri & Legacy C++ build artifacts
 windows/target/
 windows/Cargo.lock
+windows-legacy/build*/
 
 # Private Engineering Notes & Non-Redistributable Binaries
 ARTIKEL_ENGINEERING_UNIMOUNT.md

@@ -1,0 +1,53 @@
+name: UniMount Windows Legacy/Classic CI & MSI Build (XP SP3 -> Win 11)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows-legacy/**'
+      - '.github/workflows/windows-legacy.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'windows-legacy/**'
+      - '.github/workflows/windows-legacy.yml'
+  workflow_dispatch:
+
+jobs:
+  build-legacy-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install WiX Toolset v5 CLI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.0
+          wix extension add -g WixToolset.UI.wixext/5.0.0
+
+      - name: Build, Test & Package Legacy Classic Edition (${{ matrix.arch }})
+        shell: pwsh
+        run: ./windows-legacy/installer/build-legacy.ps1 -Version 1.0.0 -Arch ${{ matrix.arch }}
+
+      - name: Verify Legacy CLI smoke tests (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          $cli = "windows-legacy/build-${{ matrix.arch }}/Release/unimount.exe"
+          & $cli version --json | Out-Host
+          & $cli about --json | Out-Host
+          & $cli nonexistent-cmd 2>$null
+          if ($LASTEXITCODE -ne 2) { throw "Expected exit code 2, got $LASTEXITCODE" }
+
+      - name: Upload Legacy MSI & Portable ZIP (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Windows-Legacy-${{ matrix.arch }}
+          path: |
+            dist/UniMount-1.0.0-Legacy-${{ matrix.arch }}.msi
+            dist/UniMount-1.0.0-Legacy-${{ matrix.arch }}-Portable.zip
+
