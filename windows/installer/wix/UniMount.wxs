@@ -26,12 +26,14 @@
 
     <ui:WixUI Id="WixUI_InstallDir" />
 
-    <!-- Directory Tree -->
-    <StandardDirectory Id="ProgramFiles64Folder">
+    <!-- Directory Tree (ProgramFiles6432Folder resolves cleanly for BOTH x64 and 32-bit x86 MSI builds!) -->
+    <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="UniMount">
         <Directory Id="ScriptsFolder" Name="scripts" />
         <Directory Id="CompletionsFolder" Name="completions" />
-        <Directory Id="IconsFolder" Name="icons" />
+        <Directory Id="IconsFolder" Name="icons">
+          <Directory Id="VolIconsFolder" Name="vol_icons" />
+        </Directory>
         <Directory Id="VendorBinFolder" Name="vendor">
           <Directory Id="VendorBinSubFolder" Name="bin" />
         </Directory>
@@ -51,6 +53,7 @@
              Level="1">
       <ComponentRef Id="UniMountAppExecutable" />
       <ComponentRef Id="UniMountIconAsset" />
+      <ComponentRef Id="UniMountVolIcons" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="ExplorerContextMenuAndAssoc" />
@@ -116,6 +119,13 @@
 
       <Component Id="UniMountIconAsset" Directory="IconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000005">
         <File Id="AppIconIco" Source="$(var.IconsDir)\icon.ico" KeyPath="yes" />
+      </Component>
+
+      <Component Id="UniMountVolIcons" Directory="VolIconsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000011">
+        <File Id="VolIconWindows" Source="$(var.IconsDir)\vol_icons\windows.ico" KeyPath="yes" />
+        <File Id="VolIconLinux" Source="$(var.IconsDir)\vol_icons\linux.ico" />
+        <File Id="VolIconFreeBsd" Source="$(var.IconsDir)\vol_icons\freebsd.ico" />
+        <File Id="VolIconHaiku" Source="$(var.IconsDir)\vol_icons\haiku.ico" />
       </Component>
 
       <Component Id="PowerShellScripts" Directory="ScriptsFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000006">

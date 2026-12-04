@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     UniMount Windows Native Build & WiX v4 Enterprise MSI Pipeline
@@ -10,6 +10,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "1.0.0",
+    [ValidateSet("x64", "x86", "arm64")]
     [string]$Arch = "x64",
     [switch]$SkipTests,
     [switch]$SkipMsi
@@ -17,10 +18,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$RustTarget = switch ($Arch) {
+    "x64"   { "x86_64-pc-windows-msvc" }
+    "x86"   { "i686-pc-windows-msvc" }
+    "arm64" { "aarch64-pc-windows-msvc" }
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $WinDir = Join-Path $RepoRoot "windows"
 $DistDir = Join-Path $RepoRoot "dist"
-$TargetBin = Join-Path $WinDir "target\release"
+$TargetBin = Join-Path $WinDir "target\$RustTarget\release"
 
 Write-Host "=================================================================" -ForegroundColor Cyan
 Write-Host " UniMount Windows Native Build Pipeline (v$Version · $Arch · Strict Non-WSL)" -ForegroundColor Cyan
@@ -81,10 +88,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Cargo unit tests failed!" }
     }
 
-    # 3. Compile Release Binaries
-    Write-Host "[3/5] Compiling Release binaries (unimountd.exe, unimount.exe, UniMount.exe)..." -ForegroundColor Yellow
-    cargo build --release --workspace
-    if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed!" }
+    # 3. Compile Release Binaries for selected target architecture (x64 / 32-bit x86 / arm64)
+    Write-Host "[3/5] Compiling Release binaries for $RustTarget (unimountd.exe, unimount.exe, UniMount.exe)..." -ForegroundColor Yellow
+    cargo build --release --workspace --target $RustTarget
+    if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed for $RustTarget!" }
 } finally {
     Pop-Location
 }

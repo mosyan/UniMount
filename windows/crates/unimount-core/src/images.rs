@@ -330,8 +330,42 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         let mp = mounts_root().join(format!("ARCHIVE_{}_{}", base_name, rand::random::<u16>() % 1000));
         let _ = fs::create_dir_all(&mp);
 
+        let fuse_arch = img_eng.get("fuse_archive").and_then(|v| v.as_str());
         let tar_bin = img_eng.get("tar_binary").and_then(|v| v.as_str());
         let sevenzip = img_eng.get("sevenzip").and_then(|v| v.as_str());
+
+        if let Some(fa_bin) = fuse_arch {
+            if Command::new(fa_bin)
+                .args([path_str, &mp.to_string_lossy()])
+                .spawn()
+                .is_ok()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let entry = MountedImage {
+                    id,
+                    file_path: path_str.to_string(),
+                    file_name: file_name.clone(),
+                    format: fmt.to_uppercase(),
+                    engine: "fuse-archive (WinFsp)".to_string(),
+                    mount_point: mp.to_string_lossy().to_string(),
+                    dev_node: None,
+                    staging_dir: None,
+                    mode: "ro".to_string(),
+                    overlay: false,
+                    overlay_path: None,
+                    mounted_at: Utc::now().to_rfc3339(),
+                };
+                let mut items = load_mounted_images();
+                items.push(entry.clone());
+                save_mounted_images(&items);
+                return json!({
+                    "success": true,
+                    "mount_point": mp.to_string_lossy(),
+                    "entry": entry,
+                    "message": format!("Archive di-mount (WinFsp Read-Only) di {}", mp.display())
+                });
+            }
+        }
 
         let (ok, engine_label, err_msg) = if matches!(fmt.as_str(), "zip" | "tar" | "tar.gz" | "tar.xz" | "tar.bz2" | "ova" | "ipsw")
             && tar_bin.is_some()
@@ -357,7 +391,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
             (
                 false,
                 String::new(),
-                format!("Format {} membutuhkan 7-Zip (winget install 7zip.7zip) terpasang.", fmt.to_uppercase()),
+                format!("Format {} membutuhkan WinFsp fuse-archive atau 7-Zip (winget install 7zip.7zip).", fmt.to_uppercase()),
             )
         };
 
@@ -392,7 +426,84 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         });
     }
 
-    // 6. VeraCrypt containers (.hc / .tc)
+    // 6. Linux SquashFS / AppImage & EROFS
+    if matches!(fmt.as_str(), "squashfs" | "appimage") {
+        let Some(sq_bin) = img_eng.get("squashfuse").and_then(|v| v.as_str()) else {
+            return json!({
+                "success": false,
+                "missing_driver": "squashfuse / unsquashfs",
+                "message": format!("Format {} membutuhkan squashfuse.exe (WinFsp) atau unsquashfs.exe terpasang.", fmt.to_uppercase())
+            });
+        };
+        let mp = mounts_root().join(format!("SQUASH_{}", base_name));
+        let _ = fs::create_dir_all(&mp);
+        let ok = if sq_bin.to_lowercase().contains("unsquashfs") {
+            Command::new(sq_bin)
+                .args(["-f", "-d", &mp.to_string_lossy(), path_str])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        } else {
+            Command::new(sq_bin)
+                .args([path_str, &mp.to_string_lossy()])
+                .spawn()
+                .is_ok()
+        };
+        if !ok {
+            let _ = fs::remove_dir_all(&mp);
+            return json!({ "success": false, "message": format!("Gagal membuka {} via {}.", fmt.to_uppercase(), sq_bin) });
+        }
+        let entry = MountedImage {
+            id,
+            file_path: path_str.to_string(),
+            file_name: file_name.clone(),
+            format: fmt.to_uppercase(),
+            engine: "squashfs-extract".to_string(),
+            mount_point: mp.to_string_lossy().to_string(),
+            dev_node: None,
+            staging_dir: Some(mp.to_string_lossy().to_string()),
+            mode: "ro".to_string(),
+            overlay: false,
+            overlay_path: None,
+            mounted_at: Utc::now().to_rfc3339(),
+        };
+        let mut items = load_mounted_images();
+        items.push(entry.clone());
+        save_mounted_images(&items);
+        return json!({
+            "success": true,
+            "mount_point": mp.to_string_lossy(),
+            "entry": entry,
+            "message": format!("Mounted {} di {}", fmt.to_uppercase(), mp.display())
+        });
+    }
+
+    if fmt == "erofs" {
+        return json!({
+            "success": false,
+            "missing_driver": "erofs-fuse",
+            "message": "Format EROFS membutuhkan erofsfuse.exe atau extract.erofs.exe terpasang."
+        });
+    }
+
+    if matches!(fmt.as_str(), "bin" | "cue" | "nrg" | "mdf" | "ccd" | "chd") {
+        let needed = if fmt == "chd" { "chdman.exe (MAME)" } else { "bchunk.exe / iat.exe / mdf2iso.exe / nrg2iso.exe" };
+        return json!({
+            "success": false,
+            "missing_driver": needed,
+            "message": format!("Format {} membutuhkan tool konversi {} terpasang.", fmt.to_uppercase(), needed)
+        });
+    }
+
+    if fmt == "aff" {
+        return json!({
+            "success": false,
+            "missing_driver": "afflib (affuse.exe)",
+            "message": "Format forensik AFF membutuhkan afflib (affuse.exe) terpasang."
+        });
+    }
+
+    // 7. VeraCrypt containers (.hc / .tc)
     if matches!(fmt.as_str(), "hc" | "tc") {
         return json!({
             "success": false,
@@ -529,6 +640,10 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
             .args(["/Unmount-Wim", &format!("/MountDir:{}", entry.mount_point), action_flag])
             .output();
         let _ = fs::remove_dir_all(&entry.mount_point);
+    } else if entry.engine == "Arsenal Image Mounter" {
+        if let Some(aim) = detect_image_engines().get("aim_cli").and_then(|v| v.as_str()) {
+            let _ = Command::new(aim).args(["--dismount"]).output();
+        }
     } else if entry.engine == "ImDisk" {
         if let Some(ref dev) = entry.dev_node {
             let _ = Command::new("imdisk.exe").args(["-D", "-m", dev]).output();
@@ -658,6 +773,41 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
             dir.join(format!("{}_converted.{}", stem, fmt_out))
         }
     };
+
+    let fmt_in = detect_image_format(Path::new(path_str));
+    if fmt_out == "iso" && fmt_in == "bin" {
+        let cue = Path::new(path_str).with_extension("cue");
+        if let Some(bchunk) = crate::engines::find_bin(&["bchunk.exe"], &[]) {
+            if cue.exists() {
+                let prefix = out_path.with_extension("");
+                match Command::new(&bchunk)
+                    .args([path_str, &cue.to_string_lossy(), &prefix.to_string_lossy()])
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {
+                        let iso01 = format!("{}01.iso", prefix.display());
+                        return json!({
+                            "success": true,
+                            "output_path": iso01,
+                            "message": format!("Berhasil convert .bin+.cue ke {}", iso01)
+                        });
+                    }
+                    Ok(o) => {
+                        return json!({
+                            "success": false,
+                            "message": String::from_utf8_lossy(&o.stderr).trim().to_string()
+                        });
+                    }
+                    Err(e) => return json!({ "success": false, "message": e.to_string() }),
+                }
+            }
+        }
+        return json!({
+            "success": false,
+            "missing_driver": "bchunk.exe",
+            "message": "Butuh bchunk.exe dan file .cue pasangan untuk convert .bin ke .iso."
+        });
+    }
 
     let Some(qemu_img) = detect_image_engines().get("qemu_img").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
         return json!({

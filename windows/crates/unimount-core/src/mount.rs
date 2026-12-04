@@ -10,20 +10,118 @@
 //! - Hygiene: Anti-Windows-Junk, Registry DriveIcons (0 files written to foreign OS),
 //!   NTFS Directory Junction Symlink Pin, Safe Pre-Shutdown Unmount All.
 
-use crate::config::{load_config, save_config};
+use crate::config::{atomic_write, load_config, save_config};
 use crate::doctor::inspect_locking_processes;
 use crate::engines::{detect_engines, project_root};
-use crate::logging::log;
+use crate::logging::{log, system_data_dir};
 use crate::models::{PartitionInfo, PartitionRule};
 use crate::naming::pick_available_drive_letter;
 use crate::win32_disk::{
     find_partition, invalidate_status_cache, scan_partitions, set_partition_readonly_attr,
     used_drive_letters,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WinFspMountRecord {
+    gpt_uuid: String,
+    bsd_name: String,
+    drive_letter: String,
+    pid: u32,
+    engine: String,
+}
+
+fn winfsp_mounts_file() -> PathBuf {
+    system_data_dir().join("winfsp_mounts.json")
+}
+
+fn load_winfsp_mounts() -> Vec<WinFspMountRecord> {
+    fs::read_to_string(winfsp_mounts_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_winfsp_mounts(list: &[WinFspMountRecord]) {
+    if let Ok(json) = serde_json::to_string_pretty(list) {
+        let _ = atomic_write(&winfsp_mounts_file(), &json);
+    }
+}
+
+fn register_winfsp_mount(part: &PartitionInfo, drive_letter: &str, pid: u32, engine: &str) {
+    let mut list = load_winfsp_mounts();
+    list.retain(|m| !m.gpt_uuid.eq_ignore_ascii_case(&part.gpt_uuid));
+    list.push(WinFspMountRecord {
+        gpt_uuid: part.gpt_uuid.clone(),
+        bsd_name: part.bsd_name.clone(),
+        drive_letter: drive_letter.to_string(),
+        pid,
+        engine: engine.to_string(),
+    });
+    save_winfsp_mounts(&list);
+}
+
+fn unmount_tracked_winfsp(part: &PartitionInfo) -> bool {
+    let mut list = load_winfsp_mounts();
+    let Some(pos) = list.iter().position(|m| {
+        m.gpt_uuid.eq_ignore_ascii_case(&part.gpt_uuid)
+            || m.bsd_name.eq_ignore_ascii_case(&part.bsd_name)
+    }) else {
+        return false;
+    };
+    let rec = list.remove(pos);
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill.exe")
+            .args(["/PID", &rec.pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    save_winfsp_mounts(&list);
+    log(
+        "INFO",
+        &format!(
+            "[WINFSP] Unmounted {} ({} PID {}) cleanly.",
+            rec.drive_letter, rec.engine, rec.pid
+        ),
+    );
+    true
+}
+
+fn assign_native_drive_letter(part: &PartitionInfo, letter: char) -> Result<(), String> {
+    let target_mp = format!("{}:\\", letter);
+    // Fast native Win32 SetVolumeMountPointW when Volume GUID is known
+    #[cfg(windows)]
+    if !part.volume_guid_path.is_empty() {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::SetVolumeMountPointW;
+
+        let mut mp_w: Vec<u16> = OsStr::new(&target_mp).encode_wide().collect();
+        mp_w.push(0);
+        let mut vg_w: Vec<u16> = OsStr::new(&part.volume_guid_path).encode_wide().collect();
+        vg_w.push(0);
+        if unsafe { SetVolumeMountPointW(mp_w.as_ptr(), vg_w.as_ptr()) } != 0 {
+            return Ok(());
+        }
+    }
+
+    let ps = format!(
+        "Add-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath '{}' -ErrorAction Stop",
+        part.disk_number, part.partition_number, target_mp
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+}
 
 pub fn expand_user_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
@@ -308,29 +406,12 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
             let _ = set_partition_readonly_attr(&part, mode != "rw");
 
             if !part.mounted {
-                let ps = format!(
-                    "Set-Partition -DiskNumber {} -PartitionNumber {} -NewDriveLetter '{}' -ErrorAction Stop",
-                    part.disk_number, part.partition_number, letter
-                );
-                let out = Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-                    .output();
-                match out {
-                    Ok(o) if o.status.success() => {}
-                    Ok(o) => {
-                        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                        log("ERROR", &format!("Gagal mount {} -> {}: {}", part.bsd_name, target_mp, err));
-                        return json!({
-                            "success": false,
-                            "message": format!("Gagal mount {} ke {}: {}", part.bsd_name, target_mp, err)
-                        });
-                    }
-                    Err(e) => {
-                        return json!({
-                            "success": false,
-                            "message": format!("Gagal menjalankan Set-Partition: {}", e)
-                        });
-                    }
+                if let Err(err) = assign_native_drive_letter(&part, letter) {
+                    log("ERROR", &format!("Gagal mount {} -> {}: {}", part.bsd_name, target_mp, err));
+                    return json!({
+                        "success": false,
+                        "message": format!("Gagal mount {} ke {}: {}", part.bsd_name, target_mp, err)
+                    });
                 }
             }
 
@@ -399,10 +480,11 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                     format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number)
                 };
                 let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, part.resolved_name);
-                let res = Command::new(&bin)
+                if let Ok(child) = Command::new(&bin)
                     .args([&dev_arg, &format!("{}:", letter), "-o", &opts])
-                    .spawn();
-                if res.is_ok() {
+                    .spawn()
+                {
+                    register_winfsp_mount(&part, &target_mp, child.id(), "fuse2fs");
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
                     invalidate_status_cache();
@@ -460,11 +542,11 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
             if let (Some(bin), true) = (ufs_bin, winfsp) {
                 let dev_arg = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
                 let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, part.resolved_name);
-                if Command::new(bin)
+                if let Ok(child) = Command::new(bin)
                     .args([&dev_arg, &format!("{}:", letter), "-o", &opts])
                     .spawn()
-                    .is_ok()
                 {
+                    register_winfsp_mount(&part, &target_mp, child.id(), "fuse-ufs");
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
                     invalidate_status_cache();
@@ -604,30 +686,52 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         }
     }
 
-    // 5. Remove Drive Letter / Mount Point cleanly via Remove-PartitionAccessPath
-    let ps = format!(
-        "Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath '{}' -ErrorAction Stop",
-        part.disk_number, part.partition_number, mp
-    );
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-        .output();
+    // 5. If mounted via tracked WinFsp FUSE process, terminate cleanly first
+    let winfsp_unmounted = unmount_tracked_winfsp(&part);
 
-    let ok = match out {
-        Ok(ref o) if o.status.success() => true,
-        _ if force => {
-            // Fallback to mountvol /P (dismounts volume and removes mount point)
-            Command::new("mountvol.exe")
+    // 6. Remove Drive Letter / Mount Point cleanly via Win32 DeleteVolumeMountPointW -> Remove-PartitionAccessPath -> mountvol
+    let mut ok = winfsp_unmounted;
+    let mut err_detail = String::new();
+    if !ok {
+        #[cfg(windows)]
+        {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::DeleteVolumeMountPointW;
+            let mut mp_w: Vec<u16> = OsStr::new(&mp).encode_wide().collect();
+            mp_w.push(0);
+            if unsafe { DeleteVolumeMountPointW(mp_w.as_ptr()) } != 0 {
+                ok = true;
+            }
+        }
+    }
+    if !ok {
+        let ps = format!(
+            "Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath '{}' -ErrorAction Stop",
+            part.disk_number, part.partition_number, mp
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output();
+        ok = match out {
+            Ok(ref o) if o.status.success() => true,
+            _ if force => Command::new("mountvol.exe")
                 .args([&mp, "/P"])
                 .output()
                 .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
-        _ => false,
-    };
+                .unwrap_or(false),
+            Ok(ref o) => {
+                err_detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                false
+            }
+            Err(e) => {
+                err_detail = e.to_string();
+                false
+            }
+        };
+    }
 
     if ok {
-        // Clean up Symlink / Directory Junction Pin on unmount
         let sym = part.rule.symlink_path.trim();
         if !sym.is_empty() {
             let exp = expand_user_path(sym);
@@ -644,10 +748,6 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         })
     } else {
         let locks = inspect_locking_processes(&mp);
-        let err_detail = out
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-            .unwrap_or_default();
         json!({
             "success": false,
             "locked_by": locks,
