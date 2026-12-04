@@ -233,7 +233,7 @@ function Stop-WhpxMountRecord($rec) {
     if ($rec.qemu_pid) {
         $proc = Get-Process -Id ([int]$rec.qemu_pid) -ErrorAction SilentlyContinue
         if ($proc) {
-            if (-not $proc.WaitForExit(8000)) {
+            if (-not $proc.WaitForExit(12000)) {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             }
         }

@@ -26,6 +26,7 @@ use crate::win32_disk::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -33,6 +34,175 @@ use std::sync::Mutex;
 
 static WINFSP_MOUNTS_MUTEX: Mutex<()> = Mutex::new(());
 static NATIVE_MOUNTS_MUTEX: Mutex<()> = Mutex::new(());
+static SENTINEL_MUTEX: Mutex<()> = Mutex::new(());
+static CRASH_GUARD_UUIDS: once_cell::sync::Lazy<Mutex<HashSet<String>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(HashSet::new()));
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MountSentinelEntry {
+    gpt_uuid: String,
+    bsd_name: String,
+    disk_number: u32,
+    partition_number: u32,
+    filesystem: String,
+    mode: String,
+    mount_point: String,
+    #[serde(default)]
+    volume_guid_path: String,
+    started_at: String,
+}
+
+fn sentinel_file() -> PathBuf {
+    system_data_dir().join("mounted_sentinel.json")
+}
+
+fn load_sentinel_unlocked() -> Vec<MountSentinelEntry> {
+    fs::read_to_string(sentinel_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_sentinel_unlocked(list: &[MountSentinelEntry]) {
+    if let Ok(json) = serde_json::to_string_pretty(list) {
+        let _ = atomic_write(&sentinel_file(), &json);
+    }
+}
+
+pub fn is_crash_guarded_uuid(gpt_uuid: &str) -> bool {
+    let key = gpt_uuid.trim().to_ascii_uppercase();
+    CRASH_GUARD_UUIDS
+        .lock()
+        .map(|g| g.contains(&key))
+        .unwrap_or(false)
+}
+
+pub fn clear_crash_guard_uuid(gpt_uuid: &str) {
+    let key = gpt_uuid.trim().to_ascii_uppercase();
+    if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
+        g.remove(&key);
+    }
+}
+
+fn record_mount_sentinel(part: &PartitionInfo, mount_point: &str, mode: &str) {
+    let _g = SENTINEL_MUTEX.lock();
+    let mut list = load_sentinel_unlocked();
+    list.retain(|e| !e.gpt_uuid.eq_ignore_ascii_case(&part.gpt_uuid));
+    list.push(MountSentinelEntry {
+        gpt_uuid: part.gpt_uuid.clone(),
+        bsd_name: part.bsd_name.clone(),
+        disk_number: part.disk_number,
+        partition_number: part.partition_number,
+        filesystem: part.filesystem.clone(),
+        mode: mode.to_string(),
+        mount_point: mount_point.to_string(),
+        volume_guid_path: part.volume_guid_path.clone(),
+        started_at: chrono::Utc::now().to_rfc3339(),
+    });
+    save_sentinel_unlocked(&list);
+}
+
+fn clear_mount_sentinel(gpt_uuid: &str) {
+    let _g = SENTINEL_MUTEX.lock();
+    let mut list = load_sentinel_unlocked();
+    let prev = list.len();
+    list.retain(|e| !e.gpt_uuid.eq_ignore_ascii_case(gpt_uuid));
+    if list.len() != prev {
+        save_sentinel_unlocked(&list);
+    }
+}
+
+fn clear_all_mount_sentinels() {
+    let _g = SENTINEL_MUTEX.lock();
+    save_sentinel_unlocked(&[]);
+}
+
+/// Sudden Power-Loss / Blackout Crash Recovery Guard (runs at service startup before boot auto-mount).
+/// Detects mounts left open by an abrupt power cut/BSOD, cleans dead FUSE/QEMU/TMP handles,
+/// replays ext3/ext4 journals when safe, and places crash-interrupted RW volumes under Dirty Guard.
+pub fn recover_from_unclean_shutdown() {
+    // 1. Prune stale WinFsp user-mode mount records left from a crash
+    {
+        let _g = WINFSP_MOUNTS_MUTEX.lock();
+        let list = load_winfsp_mounts_unlocked();
+        let alive: Vec<_> = list
+            .into_iter()
+            .filter(|m| m.pid > 4 && crate::engines::is_process_running_pid(m.pid))
+            .collect();
+        save_winfsp_mounts_unlocked(&alive);
+    }
+
+    // 2. Inspect Write-Ahead Mount Sentinel (`mounted_sentinel.json`)
+    let leftover = {
+        let _g = SENTINEL_MUTEX.lock();
+        let list = load_sentinel_unlocked();
+        if !list.is_empty() {
+            save_sentinel_unlocked(&[]);
+        }
+        list
+    };
+
+    if leftover.is_empty() {
+        return;
+    }
+
+    log(
+        "WARN",
+        &format!(
+            "[CRASH-RECOVERY-GUARD] Terdeteksi {} mount aktif yang terputus mendadak (mati listrik/crash) pada sesi sebelumnya!",
+            leftover.len()
+        ),
+    );
+
+    let cfg = load_config();
+    let forensic = cfg.global_settings.mount_profile.eq_ignore_ascii_case("forensic");
+    let e2fsck = detect_engines(false)
+        .pointer("/ext4_engine/fsck_binary")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    for entry in leftover {
+        if entry.mode.eq_ignore_ascii_case("rw") {
+            if let Ok(mut guard) = CRASH_GUARD_UUIDS.lock() {
+                guard.insert(entry.gpt_uuid.trim().to_ascii_uppercase());
+            }
+            log(
+                "WARN",
+                &format!(
+                    "[CRASH-RECOVERY-GUARD] {} ({}, R/W) belum ter-unmount bersih sebelum PC mati; diaktifkan proteksi safe-RO sampai journal/chkdsk terverifikasi.",
+                    entry.bsd_name,
+                    entry.filesystem.to_uppercase()
+                ),
+            );
+            if !forensic
+                && matches!(entry.filesystem.as_str(), "ext4" | "ext3")
+                && entry.partition_number > 0
+            {
+                if let Some(ref fsck) = e2fsck {
+                    let dev = format!(
+                        r"\\.\Harddisk{}Partition{}",
+                        entry.disk_number, entry.partition_number
+                    );
+                    let ok = hidden_command(fsck)
+                        .args(["-p", "-E", "journal_only", &dev])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false);
+                    if ok {
+                        clear_crash_guard_uuid(&entry.gpt_uuid);
+                        log(
+                            "INFO",
+                            &format!(
+                                "[CRASH-RECOVERY-GUARD] Journal replay {} ({}) selesai dengan aman.",
+                                entry.bsd_name, entry.filesystem.to_uppercase()
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WinFspMountRecord {
@@ -193,11 +363,26 @@ fn unmount_tracked_winfsp(part: &PartitionInfo) -> bool {
         return false;
     };
     let rec = list.remove(pos);
+
+    // Flush Windows VFS cache before signalling the FUSE daemon so dirty superblock/journal writes land cleanly
+    flush_and_dismount_volume(&rec.drive_letter, "", true);
+
     #[cfg(windows)]
     if rec.pid > 4 {
-        let _ = hidden_command("taskkill.exe")
-            .args(["/PID", &rec.pid.to_string(), "/T", "/F"])
-            .output();
+        let pid_s = rec.pid.to_string();
+        // Send graceful shutdown first and wait up to 4 seconds before force-killing
+        let _ = hidden_command("taskkill.exe").args(["/PID", &pid_s, "/T"]).output();
+        for _ in 0..25 {
+            if !crate::engines::is_process_running_pid(rec.pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(160));
+        }
+        if crate::engines::is_process_running_pid(rec.pid) {
+            let _ = hidden_command("taskkill.exe")
+                .args(["/PID", &pid_s, "/T", "/F"])
+                .output();
+        }
     }
     save_winfsp_mounts_unlocked(&list);
     log(
@@ -531,18 +716,158 @@ pub fn remove_junction_or_symlink(link_path: &Path) -> Result<(), String> {
     }
 }
 
-/// Flush volume filesystem buffers before unmount (`FlushFileBuffers`)
-pub fn flush_volume(mount_point: &str) {
+/// Flush Windows kernel filesystem cache (`FlushFileBuffers`) and optionally lock + dismount
+/// (`FSCTL_LOCK_VOLUME` + `FSCTL_DISMOUNT_VOLUME`) so metadata/journals hit physical storage cleanly.
+pub fn flush_and_dismount_volume(mount_point: &str, volume_guid: &str, lock_and_dismount: bool) {
     #[cfg(windows)]
     {
-        if let Some(letter) = extract_drive_root_letter(mount_point) {
-            let vol_path = format!(r"\\.\{}:", letter);
-            if let Ok(f) = fs::OpenOptions::new().read(true).write(true).open(&vol_path) {
-                let _ = f.sync_all();
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FlushFileBuffers, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const GENERIC_RW: u32 = 0x8000_0000 | 0x4000_0000;
+        const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
+        const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
+
+        let target = if let Some(letter) = extract_drive_root_letter(mount_point) {
+            Some(format!(r"\\.\{}:", letter))
+        } else {
+            let vg = volume_guid.trim().trim_end_matches('\\');
+            if vg.starts_with(r"\\?\Volume{") {
+                Some(vg.to_string())
+            } else {
+                None
+            }
+        };
+
+        if let Some(vol_path) = target {
+            let vol_w: Vec<u16> = OsStr::new(&vol_path)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let h = CreateFileW(
+                    vol_w.as_ptr(),
+                    GENERIC_RW,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                );
+                if h != INVALID_HANDLE_VALUE {
+                    let _ = FlushFileBuffers(h);
+                    if lock_and_dismount {
+                        let mut ret: u32 = 0;
+                        for _ in 0..3 {
+                            if DeviceIoControl(
+                                h,
+                                FSCTL_LOCK_VOLUME,
+                                std::ptr::null(),
+                                0,
+                                std::ptr::null_mut(),
+                                0,
+                                &mut ret,
+                                std::ptr::null_mut(),
+                            ) != 0
+                            {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(40));
+                        }
+                        let _ = DeviceIoControl(
+                            h,
+                            FSCTL_DISMOUNT_VOLUME,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null_mut(),
+                            0,
+                            &mut ret,
+                            std::ptr::null_mut(),
+                        );
+                    }
+                    CloseHandle(h);
+                }
             }
         }
     }
-    let _ = mount_point;
+    let _ = (mount_point, volume_guid, lock_and_dismount);
+}
+
+/// Flush volume filesystem buffers before unmount (`FlushFileBuffers`)
+pub fn flush_volume(mount_point: &str) {
+    flush_and_dismount_volume(mount_point, "", false);
+}
+
+/// Background anti-power-loss watchdog: periodically flushes dirty OS buffers ONLY on active R/W
+/// UniMount-managed partitions & virtual disks (never touches R/O, Write-Blocked, Forensic, or C:\).
+pub fn flush_active_rw_volumes() {
+    let cfg = load_config();
+    if cfg.global_settings.mount_profile.eq_ignore_ascii_case("forensic") {
+        return;
+    }
+    for part in scan_partitions(false) {
+        if is_protected_from_bulk_ops(&part)
+            || !part.mounted
+            || !part.read_write
+            || part.rule.write_blocker
+        {
+            continue;
+        }
+        let managed = is_tracked_native_mount(&part.gpt_uuid)
+            || has_tracked_winfsp_mount(&part)
+            || has_tracked_whpx_mount(&part)
+            || part.rule.enabled;
+        if managed {
+            flush_and_dismount_volume(&part.mount_point, &part.volume_guid_path, false);
+        }
+    }
+    for img in crate::images::load_mounted_images() {
+        if img.mode.eq_ignore_ascii_case("rw") || img.mode.eq_ignore_ascii_case("cow") {
+            flush_and_dismount_volume(&img.mount_point, "", false);
+        }
+    }
+}
+
+fn try_journal_replay_if_needed(part: &PartitionInfo, engines: &Value) -> bool {
+    if matches!(part.filesystem.as_str(), "ext4" | "ext3") {
+        if let Some(fsck) = engines
+            .pointer("/ext4_engine/fsck_binary")
+            .and_then(|v| v.as_str())
+        {
+            let dev = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
+            let ok = hidden_command(fsck)
+                .args(["-p", "-E", "journal_only", &dev])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if ok {
+                clear_crash_guard_uuid(&part.gpt_uuid);
+                log(
+                    "INFO",
+                    &format!(
+                        "[DIRTY-GUARD] Pre-mount journal replay pada {} berhasil.",
+                        part.bsd_name
+                    ),
+                );
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn finalize_mount_bookkeeping(part: &PartitionInfo, target_mp: &str, mode: &str, track_native: bool) {
+    if track_native {
+        record_native_mount(&part.gpt_uuid);
+    }
+    record_mount_sentinel(part, target_mp, mode);
+    apply_windows_hygiene(target_mp, &part.rule, &part.filesystem);
+    invalidate_status_cache();
 }
 
 pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value {
@@ -576,13 +901,56 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
         });
     }
 
-    let mode = if write_blocker {
+    let engines = detect_engines(false);
+    let mut mode = if write_blocker {
         "ro".to_string()
     } else {
         requested_mode
             .unwrap_or(&part.rule.mount_mode)
             .to_lowercase()
     };
+
+    // Crash / Dirty Filesystem Safety Guard: prevent silent RW corruption on unclean/crash-interrupted filesystems
+    let mut dirty_ro_downgraded = false;
+    if mode == "rw" {
+        let native_dirty = {
+            #[cfg(windows)]
+            {
+                crate::doctor::is_volume_dirty_native(&part).unwrap_or(false)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        let sb_dirty = matches!(
+            part.superblock_state.as_str(),
+            "dirty" | "needs_journal_replay"
+        );
+        let crash_dirty = is_crash_guarded_uuid(&part.gpt_uuid);
+
+        if native_dirty || sb_dirty || crash_dirty {
+            let replayed = if !native_dirty && (sb_dirty || crash_dirty) && part.rule.run_fsck_premount {
+                try_journal_replay_if_needed(&part, &engines)
+            } else {
+                false
+            };
+            if !replayed
+                && (part.rule.safe_ro_fallback || cfg.global_settings.safe_ro_fallback_on_dirty)
+            {
+                mode = "ro".to_string();
+                dirty_ro_downgraded = true;
+                log(
+                    "WARN",
+                    &format!(
+                        "[DIRTY-GUARD] {} ({}) terdeteksi dirty/unclean shutdown — otomatis dialihkan ke Read-Only aman untuk mencegah corrupt.",
+                        part.bsd_name,
+                        part.filesystem.to_uppercase()
+                    ),
+                );
+            }
+        }
+    }
 
     let used = used_drive_letters();
     let target_mp = if !part.mount_point.is_empty() {
@@ -597,7 +965,6 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
         });
     };
 
-    let engines = detect_engines(false);
     log(
         "INFO",
         &format!(
@@ -609,6 +976,12 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
             part.naming_source
         ),
     );
+
+    let ro_notice = if dirty_ro_downgraded {
+        " [DIRTY-GUARD: Otomatis dialihkan ke R/O aman karena unclean shutdown/dirty bit]"
+    } else {
+        ""
+    };
 
     match part.filesystem.as_str() {
         // 1. Native Windows Filesystems (NTFS, exFAT, FAT32, ReFS) + WinBtrfs (if driver installed)
@@ -645,24 +1018,24 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                 }
             }
 
-            record_native_mount(&part.gpt_uuid);
-            apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-            invalidate_status_cache();
+            finalize_mount_bookkeeping(&part, &target_mp, &mode, true);
             log(
                 "INFO",
                 &format!(
-                    "SUKSES mount {} {} ({}) di {}",
+                    "SUKSES mount {} {} ({}) di {}{}",
                     part.filesystem.to_uppercase(),
                     part.bsd_name,
                     mode.to_uppercase(),
-                    target_mp
+                    target_mp,
+                    ro_notice
                 ),
             );
             json!({
                 "success": true,
                 "mount_point": target_mp,
                 "mode": mode,
-                "message": format!("Berhasil mount {} {} ({}) di {}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp)
+                "ro_fallback": dirty_ro_downgraded,
+                "message": format!("Berhasil mount {} {} ({}) di {}{}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp, ro_notice)
             })
         }
 
@@ -700,14 +1073,13 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                     .output()
                 {
                     if o.status.success() {
-                        record_native_mount(&part.gpt_uuid);
-                        apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-                        invalidate_status_cache();
+                        finalize_mount_bookkeeping(&part, &target_mp, &mode, true);
                         return json!({
                             "success": true,
                             "mount_point": target_mp,
                             "mode": mode,
-                            "message": format!("Berhasil mount {} {} ({}) via Ext2Fsd di {}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp)
+                            "ro_fallback": dirty_ro_downgraded,
+                            "message": format!("Berhasil mount {} {} ({}) via Ext2Fsd di {}{}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp, ro_notice)
                         });
                     }
                 }
@@ -731,13 +1103,13 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if !matches!(child.try_wait(), Ok(Some(_))) {
                         register_winfsp_mount(&part, &target_mp, child.id(), "fuse2fs");
-                        apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-                        invalidate_status_cache();
+                        finalize_mount_bookkeeping(&part, &target_mp, &mode, false);
                         return json!({
                             "success": true,
                             "mount_point": target_mp,
                             "mode": mode,
-                            "message": format!("Berhasil mount {} {} ({}) via WinFsp fuse2fs di {}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp)
+                            "ro_fallback": dirty_ro_downgraded,
+                            "message": format!("Berhasil mount {} {} ({}) via WinFsp fuse2fs di {}{}", part.filesystem.to_uppercase(), part.resolved_name, mode.to_uppercase(), target_mp, ro_notice)
                         });
                     }
                 }
@@ -779,12 +1151,14 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
             match hidden_command(zpool).args(&args).output() {
                 Ok(o) if o.status.success() => {
                     record_native_mount(&part.gpt_uuid);
+                    record_mount_sentinel(&part, pool_target, &mode);
                     invalidate_status_cache();
                     log("INFO", &format!("SUKSES import ZFS pool ({})", pool_target));
                     json!({
                         "success": true,
                         "mode": mode,
-                        "message": format!("Berhasil import ZFS pool {}", pool_target)
+                        "ro_fallback": dirty_ro_downgraded,
+                        "message": format!("Berhasil import ZFS pool {}{}", pool_target, ro_notice)
                     })
                 }
                 Ok(o) => json!({
@@ -813,13 +1187,13 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if !matches!(child.try_wait(), Ok(Some(_))) {
                         register_winfsp_mount(&part, &target_mp, child.id(), "fuse-ufs");
-                        apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-                        invalidate_status_cache();
+                        finalize_mount_bookkeeping(&part, &target_mp, &mode, false);
                         return json!({
                             "success": true,
                             "mount_point": target_mp,
                             "mode": mode,
-                            "message": format!("Berhasil mount UFS2 {} ({}) via WinFsp di {}", part.resolved_name, mode.to_uppercase(), target_mp)
+                            "ro_fallback": dirty_ro_downgraded,
+                            "message": format!("Berhasil mount UFS2 {} ({}) via WinFsp di {}{}", part.resolved_name, mode.to_uppercase(), target_mp, ro_notice)
                         });
                     }
                 }
@@ -860,14 +1234,13 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                         });
                     }
                 }
-                record_native_mount(&part.gpt_uuid);
-                apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-                invalidate_status_cache();
+                finalize_mount_bookkeeping(&part, &target_mp, &mode, true);
                 return json!({
                     "success": true,
                     "mount_point": target_mp,
                     "mode": mode,
-                    "message": format!("Berhasil mount Apple APFS {} ({}) via Native Kernel Driver di {}", part.resolved_name, mode.to_uppercase(), target_mp)
+                    "ro_fallback": dirty_ro_downgraded,
+                    "message": format!("Berhasil mount Apple APFS {} ({}) via Native Kernel Driver di {}{}", part.resolved_name, mode.to_uppercase(), target_mp, ro_notice)
                 });
             }
 
@@ -888,8 +1261,7 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if !matches!(child.try_wait(), Ok(Some(_))) {
                         register_winfsp_mount(&part, &target_mp, child.id(), "apfs-fuse");
-                        apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-                        invalidate_status_cache();
+                        finalize_mount_bookkeeping(&part, &target_mp, "ro", false);
                         return json!({
                             "success": true,
                             "mount_point": target_mp,
@@ -933,19 +1305,19 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                         });
                     }
                 }
-                record_native_mount(&part.gpt_uuid);
-                apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
-                invalidate_status_cache();
+                finalize_mount_bookkeeping(&part, &target_mp, effective_mode, true);
                 return json!({
                     "success": true,
                     "mount_point": target_mp,
                     "mode": effective_mode,
+                    "ro_fallback": dirty_ro_downgraded,
                     "message": format!(
-                        "Berhasil mount Apple HFS+ {} ({}) via {} di {}",
+                        "Berhasil mount Apple HFS+ {} ({}) via {} di {}{}",
                         part.resolved_name,
                         effective_mode.to_uppercase(),
                         if hfs_native_rw { "Native HFS+ Kernel Driver" } else { "Apple Boot Camp (AppleHFS.sys)" },
-                        target_mp
+                        target_mp,
+                        ro_notice
                     )
                 });
             }
@@ -985,8 +1357,7 @@ fn mount_via_whpx_bridge(part: &PartitionInfo, target_mp: &str, mode: &str) -> V
             .output();
         if let Ok(o) = out {
             if o.status.success() {
-                apply_windows_hygiene(target_mp, &part.rule, &part.filesystem);
-                invalidate_status_cache();
+                finalize_mount_bookkeeping(part, target_mp, mode, false);
                 return json!({
                     "success": true,
                     "mount_point": target_mp,
@@ -1059,8 +1430,8 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         clean_windows_junk(&mp);
     }
 
-    // 2. Flush filesystem cache buffers
-    flush_volume(&mp);
+    // 2. Flush filesystem cache buffers (plus kernel lock & dismount when forcing/native eject)
+    flush_and_dismount_volume(&mp, &part.volume_guid_path, force || (!tracked_winfsp && !tracked_whpx));
 
     // 3. Check locks first if not forcing (native mounts only; WinFsp/WHPX teardown handles processes)
     if !force && !tracked_winfsp && !tracked_whpx && !mp.is_empty() {
@@ -1154,6 +1525,8 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
 
     if ok {
         remove_native_mount(&part.gpt_uuid);
+        clear_mount_sentinel(&part.gpt_uuid);
+        clear_crash_guard_uuid(&part.gpt_uuid);
         let sym = part.rule.symlink_path.trim();
         if !sym.is_empty() {
             let exp = expand_user_path(sym);
@@ -1245,11 +1618,17 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
         },
     );
 
+    // 0. Flush all dirty R/W buffers across managed partitions & mounted virtual disks first
+    flush_active_rw_volumes();
+
     let parts = scan_partitions(true);
     let mut results = Vec::new();
 
     // Cleanly stop & flush all active WHPX Micro-Linux Bridge VMs (QMP ACPI powerdown -> sync + umount)
     unmount_all_whpx_bridges();
+
+    // Unmount all active mounted virtual disks / archives / CoW overlays safely
+    let image_results = crate::images::unmount_all_mounted_images(shutdown_mode);
 
     // Export OpenZFS pools belonging to scanned non-system ZFS partitions if installed
     if let Some(zpool) = detect_engines(false)
@@ -1291,19 +1670,22 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
         }));
     }
 
+    clear_all_mount_sentinels();
+
     log(
         "INFO",
         if shutdown_mode {
-            "[PRESHUTDOWN-GUARD] Semua partisi non-OS telah di-flush & unmount bersih. Windows aman untuk shutdown/restart."
+            "[PRESHUTDOWN-GUARD] Semua partisi & image non-OS telah di-flush & unmount bersih. Windows aman untuk shutdown/restart."
         } else {
-            "Semua partisi yang dikelola selesai di-unmount."
+            "Semua partisi & image yang dikelola selesai di-unmount."
         },
     );
 
     json!({
         "success": true,
         "results": results,
-        "message": format!("Berhasil melepas {} partisi dengan aman.", results.len())
+        "image_results": image_results,
+        "message": format!("Berhasil melepas {} partisi & {} image dengan aman.", results.len(), image_results.len())
     })
 }
 
@@ -1432,6 +1814,28 @@ mod tests {
         assert!(is_protected_from_bulk_ops(&dummy_part(false, false, "C:\\")));
         assert!(!is_protected_from_bulk_ops(&dummy_part(false, false, "D:\\")));
         assert!(!is_protected_from_bulk_ops(&dummy_part(false, false, "")));
+    }
+
+    #[test]
+    fn unclean_shutdown_sentinel_triggers_crash_guard_for_rw_mounts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNIMOUNT_DATA_DIR", dir.path());
+
+        let mut p_rw = dummy_part(false, false, "E:\\");
+        p_rw.gpt_uuid = "CRASH-TEST-RW-UUID".to_string();
+        super::record_mount_sentinel(&p_rw, "E:\\", "rw");
+
+        let mut p_ro = dummy_part(false, false, "F:\\");
+        p_ro.gpt_uuid = "CRASH-TEST-RO-UUID".to_string();
+        super::record_mount_sentinel(&p_ro, "F:\\", "ro");
+
+        super::recover_from_unclean_shutdown();
+        assert!(super::is_crash_guarded_uuid("CRASH-TEST-RW-UUID"));
+        assert!(!super::is_crash_guarded_uuid("CRASH-TEST-RO-UUID"));
+        assert!(super::load_sentinel_unlocked().is_empty());
+
+        super::clear_crash_guard_uuid("CRASH-TEST-RW-UUID");
+        assert!(!super::is_crash_guarded_uuid("CRASH-TEST-RW-UUID"));
     }
 }
 

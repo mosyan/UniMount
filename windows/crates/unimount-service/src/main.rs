@@ -4,9 +4,23 @@ mod http_api;
 mod win_service;
 
 use serde_json::json;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use unimount_core::dispatcher::handle_action;
+
+#[cfg(windows)]
+static CONSOLE_SHUTDOWN_FLAG: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
+    if matches!(ctrl_type, 0 | 2 | 5 | 6) {
+        if let Some(flag) = CONSOLE_SHUTDOWN_FLAG.get() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        return 1;
+    }
+    0
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,7 +78,24 @@ fn main() {
         }
         "--daemon" | "daemon" => {
             let flag = Arc::new(AtomicBool::new(false));
-            if let Err(e) = http_api::run_http_server(flag, false) {
+            #[cfg(windows)]
+            {
+                let _ = CONSOLE_SHUTDOWN_FLAG.set(Arc::clone(&flag));
+                unsafe {
+                    let _ = windows_sys::Win32::System::Console::SetConsoleCtrlHandler(
+                        Some(console_ctrl_handler),
+                        1,
+                    );
+                }
+            }
+            let res = http_api::run_http_server(Arc::clone(&flag), false);
+            if flag.load(Ordering::SeqCst) {
+                let cfg = unimount_core::config::load_config();
+                if cfg.global_settings.safe_unmount_on_shutdown {
+                    let _ = unimount_core::mount::unmount_all_managed(true);
+                }
+            }
+            if let Err(e) = res {
                 eprintln!("{}", e);
                 std::process::exit(1);
             }

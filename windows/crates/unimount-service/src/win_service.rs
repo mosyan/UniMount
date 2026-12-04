@@ -12,11 +12,11 @@ pub mod scm {
     use std::sync::Arc;
     use std::time::Duration;
     use unimount_core::logging::log;
-    use unimount_core::mount::unmount_all_managed;
+    use unimount_core::mount::{flush_active_rw_volumes, unmount_all_managed};
     use unimount_core::{SERVICE_DISPLAY_NAME, SERVICE_NAME};
     use windows_service::service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-        ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+        PowerEventParam, ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
+        ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -35,7 +35,17 @@ pub mod scm {
         }
     }
 
+    fn configure_preshutdown_timeout() {
+        if let Ok(manager) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) {
+            if let Ok(svc) = manager.open_service(SERVICE_NAME, ServiceAccess::CHANGE_CONFIG) {
+                let _ = svc.set_preshutdown_timeout(Duration::from_secs(60));
+            }
+        }
+    }
+
     fn run_service() -> Result<(), String> {
+        configure_preshutdown_timeout();
+
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown_flag);
         let is_preshutdown_flag = Arc::new(AtomicBool::new(false));
@@ -55,6 +65,19 @@ pub mod scm {
                     shutdown_clone.store(true, Ordering::SeqCst);
                     ServiceControlHandlerResult::NoError
                 }
+                ServiceControl::PowerEvent(PowerEventParam::QuerySuspend | PowerEventParam::Suspend) => {
+                    // Flush dirty R/W buffers immediately before Sleep/Hibernate; unmount foreign mounts if configured
+                    let _ = std::thread::spawn(|| {
+                        flush_active_rw_volumes();
+                        let cfg = unimount_core::config::load_config();
+                        if cfg.global_settings.unmount_on_sleep || cfg.global_settings.safe_unmount_on_shutdown {
+                            log("INFO", "[POWER-GUARD] Sistem akan Sleep/Hibernate — flush & unmount partisi/VM aktif...");
+                            let _ = unmount_all_managed(true);
+                        }
+                    });
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::PowerEvent(_) => ServiceControlHandlerResult::NoError,
                 ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
                 _ => ServiceControlHandlerResult::NotImplemented,
             }
@@ -67,7 +90,9 @@ pub mod scm {
             .set_service_status(ServiceStatus {
                 service_type: ServiceType::OWN_PROCESS,
                 current_state: ServiceState::Running,
-                controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
+                controls_accepted: ServiceControlAccept::STOP
+                    | ServiceControlAccept::PRESHUTDOWN
+                    | ServiceControlAccept::POWER_EVENT,
                 exit_code: ServiceExitCode::Win32(0),
                 checkpoint: 0,
                 wait_hint: Duration::default(),
@@ -83,13 +108,36 @@ pub mod scm {
             controls_accepted: ServiceControlAccept::empty(),
             exit_code: ServiceExitCode::Win32(0),
             checkpoint: 1,
-            wait_hint: Duration::from_secs(45),
+            wait_hint: Duration::from_secs(65),
             process_id: None,
         });
 
         let cfg = unimount_core::config::load_config();
         let is_shutdown = is_preshutdown_flag.load(Ordering::SeqCst);
         if cfg.global_settings.safe_unmount_on_shutdown {
+            // Keep updating SCM StopPending checkpoints every 2s so Windows never terminates mid-flush
+            let hb_done = Arc::new(AtomicBool::new(false));
+            let hb_flag = Arc::clone(&hb_done);
+            let hb_thread = std::thread::spawn(move || {
+                let mut cp: u32 = 2;
+                while !hb_flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if hb_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = status_handle.set_service_status(ServiceStatus {
+                        service_type: ServiceType::OWN_PROCESS,
+                        current_state: ServiceState::StopPending,
+                        controls_accepted: ServiceControlAccept::empty(),
+                        exit_code: ServiceExitCode::Win32(0),
+                        checkpoint: cp,
+                        wait_hint: Duration::from_secs(65),
+                        process_id: None,
+                    });
+                    cp = cp.saturating_add(1);
+                }
+            });
+
             log(
                 "INFO",
                 if is_shutdown {
@@ -99,15 +147,10 @@ pub mod scm {
                 },
             );
             let _ = unmount_all_managed(is_shutdown);
-            let _ = status_handle.set_service_status(ServiceStatus {
-                service_type: ServiceType::OWN_PROCESS,
-                current_state: ServiceState::StopPending,
-                controls_accepted: ServiceControlAccept::empty(),
-                exit_code: ServiceExitCode::Win32(0),
-                checkpoint: 2,
-                wait_hint: Duration::from_secs(5),
-                process_id: None,
-            });
+            hb_done.store(true, Ordering::SeqCst);
+            let _ = hb_thread.join();
+        } else {
+            flush_active_rw_volumes();
         }
 
         let _ = status_handle.set_service_status(ServiceStatus {
@@ -151,6 +194,7 @@ pub mod scm {
         let _ = service.set_description(
             "UniMount Universal Partition Mounter, Forensic 0-Bit Write-Blocker, and Safe Pre-Shutdown Multi-Boot Guard.",
         );
+        let _ = service.set_preshutdown_timeout(Duration::from_secs(60));
         let _ = service.start(&[OsString::from("--service")]);
         Ok(())
     }

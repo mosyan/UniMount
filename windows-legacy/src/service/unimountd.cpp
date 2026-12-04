@@ -324,6 +324,10 @@ static int install_service() {
         SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
         cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
     if (svc) {
+        if (!unimount::is_nt5_xp()) {
+            DWORD preshutdown_ms = 60000;
+            ChangeServiceConfig2A(svc, 7 /* SERVICE_CONFIG_PRESHUTDOWN_INFO */, &preshutdown_ms);
+        }
         StartServiceA(svc, 0, nullptr);
         CloseServiceHandle(svc);
         CloseServiceHandle(scm);

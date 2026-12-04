@@ -14,7 +14,7 @@ use crate::win32_disk::{find_partition, invalidate_status_cache};
 use serde_json::{json, Value};
 
 #[cfg(windows)]
-fn is_volume_dirty_native(part: &PartitionInfo) -> Option<bool> {
+pub fn is_volume_dirty_native(part: &PartitionInfo) -> Option<bool> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -270,6 +270,9 @@ pub fn repair_partition(identifier: &str) -> Value {
             );
             match hidden_command("chkdsk.exe").args(&chkdsk_args).output() {
                 Ok(o) => {
+                    if o.status.success() {
+                        crate::mount::clear_crash_guard_uuid(&part.gpt_uuid);
+                    }
                     invalidate_status_cache();
                     let combined = format!(
                         "{}\n{}",
@@ -318,6 +321,9 @@ pub fn repair_partition(identifier: &str) -> Value {
                 Ok(o) => {
                     let code = o.status.code().unwrap_or(1);
                     let ok = code == 0 || code == 1;
+                    if ok {
+                        crate::mount::clear_crash_guard_uuid(&part.gpt_uuid);
+                    }
                     invalidate_status_cache();
                     json!({
                         "success": ok,

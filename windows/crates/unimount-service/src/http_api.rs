@@ -18,7 +18,9 @@ use unimount_core::config::daemon_pid_path;
 use unimount_core::dispatcher::handle_action;
 use unimount_core::engines::is_elevated;
 use unimount_core::logging::log;
-use unimount_core::mount::mount_all_configured;
+use unimount_core::mount::{
+    flush_active_rw_volumes, mount_all_configured, recover_from_unclean_shutdown,
+};
 use unimount_core::security::{
     clear_api_token, constant_time_eq, generate_and_store_api_token, is_allowed_origin,
 };
@@ -269,6 +271,10 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
     );
     let _ = unimount_core::config::atomic_write(&daemon_pid_path(), &pid_content);
 
+    if is_elevated() {
+        recover_from_unclean_shutdown();
+    }
+
     if run_boot_mount && is_elevated() {
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(2));
@@ -282,6 +288,25 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
             );
         });
     }
+
+    // Periodic R/W buffer flush watchdog (every 15s) to minimize dirty cache loss on sudden power cut
+    let flush_flag = Arc::clone(&shutdown_flag);
+    let flush_handle = is_elevated().then(|| {
+        std::thread::spawn(move || {
+            let mut ticks = 0u32;
+            while !flush_flag.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(500));
+                if flush_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                ticks += 1;
+                if ticks >= 30 {
+                    ticks = 0;
+                    flush_active_rw_volumes();
+                }
+            }
+        })
+    });
 
     let (tx, rx) = mpsc::sync_channel::<tiny_http::Request>(QUEUE_CAPACITY);
     let shared_rx = Arc::new(Mutex::new(rx));
@@ -332,6 +357,9 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
     }
 
     drop(tx);
+    if let Some(fh) = flush_handle {
+        let _ = fh.join();
+    }
     for w in workers {
         let _ = w.join();
     }

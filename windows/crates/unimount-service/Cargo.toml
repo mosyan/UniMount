@@ -17,4 +17,5 @@ tiny_http.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-service.workspace = true
+windows-sys.workspace = true
 

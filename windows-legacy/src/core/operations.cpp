@@ -295,8 +295,16 @@ void unmount_all_on_shutdown() {
             // Skip native Windows data volumes not managed by custom UniMount rules to avoid breaking Windows volumes
             if (cfg.partition_rules.find(p.gpt_uuid) == cfg.partition_rules.end()) continue;
         }
-        do_unmount_partition(p.gpt_uuid, false);
+        do_unmount_partition(p.gpt_uuid, true);
     }
+    for (const auto& img : load_mounted_images()) {
+        if (!img.mount_point.empty()) flush_and_dismount_volume(img.mount_point);
+        if (img.engine == "ImDisk" && !img.dev_node.empty()) {
+            std::string imd = find_binary({"imdisk.exe"});
+            if (!imd.empty()) run_process_no_shell(imd, {"-D", "-m", img.dev_node});
+        }
+    }
+    save_mounted_images({});
     log_msg("INFO", "[SHUTDOWN-GUARD] Shutdown flush & unmount completed cleanly.");
 }
 
