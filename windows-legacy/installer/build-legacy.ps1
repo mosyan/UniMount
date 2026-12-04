@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     UniMount Classic / Legacy Edition Build Pipeline (Windows XP SP3 -> Windows 11, x86 32-bit & x64 64-bit)
@@ -20,7 +20,7 @@ $DistDir = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
 Write-Host "=================================================================" -ForegroundColor Cyan
-Write-Host " UniMount Classic/Legacy Build (v$Version · $Arch · XP SP3 -> Win 11)" -ForegroundColor Cyan
+Write-Host " UniMount Classic/Legacy Build (v$Version - $Arch - XP SP3 -> Win 11)" -ForegroundColor Cyan
 Write-Host "=================================================================" -ForegroundColor Cyan
 
 $CmakeArch = if ($Arch -eq "x86") { "Win32" } else { "x64" }

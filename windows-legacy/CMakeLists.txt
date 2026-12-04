@@ -48,7 +48,7 @@ endif()
 # 3. Pure Native Win32 5-Tab GUI + System Tray (`UniMount.exe`)
 if(WIN32)
     add_executable(UniMount WIN32 src/gui/unimount_gui.cpp src/gui/resource.rc)
-    target_link_libraries(UniMount PRIVATE unimount_legacy_core comctl32 comdlg32 shell32 user32 gdi32)
+    target_link_libraries(UniMount PRIVATE unimount_legacy_core ws2_32 comctl32 comdlg32 shell32 user32 gdi32)
 endif()
 
 # 4. Automated Core Unit Tests (runs on both Windows and Linux!)

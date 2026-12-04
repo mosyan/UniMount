@@ -127,6 +127,18 @@ static void test_superblocks() {
     assert(inspect_superblock_bytes(nullptr, 0, ufs.data(), ufs.size(), sb));
     assert(sb.fs == "ufs");
     std::cout << "PASS superblock: FreeBSD UFS2\n";
+
+    // ReFS & FAT16
+    std::vector<uint8_t> refs(512, 0);
+    std::memcpy(refs.data() + 3, "ReFS\0", 5);
+    assert(inspect_superblock_bytes(refs.data(), refs.size(), nullptr, 0, sb));
+    assert(sb.fs == "refs");
+    std::vector<uint8_t> fat16(512, 0);
+    std::memcpy(fat16.data() + 43, "LEGACY_FAT ", 11);
+    std::memcpy(fat16.data() + 54, "FAT16   ", 8);
+    assert(inspect_superblock_bytes(fat16.data(), fat16.size(), nullptr, 0, sb));
+    assert(sb.fs == "fat16" && sb.label == "LEGACY_FAT");
+    std::cout << "PASS superblock: ReFS & FAT16\n";
 }
 
 static void test_naming_and_config() {
@@ -142,13 +154,23 @@ static void test_naming_and_config() {
 
     UniMountConfig cfg = load_config();
     cfg.global_settings.mount_profile = "forensic";
+    RecentImage tr{"C:\\foo\\img[1].iso", "img[1].iso", "ISO", true, "now"};
+    cfg.recent_images.push_back(tr);
+    PartitionRule pr;
+    pr.gpt_uuid = "11111111-2222-3333-4444-555555555555";
+    pr.filesystem = "ext4";
+    pr.custom_name = "data{v2}";
+    pr.write_blocker = true;
+    cfg.partition_rules[pr.gpt_uuid] = pr;
     assert(save_config(cfg));
     UniMountConfig loaded = load_config();
     assert(loaded.global_settings.mount_profile == "forensic");
+    assert(!loaded.recent_images.empty() && loaded.recent_images.back().file_name == "img[1].iso");
+    assert(loaded.partition_rules.count(pr.gpt_uuid) == 1 && loaded.partition_rules[pr.gpt_uuid].custom_name == "data{v2}");
     log_msg("INFO", "Unit test log entry");
     auto logs = read_recent_logs(10);
     assert(!logs.empty());
-    std::cout << "PASS atomic config & audit logging\n";
+    std::cout << "PASS atomic config & quote-aware JSON parser (brackets/braces in strings)\n";
 
     // Security primitives: 256-bit API token, constant-time compare & Origin whitelist
     std::string tok = generate_and_store_api_token();

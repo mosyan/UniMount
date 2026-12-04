@@ -86,18 +86,25 @@ std::string get_log_path() {
 }
 
 static std::string now_timestamp() {
+#ifdef _WIN32
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char buf[80];
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u",
+                  static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth),
+                  static_cast<unsigned>(st.wDay), static_cast<unsigned>(st.wHour),
+                  static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond));
+    return buf;
+#else
     std::time_t t = std::time(nullptr);
     std::tm tm_val{};
-#ifdef _WIN32
-    localtime_s(&tm_val, &t);
-#else
     localtime_r(&t, &tm_val);
-#endif
     char buf[80];
     std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
                   tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
                   tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
     return buf;
+#endif
 }
 
 void log_msg(const std::string& level, const std::string& msg) {
@@ -187,19 +194,19 @@ UniMountConfig load_config() {
     cfg.global_settings.anti_junk = json::get_bool(raw, "anti_windows_junk", true);
     cfg.global_settings.mount_profile = json::get_string(raw, "mount_profile", "normal");
 
-    // Parse simple recent_images entries if present
-    size_t rpos = raw.find("\"recent_images\"");
-    if (rpos != std::string::npos) {
-        size_t arr_start = raw.find('[', rpos);
-        size_t arr_end = (arr_start != std::string::npos) ? raw.find(']', arr_start) : std::string::npos;
-        if (arr_start != std::string::npos && arr_end != std::string::npos) {
-            size_t cur = arr_start;
-            while (true) {
-                size_t obj_s = raw.find('{', cur);
-                if (obj_s == std::string::npos || obj_s >= arr_end) break;
-                size_t obj_e = raw.find('}', obj_s);
+    // Parse recent_images array using quote-aware bracket matching
+    size_t rcolon = json::find_key_colon(raw, "recent_images");
+    if (rcolon != std::string::npos) {
+        size_t arr_start = json::skip_ws(raw, rcolon + 1);
+        size_t arr_end = json::find_matching_delim(raw, arr_start, '[', ']');
+        if (arr_end != std::string::npos) {
+            size_t cur = arr_start + 1;
+            while (cur < arr_end) {
+                while (cur < arr_end && raw[cur] != '{') ++cur;
+                if (cur >= arr_end) break;
+                size_t obj_e = json::find_matching_delim(raw, cur, '{', '}');
                 if (obj_e == std::string::npos || obj_e > arr_end) break;
-                std::string obj = raw.substr(obj_s, obj_e - obj_s + 1);
+                std::string obj = raw.substr(cur, obj_e - cur + 1);
                 RecentImage img;
                 img.file_path = json::get_string(obj, "file_path");
                 img.file_name = json::get_string(obj, "file_name");
@@ -212,18 +219,19 @@ UniMountConfig load_config() {
         }
     }
 
-    // Parse partition_rules entries
-    size_t ppos = raw.find("\"partition_rules\"");
-    if (ppos != std::string::npos) {
-        size_t obj_s = raw.find('{', ppos);
-        if (obj_s != std::string::npos) {
-            size_t cur = obj_s + 1;
-            while (cur < raw.size()) {
-                size_t inner_s = raw.find('{', cur);
-                if (inner_s == std::string::npos) break;
-                size_t inner_e = raw.find('}', inner_s);
-                if (inner_e == std::string::npos) break;
-                std::string entry = raw.substr(inner_s, inner_e - inner_s + 1);
+    // Parse partition_rules map using quote-aware brace matching
+    size_t pcolon = json::find_key_colon(raw, "partition_rules");
+    if (pcolon != std::string::npos) {
+        size_t map_start = json::skip_ws(raw, pcolon + 1);
+        size_t map_end = json::find_matching_delim(raw, map_start, '{', '}');
+        if (map_end != std::string::npos) {
+            size_t cur = map_start + 1;
+            while (cur < map_end) {
+                while (cur < map_end && raw[cur] != '{') ++cur;
+                if (cur >= map_end) break;
+                size_t inner_e = json::find_matching_delim(raw, cur, '{', '}');
+                if (inner_e == std::string::npos || inner_e > map_end) break;
+                std::string entry = raw.substr(cur, inner_e - cur + 1);
                 std::string uuid = json::get_string(entry, "gpt_uuid");
                 if (!uuid.empty()) {
                     PartitionRule r;
@@ -243,7 +251,6 @@ UniMountConfig load_config() {
                     cfg.partition_rules[uuid] = r;
                 }
                 cur = inner_e + 1;
-                if (cur < raw.size() && raw[cur] == '}') break;
             }
         }
     }
@@ -363,6 +370,10 @@ std::string read_api_token() {
     return (tok.size() == 64) ? tok : "";
 }
 
+void delete_api_token() {
+    std::remove(api_token_file_path().c_str());
+}
+
 bool constant_time_eq(const std::string& a, const std::string& b) {
     if (a.size() != b.size()) return false;
     unsigned char diff = 0;
@@ -470,10 +481,10 @@ std::vector<MountedImage> load_mounted_images() {
     ss << f.rdbuf();
     std::string raw = ss.str();
     size_t cur = 0;
-    while (true) {
+    while (cur < raw.size()) {
         size_t s = raw.find('{', cur);
         if (s == std::string::npos) break;
-        size_t e = raw.find('}', s);
+        size_t e = json::find_matching_delim(raw, s, '{', '}');
         if (e == std::string::npos) break;
         std::string obj = raw.substr(s, e - s + 1);
         MountedImage m;

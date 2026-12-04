@@ -44,6 +44,7 @@ static std::string serialize_partition(const PartitionInfo& p) {
       << "\"read_only\":" << json::bool_str(p.read_only) << ","
       << "\"engine_label\":" << json::quote(p.engine_label) << ","
       << "\"is_system_partition\":" << json::bool_str(p.is_system_partition) << ","
+      << "\"is_host_os_drive\":" << json::bool_str(p.is_host_os_drive) << ","
       << "\"superblock_state\":" << json::quote(p.superblock_state) << ","
       << "\"encrypted\":" << json::bool_str(p.encrypted) << ","
       << "\"encryption_type\":" << json::quote(p.encryption_type) << ","
@@ -93,6 +94,9 @@ static std::string do_mount_partition(const std::string& id, const std::string& 
     if (!find_partition(id, part, true)) {
         return json::result(false, "Partition '" + id + "' not found.");
     }
+    if (part.is_host_os_drive) {
+        return json::result(false, "PROTECTED: Active Windows OS partition cannot be mounted/remounted or write-blocked.");
+    }
     UniMountConfig cfg = load_config();
     bool forensic = cfg.global_settings.mount_profile == "forensic";
     bool wb = part.rule.write_blocker || forensic;
@@ -106,13 +110,24 @@ static std::string do_mount_partition(const std::string& id, const std::string& 
                                 : pick_available_drive_letter(get_used_drive_letters(), part.rule.drive_letter);
 
 #ifdef _WIN32
+    bool newly_mapped = false;
     if (!part.mounted && !part.volume_guid_path.empty()) {
         if (!SetVolumeMountPointA(target_mp.c_str(), part.volume_guid_path.c_str())) {
             return json::result(false, "SetVolumeMountPoint failed for " + part.bsd_name + " -> " + target_mp);
         }
+        newly_mapped = true;
     }
+    part.mount_point = target_mp;
     if (mode != "rw") {
-        set_partition_readonly(part, true);
+        bool ro_ok = set_partition_readonly(part, true);
+        if (!ro_ok && wb) {
+            if (newly_mapped) {
+                DeleteVolumeMountPointA(target_mp.c_str());
+            }
+            return json::result(false,
+                                "BLOCKED (Write-Blocker/Forensic): Failed enforcing kernel Read-Only on " + part.bsd_name + ". Mount aborted for 0-bit integrity.",
+                                "\"write_blocked\":true");
+        }
     } else {
         set_partition_readonly(part, false);
     }
@@ -130,15 +145,16 @@ static std::string do_unmount_partition(const std::string& id, bool force) {
     if (!part.mounted) {
         return json::result(true, part.bsd_name + " is already unmounted.");
     }
-    if (!part.mount_point.empty() && (part.mount_point[0] == 'C' || part.mount_point[0] == 'c')) {
-        return json::result(false, "Safety Guard: Cannot unmount OS system drive C:\\.");
+    if (part.is_host_os_drive || (!part.mount_point.empty() &&
+        static_cast<char>(std::toupper(static_cast<unsigned char>(part.mount_point[0]))) == get_host_os_drive_letter())) {
+        return json::result(false, "Safety Guard: Cannot unmount active OS system drive.");
     }
 
     flush_and_dismount_volume(part.mount_point);
 #ifdef _WIN32
     bool ok = DeleteVolumeMountPointA(part.mount_point.c_str()) != FALSE;
     if (!ok && force) {
-        ok = (run_process_no_shell("mountvol.exe", {part.mount_point, "/P"}) == 0);
+        ok = (run_process_no_shell("mountvol.exe", {part.mount_point, is_nt5_xp() ? "/D" : "/P"}) == 0);
     }
     if (!ok) {
         return json::result(false, "Failed to dismount " + part.mount_point + " (drive may be in use).");
@@ -258,18 +274,27 @@ void mount_all_on_boot() {
     UniMountConfig cfg = load_config();
     if (!cfg.global_settings.auto_mount_on_boot) return;
     for (const auto& p : scan_partitions(true)) {
-        if (!p.rule.enabled || p.rule.ignored || !p.rule.auto_mount_boot) continue;
-        if (!p.mount_point.empty() && (p.mount_point[0] == 'C' || p.mount_point[0] == 'c')) continue;
+        if (!p.rule.enabled || p.rule.ignored || !p.rule.auto_mount_boot || p.is_host_os_drive) continue;
+        if (!p.mount_point.empty() &&
+            static_cast<char>(std::toupper(static_cast<unsigned char>(p.mount_point[0]))) == get_host_os_drive_letter()) continue;
         do_mount_partition(p.gpt_uuid, p.rule.mount_mode);
     }
 }
 
 void unmount_all_on_shutdown() {
-    log_msg("INFO", "[SHUTDOWN-GUARD] Flushing buffers & unmounting all non-OS partitions...");
+    UniMountConfig cfg = load_config();
+    if (!cfg.global_settings.safe_unmount_on_shutdown) {
+        log_msg("INFO", "[SHUTDOWN-GUARD] safe_unmount_on_shutdown is disabled; skipping bulk dismount.");
+        return;
+    }
+    log_msg("INFO", "[SHUTDOWN-GUARD] Flushing buffers & safely unmounting managed foreign/mounted volumes...");
     for (const auto& p : scan_partitions(true)) {
-        if (!p.mounted) continue;
-        if (!p.mount_point.empty() && (p.mount_point[0] == 'C' || p.mount_point[0] == 'c')) continue;
-        do_unmount_partition(p.gpt_uuid, true);
+        if (!p.mounted || p.is_host_os_drive || p.is_system_partition) continue;
+        if (p.filesystem == "ntfs" || p.filesystem == "fat32" || p.filesystem == "exfat" || p.filesystem == "refs") {
+            // Skip native Windows data volumes not managed by custom UniMount rules to avoid breaking Windows volumes
+            if (cfg.partition_rules.find(p.gpt_uuid) == cfg.partition_rules.end()) continue;
+        }
+        do_unmount_partition(p.gpt_uuid, false);
     }
     log_msg("INFO", "[SHUTDOWN-GUARD] Shutdown flush & unmount completed cleanly.");
 }
@@ -289,6 +314,11 @@ std::string handle_action_json(const std::string& action, const std::string& pay
           << "\"version\":" << json::quote(VERSION) << ","
           << "\"running_as_root\":" << json::bool_str(is_process_elevated()) << ","
           << "\"mount_profile\":" << json::quote(cfg.global_settings.mount_profile) << ","
+          << "\"config\":{\"global_settings\":{"
+          << "\"auto_mount_on_boot\":" << json::bool_str(cfg.global_settings.auto_mount_on_boot) << ","
+          << "\"safe_unmount_on_shutdown\":" << json::bool_str(cfg.global_settings.safe_unmount_on_shutdown) << ","
+          << "\"anti_windows_junk\":" << json::bool_str(cfg.global_settings.anti_junk) << ","
+          << "\"mount_profile\":" << json::quote(cfg.global_settings.mount_profile) << "}},"
           << "\"engines\":" << detect_engines_json() << ","
           << "\"image_engines\":" << detect_image_engines_json() << ","
           << "\"partitions\":[";
@@ -349,7 +379,18 @@ std::string handle_action_json(const std::string& action, const std::string& pay
         if (!find_partition(uuid, part, true)) {
             return json::result(false, "Partition not found.");
         }
+        if (part.is_host_os_drive) {
+            return json::result(false, "PROTECTED: Cannot enable/disable Write-Blocker on active Windows OS partition.");
+        }
         UniMountConfig cfg = load_config();
+        if (!en && cfg.global_settings.mount_profile == "forensic") {
+            return json::result(false, "BLOCKED (Forensic Mode active): Write-Blocker cannot be disabled while Forensic profile is enabled.",
+                                "\"write_blocked\":true");
+        }
+        if (part.mounted && !set_partition_readonly(part, en)) {
+            return json::result(false, "Failed updating kernel Read-Only attribute via diskpart (Run as Admin / Service).",
+                                "\"write_blocked\":true");
+        }
         PartitionRule r = part.rule;
         r.gpt_uuid = part.gpt_uuid;
         r.filesystem = part.filesystem;
@@ -357,9 +398,21 @@ std::string handle_action_json(const std::string& action, const std::string& pay
         r.mount_mode = en ? "ro" : "rw";
         cfg.partition_rules[part.gpt_uuid] = r;
         save_config(cfg);
-        set_partition_readonly(part, en);
         log_msg("INFO", "[WRITE-BLOCKER] " + part.bsd_name + (en ? " = ON" : " = OFF"));
         return json::result(true, en ? "Write-Blocker ENABLED (Strict Read-Only)." : "Write-Blocker disabled.");
+    }
+    if (action == "save_global") {
+        UniMountConfig cfg = load_config();
+        cfg.global_settings.auto_mount_on_boot =
+            json::get_bool(payload, "auto_mount_on_boot", cfg.global_settings.auto_mount_on_boot);
+        cfg.global_settings.safe_unmount_on_shutdown =
+            json::get_bool(payload, "safe_unmount_on_shutdown", cfg.global_settings.safe_unmount_on_shutdown);
+        cfg.global_settings.anti_junk =
+            json::get_bool(payload, "anti_windows_junk",
+                json::get_bool(payload, "anti_macos_junk", cfg.global_settings.anti_junk));
+        save_config(cfg);
+        log_msg("INFO", "[CONFIG] Global guard settings updated.");
+        return json::result(true, "Global guard settings saved.");
     }
     if (action == "set_mount_profile") {
         std::string prof = json::get_string(payload, "profile", "normal");
@@ -420,12 +473,17 @@ std::string handle_action_json(const std::string& action, const std::string& pay
         if (!find_partition(json::get_string(payload, "id"), part, true)) {
             return json::result(false, "Partition not found.");
         }
-        if (part.rule.write_blocker) {
-            return json::result(false, "BLOCKED: Disable Write-Blocker before running repair.", "\"write_blocked\":true");
+        UniMountConfig cfg = load_config();
+        if (part.rule.write_blocker || cfg.global_settings.mount_profile == "forensic") {
+            return json::result(false, "BLOCKED: Disable Write-Blocker / Forensic Mode before running repair.", "\"write_blocked\":true");
         }
 #ifdef _WIN32
         if (part.mount_point.size() >= 2 && part.mount_point[1] == ':') {
             std::string drive = part.mount_point.substr(0, 2);
+            if (part.is_host_os_drive) {
+                int rc = run_process_no_shell("chkdsk.exe", {drive, "/scan"});
+                return json::result(rc == 0, rc == 0 ? "Online chkdsk /scan completed cleanly on Host OS drive." : "Online chkdsk /scan detected issues (schedule offline chkdsk).");
+            }
             int rc = run_process_no_shell("chkdsk.exe", {drive, "/F", "/X"});
             return json::result(rc == 0, rc == 0 ? "chkdsk repair completed cleanly." : "chkdsk finished with warnings.");
         }

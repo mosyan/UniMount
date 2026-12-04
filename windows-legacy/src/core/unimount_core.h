@@ -1,6 +1,6 @@
 #pragma once
 // =============================================================================
-// UniMount Windows Legacy / Classic Edition — Core Header (NT 5.1 XP SP3+)
+// UniMount Windows Legacy / Classic Edition - Core Header (NT 5.1 XP SP3+)
 // Zero runtime dependencies. Compiles cleanly on Win32 x86/x64 & POSIX (tests).
 // =============================================================================
 
@@ -14,7 +14,7 @@ namespace unimount {
 constexpr const char* VERSION = "1.0.0";
 constexpr int API_PORT = 19845;
 constexpr const char* SERVICE_NAME = "UniMountService";
-constexpr uint64_t MIN_LISTABLE_SIZE_BYTES = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MIN_LISTABLE_SIZE_BYTES = 64ULL * 1024ULL * 1024ULL;
 
 struct MagicResult {
     std::string format;
@@ -95,6 +95,7 @@ struct PartitionInfo {
     std::string driver;
     std::string engine_label;
     bool is_system_partition = false;
+    bool is_host_os_drive = false;
     std::string superblock_state = "clean";
     bool encrypted = false;
     std::string encryption_type;
@@ -162,6 +163,8 @@ void save_mounted_images(const std::vector<MountedImage>& items);
 
 // Win32 / OS Disk, Engines & Unified API Dispatcher
 bool is_process_elevated();
+bool is_nt5_xp();
+char get_host_os_drive_letter();
 std::string get_windows_version_label();
 std::vector<char> get_used_drive_letters();
 std::vector<PartitionInfo> scan_partitions(bool force_refresh = false);
@@ -174,11 +177,12 @@ std::string find_binary(const std::vector<std::string>& names);
 // Security & Process Helpers (No-Shell CreateProcess + 256-bit API Token)
 std::string generate_and_store_api_token();
 std::string read_api_token();
+void delete_api_token();
 bool constant_time_eq(const std::string& a, const std::string& b);
 bool is_allowed_origin(const std::string& origin);
 int run_process_no_shell(const std::string& exe, const std::vector<std::string>& args);
 
-// Unified JSON Action Dispatcher (100% API parity with macOS & Modern Windows!)
+// Unified JSON Action Dispatcher
 std::string handle_action_json(const std::string& action, const std::string& payload_json);
 void unmount_all_on_shutdown();
 void mount_all_on_boot();
