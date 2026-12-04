@@ -39,9 +39,13 @@ jobs:
         run: |
           $cli = "windows-legacy/build-${{ matrix.arch }}/Release/unimount-cli.exe"
           & $cli version --json | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "Legacy CLI version --json failed ($LASTEXITCODE)" }
           & $cli about --json | Out-Host
-          & $cli nonexistent-cmd 2>$null
-          if ($LASTEXITCODE -ne 2) { throw "Expected exit code 2, got $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "Legacy CLI about --json failed ($LASTEXITCODE)" }
+          $p1 = Start-Process -FilePath $cli -ArgumentList "nonexistent-cmd" -NoNewWindow -Wait -PassThru
+          if ($p1.ExitCode -ne 2) { throw "Expected exit code 2, got $($p1.ExitCode)" }
+          $global:LASTEXITCODE = 0
+          Write-Host "[PASS] Legacy CLI (${{ matrix.arch }}) smoke tests passed!" -ForegroundColor Green
 
       - name: Upload Legacy MSI & Portable ZIP (${{ matrix.arch }})
         uses: actions/upload-artifact@v4

@@ -49,15 +49,21 @@ if (-not $SkipMsi) {
     if (-not $wixCmd) { throw "WiX CLI not found. Install via: dotnet tool install --global wix" }
     wix extension add -g WixToolset.UI.wixext/5.0.0 2>$null | Out-Null
 
+    $IconsDir = Join-Path $RepoRoot "windows\icons"
+    $WixDir = Join-Path $RepoRoot "windows\installer\wix"
+    $WxsFile = Join-Path $LegacyDir "installer\UniMountLegacy.wxs"
     $MsiOut = Join-Path $DistDir "UniMount-$Version-Legacy-$Arch.msi"
-    wix build (Join-Path $LegacyDir "installer\UniMountLegacy.wxs") `
-        -ext WixToolset.UI.wixext `
-        -arch $Arch `
-        -d ProductVersion=$Version `
-        -d BinDir=$BinDir `
-        -d IconsDir=(Join-Path $RepoRoot "windows\icons") `
-        -d WixDir=(Join-Path $RepoRoot "windows\installer\wix") `
-        -o $MsiOut
+    $WixArgs = @(
+        "build", $WxsFile,
+        "-ext", "WixToolset.UI.wixext",
+        "-arch", $Arch,
+        "-d", "ProductVersion=$Version",
+        "-d", "BinDir=$BinDir",
+        "-d", "IconsDir=$IconsDir",
+        "-d", "WixDir=$WixDir",
+        "-o", $MsiOut
+    )
+    & wix @WixArgs
     if ($LASTEXITCODE -ne 0) { throw "WiX Legacy MSI build failed!" }
     Write-Host "[OK] XP-compatible MSI ready: $MsiOut" -ForegroundColor Green
 }
