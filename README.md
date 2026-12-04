@@ -1,9 +1,10 @@
 <div align="center">
   <img src="app/ui/logo.png" alt="UniMount Logo" width="115" />
   <h1>UniMount</h1>
-  <p><strong>Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Encrypted Drive Unlocker, Copy-on-Write Image Engine &amp; Multi-Boot Protection Daemon for macOS</strong></p>
+  <p><strong>Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Encrypted Drive Unlocker, Copy-on-Write Image Engine &amp; Multi-Boot Protection Daemon for macOS &amp; Windows</strong></p>
   <p>
     <img src="https://img.shields.io/badge/macOS-11.0%2B-000000?logo=apple" alt="macOS 11+" />
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20Native%20(Rust%20%2B%20Tauri%20v2)-0078D6?logo=windows" alt="Windows 10/11 Native" />
     <img src="https://img.shields.io/badge/Filesystems-NTFS%20%7C%20EXT4%20%7C%20UFS2%20%7C%20ZFS%20%7C%20Btrfs%20%7C%20XFS-3b82f6" alt="Filesystems" />
     <img src="https://img.shields.io/badge/Crypto-BitLocker%20%7C%20LUKS2%20%7C%20VeraCrypt-10b981" alt="Crypto" />
     <img src="https://img.shields.io/badge/CLI-Unix%20Pro%20(%2D%2Djson)-f59e0b" alt="CLI" />
@@ -118,6 +119,23 @@ Download from GitHub Releases (or build locally into `dist/`):
 ```zsh
 sudo ./scripts/install-cli.sh
 ```
+
+### Option 4: Windows Native (Enterprise MSI Installer · Strict Non-WSL)
+
+Built natively in **Rust + Tauri v2 (Edge WebView2) + Windows Service (`PRESHUTDOWN` Guard)** with **WiX Toolset Enterprise MSI** deployment and **0% WSL2 dependency**:
+
+```powershell
+# Interactive or silent GPO/Enterprise MSI install
+msiexec /i UniMount-1.0.0-x64.msi /qn /norestart
+
+# Optional 1-click Non-WSL driver setup (WinFsp, QEMU WHPX, 7-Zip, VeraCrypt, Fast Startup Guard)
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\UniMount\scripts\install-drivers.ps1" -IncludeOptionalTools -DisableFastStartup
+
+# Enable PowerShell CLI autocomplete
+unimount completions powershell | Out-String | Invoke-Expression
+```
+
+📘 **Complete Windows Native & WiX MSI Guide:** [`docs/WINDOWS_GUIDE.md`](docs/WINDOWS_GUIDE.md)
 
 ---
 

@@ -1,10 +1,30 @@
 const API_URL = window.location.protocol.startsWith('http') ? '/api' : 'http://127.0.0.1:19845/api';
+const IS_TAURI = Boolean(window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function');
 let currentState = null;
 let currentTabId = 'disks';
 let _lastSeenEventId = null;
 let _pendingCallbacks = {};
 const _expandedMetaIds = new Set();
 const _renderCache = {};
+
+function isWindowsPlatform(data) {
+  const st = data || currentState;
+  if (st && st.platform === 'windows') return true;
+  return IS_TAURI && /Windows/i.test(navigator.userAgent || '');
+}
+
+function formatDevicePath(bsdName, data) {
+  if (isWindowsPlatform(data)) return bsdName || '-';
+  return '/dev/' + (bsdName || '');
+}
+
+function openLabel(data) {
+  return isWindowsPlatform(data) ? 'Open in Explorer' : t('btn_open_finder');
+}
+
+function locksLabel(data) {
+  return isWindowsPlatform(data) ? 'Locks (Handles)' : t('btn_check_locks');
+}
 
 function hasStateChanged(key, slice) {
   const sig = currentLang + ':' + JSON.stringify(slice);
@@ -126,7 +146,14 @@ window.__UNIMOUNT_RECEIVE_STATE__ = function(data) {
   }
 };
 
-function callApi(action, payload = {}) {
+async function callApi(action, payload = {}) {
+  if (IS_TAURI) {
+    try {
+      return await window.__TAURI__.core.invoke('api_call', { action, payload });
+    } catch (e) {
+      return { success: false, message: String(e) };
+    }
+  }
   return new Promise((resolve) => {
     const reqId = Date.now() + Math.floor(Math.random() * 1000);
     _pendingCallbacks[reqId] = resolve;
@@ -141,7 +168,18 @@ function callApi(action, payload = {}) {
   });
 }
 
-function refreshStatus() {
+async function refreshStatus() {
+  if (IS_TAURI) {
+    try {
+      const data = await window.__TAURI__.core.invoke('api_call', { action: 'status', payload: {} });
+      if (data && data.success) {
+        window.__UNIMOUNT_RECEIVE_STATE__(data);
+      }
+    } catch (e) {
+      console.error('UniMount Tauri status refresh failed:', e);
+    }
+    return;
+  }
   const oldScript = document.getElementById('liveStateLoader');
   if (oldScript) oldScript.remove();
   const s = document.createElement('script');
@@ -167,28 +205,37 @@ function renderHeaderStatus(data) {
     (sys && (sys.running === true || sys.running_as_root === true))
   );
 
+  const isWin = isWindowsPlatform(data);
+  if (isWin) {
+    document.documentElement.setAttribute('data-platform', 'windows');
+    const trafficSpace = document.querySelector('.sidebar-traffic-space');
+    if (trafficSpace) trafficSpace.style.height = '14px';
+    const imgInput = document.getElementById('imagePathInput');
+    if (imgInput && imgInput.placeholder.startsWith('/path/')) {
+      imgInput.placeholder = 'C:\\path\\to\\image.iso, disk.vhdx, or archive.zip';
+    }
+  }
+
   // Sidebar status pill summary
-  const readyCount = [macfuseOk && !macfuseReboot, ntfsOk, fuse2fsOk, ufsOk, zfsOk].filter(Boolean).length;
+  const readyCount = isWin
+    ? [Boolean(eng.winfsp && eng.winfsp.installed), ntfsOk, extOk, Boolean(eng.btrfs_engine && eng.btrfs_engine.installed), ufsOk, zfsOk].filter(Boolean).length
+    : [macfuseOk && !macfuseReboot, ntfsOk, fuse2fsOk, ufsOk, zfsOk].filter(Boolean).length;
   const sideDot = document.getElementById('sidebarStatusDot');
   const sideText = document.getElementById('sidebarDaemonText');
   if (sideDot && sideText) {
-    if (daemonActive && macfuseOk && !macfuseReboot) {
+    if (isWin && daemonActive) {
+      sideDot.className = 'status-dot green';
+      sideText.textContent = currentLang === 'id'
+        ? `Service & ${readyCount} Engine Siap`
+        : `Service & ${readyCount} Engines Ready`;
+    } else if (!isWin && daemonActive && macfuseOk && !macfuseReboot) {
       sideDot.className = 'status-dot green';
       sideText.textContent = currentLang === 'id'
         ? `Daemon & ${readyCount} Engine Siap`
         : `Daemon & ${readyCount} Engines Ready`;
-    } else if (macfuseReboot) {
+    } else if (!isWin && macfuseReboot) {
       sideDot.className = 'status-dot amber';
       sideText.textContent = currentLang === 'id' ? 'Butuh 1x Restart Mac' : 'Restart Required';
-    } else if (p.encrypted) {
-      primaryRowHtml = `
-        <button class="btn btn-primary" onclick="openUnlockModal('${p.gpt_uuid}', '${escapeHtml(p.resolved_name)}', '${escapeHtml(p.encryption_type || p.filesystem)}')">${t('btn_unlock_mount')}</button>
-        <button class="btn btn-secondary" disabled>${t('btn_open_finder')}</button>
-      `;
-      secondaryRowHtml = `
-        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
-        <button class="btn btn-secondary" onclick="switchTab('engines')">Engines</button>
-      `;
     } else {
       sideDot.className = 'status-dot amber';
       sideText.textContent = currentLang === 'id' ? 'Mode User (Klik Setup)' : 'User Mode (Setup Needed)';
@@ -197,18 +244,33 @@ function renderHeaderStatus(data) {
 
   // Detailed status pills in Engines tab
   const pills = [];
-  pills.push(
-    daemonActive
-      ? `<span class="pill"><span class="dot green"></span> ${t('status_root_daemon')}</span>`
-      : `<span class="pill"><span class="dot amber"></span> ${t('status_user_mode')}</span>`
-  );
-  const macfuseText = macfuseOk ? (macfuseReboot ? t('status_macfuse_reboot') : t('status_macfuse_ok')) : t('status_macfuse_bundled');
-  pills.push(`<span class="pill"><span class="dot ${macfuseOk && !macfuseReboot ? 'green' : 'amber'}"></span> ${macfuseText}</span>`);
-  pills.push(`<span class="pill"><span class="dot ${ntfsOk ? 'green' : 'amber'}"></span> ${ntfsOk ? t('status_ntfs_ok') : t('status_ntfs_missing')}</span>`);
-  const extText = fuse2fsOk ? t('status_ext4_ready') : (extOk ? t('status_ext4_e2fsck') : t('status_ext4_missing'));
-  pills.push(`<span class="pill"><span class="dot ${fuse2fsOk ? 'green' : 'amber'}"></span> ${extText}</span>`);
-  pills.push(`<span class="pill"><span class="dot ${ufsOk ? 'green' : 'amber'}"></span> ${ufsOk ? t('status_ufs_ok') : t('status_ufs_missing')}</span>`);
-  pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? t('status_hvf_active') : t('status_hvf_off')}</span>`);
+  if (isWin) {
+    const winfspOk = Boolean(eng.winfsp && eng.winfsp.installed);
+    const btrfsOk = Boolean(eng.btrfs_engine && eng.btrfs_engine.installed);
+    pills.push(
+      daemonActive
+        ? `<span class="pill"><span class="dot green"></span> Windows Service: Active (SYSTEM)</span>`
+        : `<span class="pill"><span class="dot amber"></span> User Mode (Run as Admin / MSI Service)</span>`
+    );
+    pills.push(`<span class="pill"><span class="dot green"></span> Native NTFS/exFAT/VirtDisk: Ready</span>`);
+    pills.push(`<span class="pill"><span class="dot ${winfspOk ? 'green' : 'amber'}"></span> ${winfspOk ? 'WinFsp (Non-WSL): Active' : 'WinFsp: Optional'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${extOk ? 'green' : 'amber'}"></span> ${extOk ? 'EXT4 (Ext2Fsd/fuse2fs): Ready' : 'EXT4: Optional'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${btrfsOk ? 'green' : 'amber'}"></span> ${btrfsOk ? 'WinBtrfs: Ready' : 'WinBtrfs: Optional'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? 'WHPX Hypervisor: Ready' : 'WHPX: Off'}</span>`);
+  } else {
+    pills.push(
+      daemonActive
+        ? `<span class="pill"><span class="dot green"></span> ${t('status_root_daemon')}</span>`
+        : `<span class="pill"><span class="dot amber"></span> ${t('status_user_mode')}</span>`
+    );
+    const macfuseText = macfuseOk ? (macfuseReboot ? t('status_macfuse_reboot') : t('status_macfuse_ok')) : t('status_macfuse_bundled');
+    pills.push(`<span class="pill"><span class="dot ${macfuseOk && !macfuseReboot ? 'green' : 'amber'}"></span> ${macfuseText}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${ntfsOk ? 'green' : 'amber'}"></span> ${ntfsOk ? t('status_ntfs_ok') : t('status_ntfs_missing')}</span>`);
+    const extText = fuse2fsOk ? t('status_ext4_ready') : (extOk ? t('status_ext4_e2fsck') : t('status_ext4_missing'));
+    pills.push(`<span class="pill"><span class="dot ${fuse2fsOk ? 'green' : 'amber'}"></span> ${extText}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${ufsOk ? 'green' : 'amber'}"></span> ${ufsOk ? t('status_ufs_ok') : t('status_ufs_missing')}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? t('status_hvf_active') : t('status_hvf_off')}</span>`);
+  }
 
   const pillsEl = document.getElementById('statusPills');
   if (pillsEl) pillsEl.innerHTML = pills.join('');
@@ -220,7 +282,32 @@ function renderHeaderStatus(data) {
   const banner = document.getElementById('setupBanner');
   const engineSetupBox = document.getElementById('engineSetupBox');
 
-  if (!daemonActive || !macfuseOk || !sys.plist_installed) {
+  if (isWin) {
+    if (eng.fast_startup_enabled) {
+      banner.innerHTML = `
+        <div class="alert-banner">
+          <div>
+            <strong>Multi-Boot Warning: Windows Fast Startup is Enabled</strong>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Fast Startup (HiberbootEnabled=1) leaves NTFS partitions dirty when booting into macOS or Linux. Disable it for 100% safe multi-booting.</div>
+          </div>
+          <button class="btn btn-primary" onclick="disableFastStartup()">Disable Fast Startup</button>
+        </div>
+      `;
+    } else if (!daemonActive) {
+      banner.innerHTML = `
+        <div class="alert-banner">
+          <div>
+            <strong>UniMount Windows Service Not Running as SYSTEM</strong>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Install via UniMount MSI or click Setup to enable the privileged Windows Service (PRESHUTDOWN Guard) and optional Non-WSL drivers (WinFsp, WinBtrfs, QEMU WHPX).</div>
+          </div>
+          <button class="btn btn-primary" onclick="runOneClickSetup()">Install Drivers &amp; Enable Service</button>
+        </div>
+      `;
+    } else {
+      banner.innerHTML = '';
+    }
+    if (engineSetupBox) engineSetupBox.style.display = daemonActive ? 'none' : 'flex';
+  } else if (!daemonActive || !macfuseOk || !sys.plist_installed) {
     banner.innerHTML = `
       <div class="alert-banner">
         <div>
@@ -357,29 +444,29 @@ function renderPartitions(data) {
     if (p.mounted && p.read_write) {
       primaryRowHtml = `
         <button class="btn btn-secondary" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
-        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${t('btn_open_finder')}</button>
+        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
         <button class="btn btn-secondary" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
         <button class="btn btn-secondary" onclick="runBenchmark('${p.gpt_uuid}', '${p.bsd_name}')">⚡ Quick I/O</button>
-        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${locksLabel(data)}</button>
       `;
     } else if (p.mounted) {
       primaryRowHtml = `
         ${rwBtn}
-        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${t('btn_open_finder')}</button>
+        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
         <button class="btn btn-danger-soft" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
         <button class="btn btn-secondary" onclick="runBenchmark('${p.gpt_uuid}', '${p.bsd_name}')">⚡ Quick I/O</button>
-        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_locks')}</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${locksLabel(data)}</button>
       `;
     } else if (p.encrypted) {
       primaryRowHtml = `
         <button class="btn btn-primary" onclick="openUnlockModal('${p.gpt_uuid}', '${escapeHtml(p.resolved_name)}', '${escapeHtml(p.encryption_type || p.filesystem)}')">${t('btn_unlock_mount')}</button>
-        <button class="btn btn-secondary" disabled>${t('btn_open_finder')}</button>
+        <button class="btn btn-secondary" disabled>${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
@@ -392,7 +479,7 @@ function renderPartitions(data) {
       `;
       secondaryRowHtml = `
         <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
-        <button class="btn btn-secondary" disabled>${t('btn_open_finder')}</button>
+        <button class="btn btn-secondary" disabled>${openLabel(data)}</button>
       `;
     }
 
@@ -413,7 +500,7 @@ function renderPartitions(data) {
         <div class="part-card-head">
           <div class="part-card-identity">
             <div class="part-name" title="${escapeHtml(p.resolved_name)}">${escapeHtml(p.resolved_name)}</div>
-            <div class="part-bsd">/dev/${escapeHtml(p.bsd_name)}</div>
+            <div class="part-bsd">${escapeHtml(formatDevicePath(p.bsd_name, data))}</div>
           </div>
           <div class="part-head-badges">
             ${engineBadge}
@@ -634,7 +721,67 @@ function renderEngines(data) {
   if (!hasStateChanged('engines', eng)) return;
   const grid = document.getElementById('engineGrid');
 
-  const cards = [
+  const cards = isWindowsPlatform(data) ? [
+    {
+      title: '1. WinFsp User-Mode FS Layer (Strict Non-WSL)',
+      ok: Boolean(eng.winfsp && eng.winfsp.installed),
+      badge: eng.winfsp && eng.winfsp.installed ? (currentLang === 'id' ? 'Aktif' : 'Active') : 'Optional',
+      binary: eng.winfsp && eng.winfsp.path ? eng.winfsp.path : 'C:\\Program Files (x86)\\WinFsp',
+      desc: eng.winfsp ? eng.winfsp.description : 'WinFsp open-source FUSE framework for Windows without WSL2.',
+      actionBtn: (eng.winfsp && eng.winfsp.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup()">Install WinFsp &amp; Drivers</button>`
+    },
+    {
+      title: '2. Windows Native Kernel Engine (NTFS / exFAT / VirtDisk)',
+      ok: true,
+      badge: currentLang === 'id' ? 'Native R/W Aktif' : 'Native R/W Active',
+      binary: 'C:\\Windows\\System32\\drivers\\ntfs.sys',
+      desc: currentLang === 'id'
+        ? 'Native Windows NTFS, exFAT, FAT32, ReFS, VirtDisk (.iso/.vhd/.vhdx), DISM (.wim), dan Kernel Read-Only Write-Blocker.'
+        : 'Native Windows NTFS, exFAT, FAT32, ReFS, VirtDisk (.iso/.vhd/.vhdx), DISM (.wim), and Kernel Read-Only Write-Blocker.',
+      actionBtn: ''
+    },
+    {
+      title: '3. Direct EXT2/3/4 Engine (Ext2Fsd / WinFsp fuse2fs)',
+      ok: Boolean(eng.ext4_engine && eng.ext4_engine.installed),
+      badge: eng.ext4_engine && eng.ext4_engine.installed ? (currentLang === 'id' ? 'Siap' : 'Ready') : 'Optional',
+      binary: eng.ext4_engine && eng.ext4_engine.binary ? eng.ext4_engine.binary : 'Not Installed',
+      desc: eng.ext4_engine ? eng.ext4_engine.description : '',
+      actionBtn: ''
+    },
+    {
+      title: '4. WinBtrfs & FreeBSD UFS2 Engine',
+      ok: Boolean((eng.btrfs_engine && eng.btrfs_engine.installed) || (eng.ufs_engine && eng.ufs_engine.installed)),
+      badge: (eng.btrfs_engine && eng.btrfs_engine.installed) ? 'WinBtrfs Ready' : ((eng.ufs_engine && eng.ufs_engine.installed) ? 'UFS2 Ready' : 'Optional'),
+      binary: [
+        eng.btrfs_engine?.binary ? `btrfs: ${eng.btrfs_engine.binary}` : 'WinBtrfs: missing',
+        eng.ufs_engine?.binary ? `ufs: ${eng.ufs_engine.binary}` : 'fuse-ufs: missing'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'WinBtrfs signed kernel driver untuk Btrfs R/W native di File Explorer, serta WinFsp fuse-ufs untuk FreeBSD UFS2.'
+        : 'WinBtrfs signed kernel driver for native Btrfs R/W in File Explorer, plus WinFsp fuse-ufs for FreeBSD UFS2.',
+      actionBtn: ''
+    },
+    {
+      title: '5. OpenZFS on Windows Pool Engine (ZFS)',
+      ok: Boolean(eng.zfs_engine && eng.zfs_engine.installed),
+      badge: eng.zfs_engine && eng.zfs_engine.installed ? 'zpool Ready' : 'Optional',
+      binary: eng.zfs_engine && eng.zfs_engine.binary ? eng.zfs_engine.binary : 'Not Installed',
+      desc: eng.zfs_engine ? eng.zfs_engine.description : 'Native OpenZFS on Windows kernel driver.',
+      actionBtn: ''
+    },
+    {
+      title: '6. Crypto & QEMU WHPX Bridge (BitLocker / LUKS2 / VeraCrypt)',
+      ok: Boolean(eng.hvf_bridge_engine && (eng.hvf_bridge_engine.installed || eng.hvf_bridge_engine.bitlocker_native || eng.hvf_bridge_engine.veracrypt_binary)),
+      badge: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.installed) ? 'WHPX VM Ready' : 'Native BitLocker Ready',
+      binary: [
+        eng.hvf_bridge_engine?.dislocker_binary ? `bitlocker: manage-bde.exe` : 'bitlocker: missing',
+        eng.hvf_bridge_engine?.veracrypt_binary ? `veracrypt: ${eng.hvf_bridge_engine.veracrypt_binary}` : 'veracrypt: optional',
+        eng.hvf_bridge_engine?.qemu_binary ? `qemu: ${eng.hvf_bridge_engine.qemu_binary}` : 'qemu-whpx: optional'
+      ].join(' | '),
+      desc: eng.hvf_bridge_engine ? eng.hvf_bridge_engine.description : '',
+      actionBtn: ''
+    }
+  ] : [
     {
       title: '1. macFUSE Kernel Layer (v5.5.0)',
       ok: Boolean(eng.macfuse && eng.macfuse.installed && !eng.macfuse.needs_reboot),
@@ -869,6 +1016,10 @@ async function killLocksAndEject(id, bsd) {
 }
 
 async function openFinder(mp) {
+  if (IS_TAURI) {
+    await window.__TAURI__.core.invoke('open_in_explorer', { path: mp }).catch(() => {});
+    return;
+  }
   await callApi('open_finder', { mount_point: mp });
 }
 
@@ -966,15 +1117,32 @@ window.addEventListener('DOMContentLoaded', () => {
 // ============================================================================
 
 function openExternalUrl(url) {
+  if (IS_TAURI) {
+    window.__TAURI__.core.invoke('open_external_url', { url }).catch(() => {});
+    return;
+  }
   document.title = 'OPEN_URL:' + url;
+}
+
+async function disableFastStartup() {
+  showToast('Disabling Windows Fast Startup (HiberbootEnabled=0)...');
+  const res = await callApi('disable_fast_startup', {});
+  showToast((res && res.message) || 'Fast Startup updated.');
+  await refreshStatus();
 }
 
 function openAboutModal() {
   const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
   const logoSrc = isDark ? 'logo_dark.png' : 'logo_light.png';
-  const desc = currentLang === 'id'
-    ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
-    : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, and 4-Layer Multi-Boot Protection Daemon for macOS.';
+  const isWin = isWindowsPlatform();
+  const osLabel = isWin ? 'Version 1.0.0 — Windows 10/11 Native (Strict Non-WSL)' : 'Version 1.0.0 — macOS Monterey+';
+  const desc = isWin
+    ? (currentLang === 'id'
+      ? 'Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Multi-Engine Non-WSL (NTFS, EXT4, Btrfs, UFS2, ZFS), Images & CoW Overlay, serta Pre-Shutdown Multi-Boot Guard untuk Windows.'
+      : 'Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Strict Non-WSL Multi-Engine (NTFS, EXT4, Btrfs, UFS2, ZFS), Images & CoW Overlay, and Pre-Shutdown Multi-Boot Guard for Windows.')
+    : (currentLang === 'id'
+      ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
+      : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, and 4-Layer Multi-Boot Protection Daemon for macOS.');
 
   openModal(
     'About UniMount',
@@ -984,7 +1152,7 @@ function openAboutModal() {
       <div class="about-hero">
         <div class="about-logo-box"><img src="${logoSrc}" alt="UniMount Logo"></div>
         <div style="font-size:18px;font-weight:700;color:var(--text-primary);">UniMount</div>
-        <span class="about-version-pill">Version 1.0.0 — macOS Monterey+</span>
+        <span class="about-version-pill">${osLabel}</span>
         <p class="about-desc">${escapeHtml(desc)}</p>
         <div class="about-creator-box">
           <div style="text-align:left;">
@@ -1017,7 +1185,16 @@ function openAboutModal() {
   );
 }
 
-function pickImageFile() {
+async function pickImageFile() {
+  if (IS_TAURI) {
+    try {
+      const picked = await window.__TAURI__.core.invoke('pick_image_file');
+      if (picked) onImageFileSelected(picked);
+    } catch (e) {
+      showToast('File dialog cancelled.');
+    }
+    return;
+  }
   document.title = 'PICK_IMAGE_FILE';
 }
 
@@ -1130,7 +1307,7 @@ function renderImagesTab(data) {
         </div>
         <div style="font-size:11.5px;color:var(--text-secondary);">Engine: <span class="mono">${escapeHtml(item.engine || 'native')}</span></div>
         <div class="action-row-primary">
-          <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(item.mount_point)}')">${t('btn_open_finder')}</button>
+          <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(item.mount_point)}')">${openLabel(data)}</button>
           <button class="btn btn-danger-soft" onclick="unmountImage('${escapeHtml(item.id)}', ${item.overlay === true})">${t('btn_unmount')}</button>
         </div>
       </article>
@@ -1373,6 +1550,7 @@ function openConvertModal() {
      <div style="display:flex;gap:10px;align-items:center;margin-top:12px;">
        <select id="convertTargetFmt" class="ui-select" style="flex:1;">
          <option value="qcow2">QCOW2 (QEMU Copy-on-Write)</option>
+         <option value="vhdx">VHDX (Windows Hyper-V / Native)</option>
          <option value="raw">RAW / IMG</option>
          <option value="vmdk">VMDK (VMware)</option>
          <option value="vdi">VDI (VirtualBox)</option>
@@ -1417,13 +1595,15 @@ async function runBenchmark(id, bsd) {
 }
 
 function editSymlinkPin(uuid, currentSym) {
+  const example = isWindowsPlatform() ? 'C:\\mnt\\kali' : '~/mnt/kali';
+  const baseDir = isWindowsPlatform() ? 'Drive Letter' : '/Volumes/';
   openModal(
     'Custom Symlink Pin',
-    'SYMLINK',
+    isWindowsPlatform() ? 'JUNCTION' : 'SYMLINK',
     'info',
-    `<p>Pasang symlink tambahan di luar <code>/Volumes/</code> (contoh: <code>~/mnt/kali</code>):</p>
+    `<p>Pasang symlink / junction tambahan di luar <code>${baseDir}</code> (contoh: <code>${example}</code>):</p>
      <div style="display:flex;gap:8px;margin-top:12px;">
-       <input type="text" id="symlinkPinInput" class="ui-input mono" style="flex:1;" value="${escapeHtml(currentSym || '')}" placeholder="~/mnt/kali (kosongkan untuk hapus)" />
+       <input type="text" id="symlinkPinInput" class="ui-input mono" style="flex:1;" value="${escapeHtml(currentSym || '')}" placeholder="${example} (kosongkan untuk hapus)" />
        <button class="btn btn-primary" onclick="saveSymlinkPin('${escapeHtml(uuid)}')">Save</button>
      </div>`
   );
