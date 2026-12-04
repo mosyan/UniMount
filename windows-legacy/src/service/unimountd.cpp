@@ -68,6 +68,29 @@ static DWORD WINAPI service_ctrl_handler(DWORD ctrl, DWORD, LPVOID, LPVOID) {
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
+static std::string extract_http_header(const std::string& req, const std::string& name_lower) {
+    size_t hdr_end = req.find("\r\n\r\n");
+    std::string head = (hdr_end != std::string::npos) ? req.substr(0, hdr_end) : req;
+    size_t pos = 0;
+    while (pos < head.size()) {
+        size_t eol = head.find("\r\n", pos);
+        std::string line = (eol == std::string::npos) ? head.substr(pos) : head.substr(pos, eol - pos);
+        size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            std::string k = line.substr(0, colon);
+            for (char& c : k) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (k == name_lower) {
+                std::string v = line.substr(colon + 1);
+                while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
+                return v;
+            }
+        }
+        if (eol == std::string::npos) break;
+        pos = eol + 2;
+    }
+    return "";
+}
+
 static void run_winsock_http_server(bool boot_mount) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -97,7 +120,8 @@ static void run_winsock_http_server(bool boot_mount) {
         return;
     }
 
-    unimount::log_msg("INFO", "UniMount Legacy Daemon started on http://127.0.0.1:19845/api (" +
+    std::string api_token = unimount::generate_and_store_api_token();
+    unimount::log_msg("INFO", "UniMount Legacy Daemon started on http://127.0.0.1:19845/api (TokenAuth: ON, " +
                                   unimount::get_windows_version_label() + ")");
 
     if (boot_mount) {
@@ -111,33 +135,54 @@ static void run_winsock_http_server(bool boot_mount) {
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(listen_sock, &rfds);
-        timeval tv{0, 250000}; // 250ms poll so SCM stop responds immediately
+        timeval tv{0, 250000};
         int sel = select(0, &rfds, nullptr, nullptr, &tv);
         if (sel <= 0) continue;
 
         SOCKET client = accept(listen_sock, nullptr, nullptr);
         if (client == INVALID_SOCKET) continue;
 
-        char buf[16384];
+        // Prevent slowloris local DoS by capping socket receive/send timeouts to 3s
+        DWORD sock_timeout = 3000;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&sock_timeout), sizeof(sock_timeout));
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sock_timeout), sizeof(sock_timeout));
+
+        char buf[32768];
         int n = recv(client, buf, sizeof(buf) - 1, 0);
         if (n > 0) {
             buf[n] = '\0';
             std::string req(buf, static_cast<size_t>(n));
+            std::string origin = extract_http_header(req, "origin");
+            std::string token = extract_http_header(req, "x-unimount-token");
+
+            std::string status_line = "HTTP/1.1 200 OK\r\n";
             std::string resp_body = "{}";
-            if (req.rfind("OPTIONS ", 0) == 0) {
+            if (!unimount::is_allowed_origin(origin)) {
+                status_line = "HTTP/1.1 403 Forbidden\r\n";
+                resp_body = "{\"success\":false,\"message\":\"Forbidden Origin\"}";
+                unimount::log_msg("WARN", "[SECURITY] Blocked cross-origin request from: " + origin);
+            } else if (req.rfind("OPTIONS ", 0) == 0) {
                 resp_body = "{}";
+            } else if (!unimount::constant_time_eq(token, api_token)) {
+                status_line = "HTTP/1.1 401 Unauthorized\r\n";
+                resp_body = "{\"success\":false,\"message\":\"Unauthorized: valid X-UniMount-Token required\"}";
+                unimount::log_msg("WARN", "[SECURITY] Rejected /api call with missing or invalid token");
             } else {
                 size_t body_pos = req.find("\r\n\r\n");
                 std::string body = (body_pos != std::string::npos) ? req.substr(body_pos + 4) : "";
                 std::string action = unimount::json::get_string(body, "action", "status");
                 resp_body = unimount::handle_action_json(action, body);
             }
+
+            std::string cors_line = (!origin.empty() && unimount::is_allowed_origin(origin))
+                                        ? ("Access-Control-Allow-Origin: " + origin + "\r\n")
+                                        : "";
             std::string http_resp =
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: application/json; charset=utf-8\r\n"
-                "Access-Control-Allow-Origin: *\r\n"
+                status_line +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                cors_line +
                 "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                "Access-Control-Allow-Headers: Content-Type\r\n"
+                "Access-Control-Allow-Headers: Content-Type, X-UniMount-Token\r\n"
                 "Content-Length: " + std::to_string(resp_body.size()) + "\r\n"
                 "Connection: close\r\n\r\n" + resp_body;
             send(client, http_resp.c_str(), static_cast<int>(http_resp.size()), 0);

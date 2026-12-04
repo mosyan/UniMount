@@ -83,14 +83,17 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
     // 1. Native Windows Virtual Disks (.iso, .vhd, .vhdx) via VirtDisk / Mount-DiskImage
     if matches!(fmt.as_str(), "iso" | "vhd" | "vhdx") {
         let access = if mode == "rw" && fmt != "iso" { "ReadWrite" } else { "ReadOnly" };
-        let escaped = path_str.replace('\'', "''");
+        let quoted_path = match crate::security::ps_single_quote(path_str) {
+            Ok(q) => q,
+            Err(e) => return json!({ "success": false, "message": e }),
+        };
         let ps = format!(
-            "$img = Mount-DiskImage -ImagePath '{}' -Access {} -PassThru -ErrorAction Stop; \
+            "$img = Mount-DiskImage -ImagePath {} -Access {} -PassThru -ErrorAction Stop; \
              Start-Sleep -Milliseconds 400; \
              $vols = ($img | Get-Volume -ErrorAction SilentlyContinue); \
              $dl = ($vols | Where-Object {{ $_.DriveLetter }} | Select-Object -First 1 -ExpandProperty DriveLetter); \
              if ($dl) {{ \"$($dl):\\\" }} else {{ $img.DevicePath }}",
-            escaped, access
+            quoted_path, access
         );
         match Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
@@ -251,19 +254,19 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                     }
                     save_mounted_images(&items);
                 } else {
-                    let _ = fs::remove_dir_all(&stage);
+                    let _ = crate::security::safe_remove_managed_dir(&stage);
                 }
                 return res;
             }
             Ok(o) => {
-                let _ = fs::remove_dir_all(&stage);
+                let _ = crate::security::safe_remove_managed_dir(&stage);
                 return json!({
                     "success": false,
                     "message": format!("qemu-img gagal mengonversi {}: {}", fmt.to_uppercase(), String::from_utf8_lossy(&o.stderr).trim())
                 });
             }
             Err(e) => {
-                let _ = fs::remove_dir_all(&stage);
+                let _ = crate::security::safe_remove_managed_dir(&stage);
                 return json!({ "success": false, "message": e.to_string() });
             }
         }
@@ -309,14 +312,14 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                 });
             }
             Ok(o) => {
-                let _ = fs::remove_dir_all(&mp);
+                let _ = crate::security::safe_remove_managed_dir(&mp);
                 return json!({
                     "success": false,
                     "message": format!("DISM gagal mount WIM: {}", String::from_utf8_lossy(&o.stdout).trim())
                 });
             }
             Err(e) => {
-                let _ = fs::remove_dir_all(&mp);
+                let _ = crate::security::safe_remove_managed_dir(&mp);
                 return json!({ "success": false, "message": e.to_string() });
             }
         }
@@ -396,7 +399,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         };
 
         if !ok {
-            let _ = fs::remove_dir_all(&mp);
+            let _ = crate::security::safe_remove_managed_dir(&mp);
             return json!({ "success": false, "message": err_msg });
         }
 
@@ -450,7 +453,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                 .is_ok()
         };
         if !ok {
-            let _ = fs::remove_dir_all(&mp);
+            let _ = crate::security::safe_remove_managed_dir(&mp);
             return json!({ "success": false, "message": format!("Gagal membuka {} via {}.", fmt.to_uppercase(), sq_bin) });
         }
         let entry = MountedImage {
@@ -624,12 +627,13 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
             .overlay_path
             .as_deref()
             .or(entry.dev_node.as_deref())
-            .unwrap_or(&entry.file_path)
-            .replace('\'', "''");
-        let ps = format!("Dismount-DiskImage -ImagePath '{}' -ErrorAction SilentlyContinue", target_img);
-        let _ = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-            .output();
+            .unwrap_or(&entry.file_path);
+        if let Ok(quoted) = crate::security::ps_single_quote(target_img) {
+            let ps = format!("Dismount-DiskImage -ImagePath {} -ErrorAction SilentlyContinue", quoted);
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                .output();
+        }
     } else if entry.engine == "DISM Native" {
         let action_flag = if entry.mode == "rw" && overlay_action.eq_ignore_ascii_case("commit") {
             "/Commit"
@@ -639,7 +643,7 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
         let _ = Command::new("dism.exe")
             .args(["/Unmount-Wim", &format!("/MountDir:{}", entry.mount_point), action_flag])
             .output();
-        let _ = fs::remove_dir_all(&entry.mount_point);
+        let _ = crate::security::safe_remove_managed_dir(Path::new(&entry.mount_point));
     } else if entry.engine == "Arsenal Image Mounter" {
         if let Some(aim) = detect_image_engines().get("aim_cli").and_then(|v| v.as_str()) {
             let _ = Command::new(aim).args(["--dismount"]).output();
@@ -649,7 +653,7 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
             let _ = Command::new("imdisk.exe").args(["-D", "-m", dev]).output();
         }
     } else if entry.engine.contains("extract") {
-        let _ = fs::remove_dir_all(&entry.mount_point);
+        let _ = crate::security::safe_remove_managed_dir(Path::new(&entry.mount_point));
     }
 
     let mut overlay_note = String::new();
@@ -677,7 +681,7 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
     }
 
     if let Some(ref stage) = entry.staging_dir {
-        let _ = fs::remove_dir_all(stage);
+        let _ = crate::security::safe_remove_managed_dir(Path::new(stage));
     }
 
     save_mounted_images(&items);
@@ -760,7 +764,7 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
     if path_str.is_empty() || !Path::new(path_str).exists() {
         return json!({ "success": false, "message": format!("File tidak ditemukan: {}", path_str) });
     }
-    if fmt_out.is_empty() {
+    if fmt_out.is_empty() || !fmt_out.chars().all(|c| c.is_ascii_alphanumeric()) {
         return json!({ "success": false, "message": "Format target tidak valid." });
     }
 

@@ -57,11 +57,14 @@ fn api_call(action: &str, mut payload: Value, timeout_secs: u64) -> Value {
         .timeout_read(Duration::from_secs(timeout_secs))
         .build();
 
-    if let Ok(resp) = agent
+    let mut req = agent
         .post(&url)
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string())
-    {
+        .set("Content-Type", "application/json");
+    if let Some(tok) = unimount_core::security::read_api_token() {
+        req = req.set("X-UniMount-Token", &tok);
+    }
+
+    if let Ok(resp) = req.send_string(&payload.to_string()) {
         if let Ok(text) = resp.into_string() {
             if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
                 return parsed;
@@ -1076,12 +1079,12 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                 let log_file = active_log_path();
                 if log_file.exists() {
                     #[cfg(windows)]
-                    {
+                    if let Ok(q_log) = unimount_core::security::ps_single_quote(&log_file.to_string_lossy()) {
                         let _ = Command::new("powershell.exe")
                             .args([
                                 "-NoProfile",
                                 "-Command",
-                                &format!("Get-Content -Path '{}' -Tail {} -Wait", log_file.display(), tail_n),
+                                &format!("Get-Content -Path {} -Tail {} -Wait", q_log, tail_n),
                             ])
                             .status();
                         return EXIT_OK;

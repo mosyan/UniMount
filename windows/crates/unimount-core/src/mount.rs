@@ -92,6 +92,10 @@ fn unmount_tracked_winfsp(part: &PartitionInfo) -> bool {
 }
 
 fn assign_native_drive_letter(part: &PartitionInfo, letter: char) -> Result<(), String> {
+    if !letter.is_ascii_alphabetic() {
+        return Err(format!("Drive letter tidak valid: '{}'", letter));
+    }
+    let letter = letter.to_ascii_uppercase();
     let target_mp = format!("{}:\\", letter);
     // Fast native Win32 SetVolumeMountPointW when Volume GUID is known
     #[cfg(windows)]
@@ -169,8 +173,12 @@ pub fn apply_windows_hygiene(mount_point: &str, rule: &PartitionRule, filesystem
         let _ = create_directory_junction(&expanded, Path::new(mount_point));
     }
 
-    // 3. Respect Forensic 0-Bit Write-Blocker — never write to the partition when locked!
-    if rule.write_blocker {
+    // 3. Respect Forensic 0-Bit Write-Blocker & Global Forensic Profile — NEVER write to partition when locked!
+    let forensic_profile = load_config()
+        .global_settings
+        .mount_profile
+        .eq_ignore_ascii_case("forensic");
+    if rule.write_blocker || forensic_profile {
         return;
     }
 
@@ -213,7 +221,8 @@ fn apply_explorer_drive_icon(letter: char, rule: &PartitionRule, filesystem: &st
         }
         .to_string();
     }
-    if choice.is_empty() {
+    // Strict icon allowlist prevents path traversal via `rule.custom_icon`
+    if !matches!(choice.as_str(), "windows" | "linux" | "freebsd" | "haiku" | "macos") {
         return;
     }
 
@@ -287,21 +296,8 @@ pub fn clean_windows_junk(mount_point: &str) {
 pub fn create_directory_junction(link_path: &Path, target: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let out = Command::new("cmd.exe")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &link_path.to_string_lossy(),
-                &target.to_string_lossy(),
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        }
+        // Native Win32 CreateSymbolicLinkW (zero cmd.exe shell invocation, prevents metacharacter injection)
+        std::os::windows::fs::symlink_dir(target, link_path).map_err(|e| e.to_string())
     }
     #[cfg(not(windows))]
     {
@@ -312,10 +308,10 @@ pub fn create_directory_junction(link_path: &Path, target: &Path) -> Result<(), 
 pub fn remove_junction_or_symlink(link_path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let _ = Command::new("cmd.exe")
-            .args(["/C", "rmdir", &link_path.to_string_lossy()])
-            .output();
-        Ok(())
+        // Native Win32 RemoveDirectoryW / DeleteFileW removes symlink/junction without touching target contents
+        fs::remove_dir(link_path)
+            .or_else(|_| fs::remove_file(link_path))
+            .map_err(|e| e.to_string())
     }
     #[cfg(not(windows))]
     {
@@ -479,7 +475,8 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                 } else {
                     format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number)
                 };
-                let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, part.resolved_name);
+                let safe_vol = crate::security::sanitize_mount_option_value(&part.resolved_name);
+                let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, safe_vol);
                 if let Ok(child) = Command::new(&bin)
                     .args([&dev_arg, &format!("{}:", letter), "-o", &opts])
                     .spawn()
@@ -541,7 +538,8 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
             let winfsp = engines.pointer("/winfsp/installed").and_then(|v| v.as_bool()).unwrap_or(false);
             if let (Some(bin), true) = (ufs_bin, winfsp) {
                 let dev_arg = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
-                let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, part.resolved_name);
+                let safe_vol = crate::security::sanitize_mount_option_value(&part.resolved_name);
+                let opts = format!("{},volname={}", if mode == "rw" { "rw" } else { "ro" }, safe_vol);
                 if let Ok(child) = Command::new(bin)
                     .args([&dev_arg, &format!("{}:", letter), "-o", &opts])
                     .spawn()
@@ -644,8 +642,12 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         &format!("Memulai safe unmount {} ({}) dari {}...", part.bsd_name, part.filesystem.to_uppercase(), mp),
     );
 
-    // 1. Pre-unmount junk cleanup (strictly skipped if Write-Blocker is active)
-    if !part.rule.write_blocker {
+    // 1. Pre-unmount junk cleanup (strictly skipped if Write-Blocker, Forensic Profile, or Read-Only)
+    let forensic_profile = load_config()
+        .global_settings
+        .mount_profile
+        .eq_ignore_ascii_case("forensic");
+    if !part.rule.write_blocker && !forensic_profile && part.read_write {
         clean_windows_junk(&mp);
     }
 
@@ -706,9 +708,10 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         }
     }
     if !ok {
+        let quoted_mp = crate::security::ps_single_quote(&mp).unwrap_or_else(|_| "''".to_string());
         let ps = format!(
-            "Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath '{}' -ErrorAction Stop",
-            part.disk_number, part.partition_number, mp
+            "Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath {} -ErrorAction Stop",
+            part.disk_number, part.partition_number, quoted_mp
         );
         let out = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])

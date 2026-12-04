@@ -16,6 +16,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <wincrypt.h>
 #include <direct.h>
 #else
 #include <sys/stat.h>
@@ -306,8 +307,123 @@ bool save_config(const UniMountConfig& cfg) {
         if (!f.is_open()) return false;
         f << out.str();
     }
+#ifdef _WIN32
+    if (MoveFileExA(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return true;
+    }
+#endif
     std::remove(target.c_str());
     return std::rename(tmp.c_str(), target.c_str()) == 0;
+}
+
+static std::string api_token_file_path() {
+    return get_data_dir() +
+#ifdef _WIN32
+           "\\api.token";
+#else
+           "/api.token";
+#endif
+}
+
+std::string generate_and_store_api_token() {
+    unsigned char buf[32] = {0};
+#ifdef _WIN32
+    HCRYPTPROV hProv = 0;
+    if (CryptAcquireContextA(&hProv, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) {
+        CryptGenRandom(hProv, sizeof(buf), buf);
+        CryptReleaseContext(hProv, 0);
+    } else {
+        std::srand(static_cast<unsigned>(std::time(nullptr)) ^ GetCurrentProcessId());
+        for (size_t i = 0; i < sizeof(buf); ++i) buf[i] = static_cast<unsigned char>(std::rand() & 0xFF);
+    }
+#else
+    std::ifstream urand("/dev/urandom", std::ios::binary);
+    if (urand.is_open()) {
+        urand.read(reinterpret_cast<char*>(buf), sizeof(buf));
+    }
+#endif
+    static const char HEX[] = "0123456789abcdef";
+    std::string tok;
+    tok.reserve(64);
+    for (unsigned char b : buf) {
+        tok.push_back(HEX[(b >> 4) & 0xF]);
+        tok.push_back(HEX[b & 0xF]);
+    }
+    std::ofstream f(api_token_file_path(), std::ios::binary | std::ios::trunc);
+    if (f.is_open()) f << tok;
+    return tok;
+}
+
+std::string read_api_token() {
+    std::ifstream f(api_token_file_path());
+    if (!f.is_open()) return "";
+    std::string tok;
+    std::getline(f, tok);
+    while (!tok.empty() && (tok.back() == '\r' || tok.back() == '\n' || tok.back() == ' ')) tok.pop_back();
+    return (tok.size() == 64) ? tok : "";
+}
+
+bool constant_time_eq(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    }
+    return diff == 0;
+}
+
+bool is_allowed_origin(const std::string& origin) {
+    if (origin.empty()) return true;
+    std::string low = origin;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return low == "http://127.0.0.1:19845" ||
+           low == "http://localhost:19845" ||
+           low == "http://tauri.localhost" ||
+           low == "https://tauri.localhost";
+}
+
+int run_process_no_shell(const std::string& exe, const std::vector<std::string>& args) {
+#ifdef _WIN32
+    auto quote_arg = [](const std::string& a) -> std::string {
+        if (a.find_first_of(" \t\"") == std::string::npos) return a;
+        std::string out = "\"";
+        for (char c : a) {
+            if (c == '"') out += "\\\"";
+            else out.push_back(c);
+        }
+        out += "\"";
+        return out;
+    };
+    std::string cmdline = quote_arg(exe);
+    for (const auto& a : args) {
+        cmdline += " ";
+        cmdline += quote_arg(a);
+    }
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return -1;
+    }
+    WaitForSingleObject(pi.hProcess, 120000);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(exit_code);
+#else
+    (void)exe;
+    (void)args;
+    return -1;
+#endif
 }
 
 void record_recent_image(const std::string& file_path, const std::string& fmt) {

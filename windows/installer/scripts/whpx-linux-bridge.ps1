@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     UniMount by Mosyans — Micro-Linux WHPX Bridge (QEMU + Windows Hypervisor Platform)
@@ -11,11 +11,18 @@ param(
     [string]$Device = "",
     [int]$Partition = 0,
     [string]$MountPoint = "",
+    [ValidatePattern('^[a-zA-Z0-9_+-]*$')]
     [string]$Format = "",
+    [ValidateSet("ro", "rw")]
     [string]$Mode = "rw"
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Device -match '[,"\r\n]') {
+    Write-Error "Device path contains disallowed characters for QEMU drive option."
+    exit 1
+}
 
 $QemuBin = (Get-Command qemu-system-x86_64.exe -ErrorAction SilentlyContinue).Source
 if (-not $QemuBin -and (Test-Path "C:\Program Files\qemu\qemu-system-x86_64.exe")) {

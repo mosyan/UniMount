@@ -22,11 +22,14 @@ pub fn call_daemon_api(action: &str, mut payload: Value, timeout_secs: u64) -> V
         .timeout_read(Duration::from_secs(timeout_secs))
         .build();
 
-    if let Ok(resp) = agent
+    let mut req = agent
         .post(&url)
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string())
-    {
+        .set("Content-Type", "application/json");
+    if let Some(tok) = unimount_core::security::read_api_token() {
+        req = req.set("X-UniMount-Token", &tok);
+    }
+
+    if let Ok(resp) = req.send_string(&payload.to_string()) {
         if let Ok(text) = resp.into_string() {
             if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
                 return parsed;
@@ -89,11 +92,17 @@ async fn pick_image_file(app: AppHandle<Wry>) -> Result<Option<String>, String> 
 
 #[tauri::command]
 fn open_external_url(app: AppHandle<Wry>, url: String) -> Result<(), String> {
+    if !unimount_core::security::is_safe_http_url(&url) {
+        return Err("Blocked disallowed URL scheme (only http/https permitted).".to_string());
+    }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> {
+    if !std::path::Path::new(&path).is_dir() {
+        return Err("Target path is not an existing mounted directory/drive.".to_string());
+    }
     #[cfg(windows)]
     {
         Command::new("explorer.exe")

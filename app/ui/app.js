@@ -42,6 +42,20 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+// Safe escaper for JS string literals inside HTML single-quoted onclick="fn('...')" attributes.
+// Critical on Windows where paths end with backslash (e.g. "E:\") which would escape the closing quote!
+function escapeJsAttr(str) {
+  return String(str ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '')
+    .replace(/\n/g, '\\n')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function showToast(msg, duration = 3800) {
   const box = document.getElementById('toastBox');
   if (!box) return;
@@ -451,49 +465,49 @@ function renderPartitions(data) {
       ? `<button class="btn btn-secondary" disabled title="Strict Write-Blocker Active (0-bit Read-Only)">🛡 ${t('wb_active_badge')}</button>`
       : (isUfsLocked
         ? `<button class="btn btn-secondary" disabled title="Install fuse-ufs for UFS R/W">${t('btn_ro_only')}</button>`
-        : `<button class="btn btn-success" onclick="mountPart('${p.gpt_uuid}', 'rw')">${rwBtnText}</button>`);
+        : `<button class="btn btn-success" onclick="mountPart('${escapeJsAttr(p.gpt_uuid)}', 'rw')">${rwBtnText}</button>`);
 
     let primaryRowHtml = '';
     let secondaryRowHtml = '';
 
     if (p.mounted && p.read_write) {
       primaryRowHtml = `
-        <button class="btn btn-secondary" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
-        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${openLabel(data)}</button>
+        <button class="btn btn-secondary" onclick="unmountPart('${escapeJsAttr(p.gpt_uuid)}', false)">${t('btn_unmount')}</button>
+        <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(p.mount_point)}')">${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
-        <button class="btn btn-secondary" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
-        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
-        <button class="btn btn-secondary" onclick="runBenchmark('${p.gpt_uuid}', '${p.bsd_name}')">⚡ Quick I/O</button>
-        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${locksLabel(data)}</button>
+        <button class="btn btn-secondary" onclick="mountPart('${escapeJsAttr(p.gpt_uuid)}', 'ro')">${t('btn_mount_ro')}</button>
+        <button class="btn btn-secondary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="runBenchmark('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">⚡ Quick I/O</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${locksLabel(data)}</button>
       `;
     } else if (p.mounted) {
       primaryRowHtml = `
         ${rwBtn}
-        <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(p.mount_point)}')">${openLabel(data)}</button>
+        <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(p.mount_point)}')">${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
-        <button class="btn btn-danger-soft" onclick="unmountPart('${p.gpt_uuid}', false)">${t('btn_unmount')}</button>
-        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
-        <button class="btn btn-secondary" onclick="runBenchmark('${p.gpt_uuid}', '${p.bsd_name}')">⚡ Quick I/O</button>
-        <button class="btn btn-secondary" onclick="checkLockingApps('${p.gpt_uuid}', '${p.bsd_name}')">${locksLabel(data)}</button>
+        <button class="btn btn-danger-soft" onclick="unmountPart('${escapeJsAttr(p.gpt_uuid)}', false)">${t('btn_unmount')}</button>
+        <button class="btn btn-secondary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="runBenchmark('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">⚡ Quick I/O</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${locksLabel(data)}</button>
       `;
     } else if (p.encrypted) {
       primaryRowHtml = `
-        <button class="btn btn-primary" onclick="openUnlockModal('${p.gpt_uuid}', '${escapeHtml(p.resolved_name)}', '${escapeHtml(p.encryption_type || p.filesystem)}')">${t('btn_unlock_mount')}</button>
+        <button class="btn btn-primary" onclick="openUnlockModal('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}', '${escapeJsAttr(p.encryption_type || p.filesystem)}')">${t('btn_unlock_mount')}</button>
         <button class="btn btn-secondary" disabled>${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
-        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${t('btn_check_health')}</button>
         <button class="btn btn-secondary" onclick="switchTab('engines')">Engines</button>
       `;
     } else {
       primaryRowHtml = `
         ${rwBtn}
-        <button class="btn btn-secondary" onclick="mountPart('${p.gpt_uuid}', 'ro')">${t('btn_mount_ro')}</button>
+        <button class="btn btn-secondary" onclick="mountPart('${escapeJsAttr(p.gpt_uuid)}', 'ro')">${t('btn_mount_ro')}</button>
       `;
       secondaryRowHtml = `
-        <button class="btn btn-secondary" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">${t('btn_check_health')}</button>
+        <button class="btn btn-secondary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${t('btn_check_health')}</button>
         <button class="btn btn-secondary" disabled>${openLabel(data)}</button>
       `;
     }
@@ -501,13 +515,13 @@ function renderPartitions(data) {
     const isMetaOpen = _expandedMetaIds.has(p.gpt_uuid);
     const engineBadge = p.engine_label ? `<span class="engine-mini-badge">${escapeHtml(p.engine_label)}</span>` : '';
     const smartBadge = (p.smart_temp_c !== null && p.smart_temp_c !== undefined)
-      ? `<span class="smart-mini-badge" title="S.M.A.R.T. Temperature${p.smart_health ? ' · ' + p.smart_health : ''}">🌡 ${p.smart_temp_c}°C</span>`
+      ? `<span class="smart-mini-badge" title="S.M.A.R.T. Temperature${p.smart_health ? ' · ' + escapeHtml(p.smart_health) : ''}">🌡 ${p.smart_temp_c}°C</span>`
       : '';
     const isDirtySb = p.superblock_state === 'dirty' || p.superblock_state === 'hibernated';
     const dirtyWarningHtml = isDirtySb ? `
       <div class="dirty-warning-strip">
         <span>⚠️ Dirty Bit / Fast Startup (${escapeHtml(p.superblock_state)})</span>
-        <button class="btn btn-amber btn-sm" onclick="checkHealth('${p.gpt_uuid}', '${p.bsd_name}')">Quick Check</button>
+        <button class="btn btn-amber btn-sm" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">Quick Check</button>
       </div>` : '';
 
     return `
@@ -548,12 +562,12 @@ function renderPartitions(data) {
             <span>${t('wb_label')}</span>
           </span>
           <div class="switch-wrap" style="transform:scale(0.84);transform-origin:right center;">
-            <input type="checkbox" ${isWriteBlocked ? 'checked' : ''} onchange="toggleWriteBlocker('${p.gpt_uuid}', this.checked)">
+            <input type="checkbox" ${isWriteBlocked ? 'checked' : ''} onchange="toggleWriteBlocker('${escapeJsAttr(p.gpt_uuid)}', this.checked)">
             <span class="switch-slider"></span>
           </div>
         </label>
 
-        <button class="part-details-toggle" onclick="toggleMetaPanel('${p.gpt_uuid}')">
+        <button class="part-details-toggle" onclick="toggleMetaPanel('${escapeJsAttr(p.gpt_uuid)}')">
           <span>${t('meta_details_toggle')}</span>
           <span id="meta_arrow_${p.gpt_uuid}">${isMetaOpen ? '▴' : '▾'}</span>
         </button>
@@ -577,11 +591,11 @@ function renderPartitions(data) {
           </div>
           <div class="meta-row">
             <span class="meta-label">${t('meta_gpt_uuid')}</span>
-            <button class="copy-uuid-btn" onclick="copyGptUuid('${p.gpt_uuid}')" title="Click to copy UUID">${escapeHtml(p.gpt_uuid)}</button>
+            <button class="copy-uuid-btn" onclick="copyGptUuid('${escapeJsAttr(p.gpt_uuid)}')" title="Click to copy UUID">${escapeHtml(p.gpt_uuid)}</button>
           </div>
           <div class="meta-row">
             <span class="meta-label">Symlink Pin</span>
-            <button class="copy-uuid-btn" onclick="editSymlinkPin('${p.gpt_uuid}', '${escapeHtml(rule.symlink_path || '')}')">${escapeHtml(rule.symlink_path || 'Set ~/mnt/... (optional)')}</button>
+            <button class="copy-uuid-btn" onclick="editSymlinkPin('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(rule.symlink_path || '')}')">${escapeHtml(rule.symlink_path || (isWindowsPlatform(data) ? 'Set C:\\mnt\\... (optional)' : 'Set ~/mnt/... (optional)'))}</button>
           </div>
         </div>
 
@@ -736,7 +750,7 @@ function renderRules(data) {
         </div>
 
         <div class="rule-card-footer">
-          <button class="btn btn-primary" onclick="savePartitionRule('${uid}', '${p.filesystem}')">${t('btn_save_rule')}</button>
+          <button class="btn btn-primary" onclick="savePartitionRule('${escapeJsAttr(uid)}', '${escapeJsAttr(p.filesystem)}')">${t('btn_save_rule')}</button>
         </div>
       </div>
     `;
@@ -964,7 +978,7 @@ async function checkHealth(id, bsd) {
   const res = await callApi('health', { id });
   const isClean = Boolean(res.healthy || res.clean || res.status === 'clean');
   const repairBtn = `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
-    <button class="btn btn-amber" onclick="repairDisk('${escapeHtml(id)}', '${escapeHtml(bsd)}')">${t('btn_repair_disk')}</button>
+    <button class="btn btn-amber" onclick="repairDisk('${escapeJsAttr(id)}', '${escapeJsAttr(bsd)}')">${t('btn_repair_disk')}</button>
   </div>`;
 
   if (isClean) {
@@ -1028,7 +1042,7 @@ async function checkLockingApps(id, bsd) {
         : `The following processes currently hold open handles on <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
        <div class="modal-pre">${escapeHtml(list)}</div>
        <div style="margin-top:12px;display:flex;justify-content:flex-end;">
-         <button class="btn btn-danger-soft" onclick="killLocksAndEject('${escapeHtml(id)}', '${escapeHtml(bsd)}')">${t('btn_kill_eject')}</button>
+         <button class="btn btn-danger-soft" onclick="killLocksAndEject('${escapeJsAttr(id)}', '${escapeJsAttr(bsd)}')">${t('btn_kill_eject')}</button>
        </div>`
     );
   }
@@ -1266,8 +1280,8 @@ async function unmountImage(id, isOverlay = false) {
       'warn',
       `<p>Image ini di-mount dengan <strong>Temporary Writable Overlay</strong>. Pilih apa yang harus dilakukan pada perubahan Anda:</p>
        <div style="display:flex;gap:10px;margin-top:14px;">
-         <button class="btn btn-secondary" onclick="confirmUnmountOverlay('${escapeHtml(id)}', 'discard')">🗑 Discard Changes (File Asli Utuh)</button>
-         <button class="btn btn-primary" onclick="confirmUnmountOverlay('${escapeHtml(id)}', 'commit')">💾 Commit ke File Asli</button>
+         <button class="btn btn-secondary" onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'discard')">🗑 Discard Changes (File Asli Utuh)</button>
+         <button class="btn btn-primary" onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'commit')">💾 Commit ke File Asli</button>
        </div>`
     );
     return;
@@ -1308,9 +1322,9 @@ function renderImagesTab(data) {
             </div>
           </div>
           <div class="recent-img-actions">
-            <button class="btn btn-secondary btn-sm" onclick="pinRecentImage('${escapeHtml(item.file_path)}')" title="${item.pinned ? 'Unpin' : 'Pin'}">${item.pinned ? 'Unpin' : '📌 Pin'}</button>
-            <button class="btn btn-primary btn-sm" onclick="mountRecentImage('${escapeHtml(item.file_path)}')">Mount</button>
-            <button class="btn btn-danger-soft btn-sm" onclick="removeRecentImage('${escapeHtml(item.file_path)}')" title="Remove">✕</button>
+            <button class="btn btn-secondary btn-sm" onclick="pinRecentImage('${escapeJsAttr(item.file_path)}')" title="${item.pinned ? 'Unpin' : 'Pin'}">${item.pinned ? 'Unpin' : '📌 Pin'}</button>
+            <button class="btn btn-primary btn-sm" onclick="mountRecentImage('${escapeJsAttr(item.file_path)}')">Mount</button>
+            <button class="btn btn-danger-soft btn-sm" onclick="removeRecentImage('${escapeJsAttr(item.file_path)}')" title="Remove">✕</button>
           </div>
         </div>
       `).join('');
@@ -1335,8 +1349,8 @@ function renderImagesTab(data) {
         </div>
         <div style="font-size:11.5px;color:var(--text-secondary);">Engine: <span class="mono">${escapeHtml(item.engine || 'native')}</span></div>
         <div class="action-row-primary">
-          <button class="btn btn-secondary" onclick="openFinder('${escapeHtml(item.mount_point)}')">${openLabel(data)}</button>
-          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeHtml(item.id)}', ${item.overlay === true})">${t('btn_unmount')}</button>
+          <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(item.mount_point)}')">${openLabel(data)}</button>
+          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeJsAttr(item.id)}', ${item.overlay === true})">${t('btn_unmount')}</button>
         </div>
       </article>
     `).join('');
@@ -1465,7 +1479,7 @@ function openUnlockModal(target, label, encType) {
           </select>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
-          <button type="button" class="btn btn-primary" onclick="submitUnlockEncrypted('${escapeHtml(target)}', '${escapeHtml(encType)}')">
+          <button type="button" class="btn btn-primary" onclick="submitUnlockEncrypted('${escapeJsAttr(target)}', '${escapeJsAttr(encType)}')">
             ${t('btn_unlock_mount')}
           </button>
         </div>
@@ -1672,7 +1686,7 @@ function editSymlinkPin(uuid, currentSym) {
     `<p>Pasang symlink / junction tambahan di luar <code>${baseDir}</code> (contoh: <code>${example}</code>):</p>
      <div style="display:flex;gap:8px;margin-top:12px;">
        <input type="text" id="symlinkPinInput" class="ui-input mono" style="flex:1;" value="${escapeHtml(currentSym || '')}" placeholder="${example} (kosongkan untuk hapus)" />
-       <button class="btn btn-primary" onclick="saveSymlinkPin('${escapeHtml(uuid)}')">Save</button>
+       <button class="btn btn-primary" onclick="saveSymlinkPin('${escapeJsAttr(uuid)}')">Save</button>
      </div>`
   );
 }

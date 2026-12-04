@@ -171,6 +171,13 @@ std::string detect_engines_json();
 std::string detect_image_engines_json();
 std::string find_binary(const std::vector<std::string>& names);
 
+// Security & Process Helpers (No-Shell CreateProcess + 256-bit API Token)
+std::string generate_and_store_api_token();
+std::string read_api_token();
+bool constant_time_eq(const std::string& a, const std::string& b);
+bool is_allowed_origin(const std::string& origin);
+int run_process_no_shell(const std::string& exe, const std::vector<std::string>& args);
+
 // Unified JSON Action Dispatcher (100% API parity with macOS & Modern Windows!)
 std::string handle_action_json(const std::string& action, const std::string& payload_json);
 void unmount_all_on_shutdown();

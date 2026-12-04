@@ -138,8 +138,7 @@ static std::string do_unmount_partition(const std::string& id, bool force) {
 #ifdef _WIN32
     bool ok = DeleteVolumeMountPointA(part.mount_point.c_str()) != FALSE;
     if (!ok && force) {
-        std::string cmd = "mountvol.exe " + part.mount_point + " /P >nul 2>&1";
-        ok = (std::system(cmd.c_str()) == 0);
+        ok = (run_process_no_shell("mountvol.exe", {part.mount_point, "/P"}) == 0);
     }
     if (!ok) {
         return json::result(false, "Failed to dismount " + part.mount_point + " (drive may be in use).");
@@ -210,15 +209,18 @@ static std::string do_mount_image(const std::string& path, const std::string& mo
     size_t sl = path.find_last_of("/\\");
     std::string fname = (sl == std::string::npos) ? path : path.substr(sl + 1);
 
-    // 1. ImDisk (Works on Windows XP SP3, Vista, 7, 8, 10, 11!)
+    // 1. ImDisk (Works on Windows XP SP3, Vista, 7, 8, 10, 11 — zero shell invocation!)
     if (m.format == "iso" || m.format == "img" || m.format == "raw" || m.format == "dd" || m.format == "vhd") {
         std::string imdisk = find_binary({"imdisk.exe"});
         if (!imdisk.empty()) {
             std::string mp = pick_available_drive_letter(get_used_drive_letters(), "");
             std::string letter_c = mp.substr(0, 2);
-            std::string cmd = "\"" + imdisk + "\" -a -f \"" + path + "\" -m " + letter_c +
-                              (mode != "rw" ? " -o ro" : "") + " >nul 2>&1";
-            if (std::system(cmd.c_str()) == 0) {
+            std::vector<std::string> args = {"-a", "-f", path, "-m", letter_c};
+            if (mode != "rw") {
+                args.push_back("-o");
+                args.push_back("ro");
+            }
+            if (run_process_no_shell(imdisk, args) == 0) {
                 auto items = load_mounted_images();
                 items.push_back({id, path, fname, m.format, "ImDisk", mp, letter_c, "", mode, false, "", ""});
                 save_mounted_images(items);
@@ -230,7 +232,7 @@ static std::string do_mount_image(const std::string& path, const std::string& mo
                             "\"missing_driver\":\"ImDisk\"");
     }
 
-    // 2. Archives via 7-Zip (7z.exe / 7za.exe works on XP SP3 -> Win 11!)
+    // 2. Archives via 7-Zip (zero shell invocation!)
     if (m.format == "zip" || m.format == "7z" || m.format == "rar" || m.format == "tar" ||
         m.format == "tar.gz" || m.format == "tar.xz" || m.format == "tar.bz2" || m.format == "dmg") {
         std::string sz = find_binary({"7z.exe", "7za.exe"});
@@ -239,8 +241,7 @@ static std::string do_mount_image(const std::string& path, const std::string& mo
                                 "\"missing_driver\":\"7-Zip\"");
         }
         std::string mp = get_data_dir() + "\\mounts\\" + id;
-        std::string cmd = "\"" + sz + "\" x \"-o" + mp + "\" -y \"" + path + "\" >nul 2>&1";
-        if (std::system(cmd.c_str()) == 0) {
+        if (run_process_no_shell(sz, {"x", "-o" + mp, "-y", path}) == 0) {
             auto items = load_mounted_images();
             items.push_back({id, path, fname, m.format, "7z-extract", mp, "", mp, "ro", false, "", ""});
             save_mounted_images(items);
@@ -390,9 +391,10 @@ std::string handle_action_json(const std::string& action, const std::string& pay
         for (auto it = items.begin(); it != items.end(); ++it) {
             if (it->id == id || it->file_name == id || it->mount_point == id) {
                 if (it->engine == "ImDisk" && !it->dev_node.empty()) {
-                    std::string cmd = "imdisk.exe -D -m " + it->dev_node + " >nul 2>&1";
-                    int rc = std::system(cmd.c_str());
-                    (void)rc;
+                    std::string imdisk = find_binary({"imdisk.exe"});
+                    if (!imdisk.empty()) {
+                        (void)run_process_no_shell(imdisk, {"-D", "-m", it->dev_node});
+                    }
                 }
                 items.erase(it);
                 save_mounted_images(items);
@@ -422,10 +424,9 @@ std::string handle_action_json(const std::string& action, const std::string& pay
             return json::result(false, "BLOCKED: Disable Write-Blocker before running repair.", "\"write_blocked\":true");
         }
 #ifdef _WIN32
-        if (!part.mount_point.empty()) {
+        if (part.mount_point.size() >= 2 && part.mount_point[1] == ':') {
             std::string drive = part.mount_point.substr(0, 2);
-            std::string cmd = "chkdsk.exe " + drive + " /F /X >nul 2>&1";
-            int rc = std::system(cmd.c_str());
+            int rc = run_process_no_shell("chkdsk.exe", {drive, "/F", "/X"});
             return json::result(rc == 0, rc == 0 ? "chkdsk repair completed cleanly." : "chkdsk finished with warnings.");
         }
 #endif
@@ -467,7 +468,12 @@ std::string handle_action_json(const std::string& action, const std::string& pay
     if (action == "open_finder" || action == "open_explorer") {
         std::string mp = json::get_string(payload, "mount_point");
 #ifdef _WIN32
-        if (!mp.empty()) ShellExecuteA(nullptr, "open", "explorer.exe", mp.c_str(), nullptr, SW_SHOWNORMAL);
+        DWORD attr = GetFileAttributesA(mp.c_str());
+        if (!mp.empty() && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            ShellExecuteA(nullptr, "open", "explorer.exe", mp.c_str(), nullptr, SW_SHOWNORMAL);
+            return json::result(true, "Opened " + mp + " in Windows Explorer.");
+        }
+        return json::result(false, "Target is not an existing mounted directory: " + mp);
 #endif
         return json::result(true, "Opened " + mp + " in Windows Explorer.");
     }

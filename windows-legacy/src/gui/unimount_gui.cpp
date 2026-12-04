@@ -73,6 +73,7 @@ static HWND g_edit_engines = nullptr;
 static HWND g_edit_logs = nullptr;
 static std::vector<HWND> g_tab0_ctrls, g_tab1_ctrls, g_tab3_ctrls, g_tab4_ctrls;
 static std::vector<unimount::PartitionInfo> g_parts;
+static std::vector<unimount::PartitionInfo> g_visible_parts;
 static NOTIFYICONDATAA g_nid{};
 static HFONT g_font = nullptr;
 
@@ -99,10 +100,12 @@ static void refresh_ui_data() {
     auto cfg = unimount::load_config();
 
     ListView_DeleteAllItems(g_list_disks);
+    g_visible_parts.clear();
     int row = 0;
     for (const auto& p : g_parts) {
         if (p.rule.ignored) continue;
         if (cfg.global_settings.mount_profile == "minimalist" && p.is_system_partition) continue;
+        g_visible_parts.push_back(p);
 
         LVITEMA item{};
         item.mask = LVIF_TEXT;
@@ -162,11 +165,11 @@ static void refresh_ui_data() {
 
 static bool get_selected_partition(unimount::PartitionInfo& out) {
     int sel = ListView_GetNextItem(g_list_disks, -1, LVNI_SELECTED);
-    if (sel < 0 || static_cast<size_t>(sel) >= g_parts.size()) {
+    if (sel < 0 || static_cast<size_t>(sel) >= g_visible_parts.size()) {
         MessageBoxA(g_hwnd, "Select a partition row first.", "UniMount", MB_OK | MB_ICONINFORMATION);
         return false;
     }
-    out = g_parts[static_cast<size_t>(sel)];
+    out = g_visible_parts[static_cast<size_t>(sel)];
     return true;
 }
 

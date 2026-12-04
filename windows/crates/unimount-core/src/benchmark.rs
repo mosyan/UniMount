@@ -20,7 +20,11 @@ pub fn benchmark_partition(identifier: &str) -> Value {
         });
     }
 
-    let writable = part.read_write && !part.rule.write_blocker;
+    let forensic_profile = crate::config::load_config()
+        .global_settings
+        .mount_profile
+        .eq_ignore_ascii_case("forensic");
+    let writable = part.read_write && !part.rule.write_blocker && !forensic_profile;
     let size_mb: usize = 64;
     let chunk: Vec<u8> = [0x55u8, 0xAA, 0x5A, 0xA5].repeat(256 * 1024); // 1 MB deterministic pattern
     let bench_file = Path::new(&part.mount_point).join(format!(".unimount_bench_{}.tmp", std::process::id()));
