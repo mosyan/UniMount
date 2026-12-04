@@ -16,6 +16,11 @@ logs/*.log
 dist/
 dist/*.dmg
 dist/*.pkg
+dist/*.msi
+
+# Windows Rust / Tauri build artifacts
+windows/target/
+windows/Cargo.lock
 
 # Private Engineering Notes & Non-Redistributable Binaries
 ARTIKEL_ENGINEERING_UNIMOUNT.md
