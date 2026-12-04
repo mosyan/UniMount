@@ -149,6 +149,23 @@ function toggleModule(key) {
   updateFootprint();
 }
 
+function updateFootprint() {
+  let total = 8; // Required core + service
+  document.querySelectorAll('.module-row[data-mod]').forEach(row => {
+    const key = row.dataset.mod;
+    if (state.modules[key]) {
+      total += parseInt(row.dataset.size || '0', 10);
+    }
+  });
+  const elTotal = document.getElementById('totalFootprint');
+  const elSum = document.getElementById('summaryFootprint');
+  if (elTotal) elTotal.textContent = total + ' MB';
+  if (elSum) {
+    const freeStr = state.freeDiskGb > 0 ? `${state.freeDiskGb.toFixed(1)} GB free` : 'ready';
+    elSum.textContent = `${total} MB / ${freeStr}`;
+  }
+}
+
 async function refreshTargetDriveSpace(pathStr) {
   try {
     const info = await invokeCmd('get_drive_free_gb', { path: pathStr });

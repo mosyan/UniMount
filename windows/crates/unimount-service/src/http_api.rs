@@ -352,3 +352,25 @@ fn query_param(url: &str, key: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{is_allowed_host, query_param};
+
+    #[test]
+    fn allowed_host_accepts_loopback_and_rejects_rebinding() {
+        assert!(is_allowed_host(None));
+        assert!(is_allowed_host(Some("127.0.0.1:19845")));
+        assert!(is_allowed_host(Some("localhost:19845")));
+        assert!(is_allowed_host(Some("127.0.0.1")));
+        assert!(is_allowed_host(Some("LOCALHOST")));
+        assert!(!is_allowed_host(Some("evil.example.com:19845")));
+        assert!(!is_allowed_host(Some("192.168.1.50:19845")));
+    }
+
+    #[test]
+    fn query_param_parses_values() {
+        assert_eq!(query_param("/state.js?callback=cb1&foo=bar", "callback"), Some("cb1".to_string()));
+        assert_eq!(query_param("/api", "callback"), None);
+    }
+}

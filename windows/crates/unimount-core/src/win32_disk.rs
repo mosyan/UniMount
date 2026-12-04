@@ -148,8 +148,8 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW,
-        GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        OPEN_EXISTING,
+        GetDriveTypeW, GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
     use windows_sys::Win32::System::Ioctl::{
@@ -164,10 +164,6 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
     const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
     const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 
-    if !is_elevated() {
-        return None;
-    }
-
     #[derive(Clone, Default)]
     struct VolMeta {
         volume_guid: String,
@@ -176,6 +172,9 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
         fs_name: Option<String>,
         label: Option<String>,
         free_bytes: u64,
+        total_bytes: u64,
+        extent_length: u64,
+        bus_type: String,
         read_only: bool,
     }
 
@@ -291,21 +290,30 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                                 &mut total_free,
                             );
 
-                            let meta = VolMeta {
-                                volume_guid: vol_guid,
-                                mount_paths,
-                                drive_letter,
-                                fs_name,
-                                label,
-                                free_bytes: total_free,
-                                read_only,
+                            let bus_type = match GetDriveTypeW(vol_buf.as_ptr()) {
+                                2 => "USB".to_string(),
+                                5 => "Optical".to_string(),
+                                4 => "Network".to_string(),
+                                _ => "Internal".to_string(),
                             };
 
                             let ext_ptr = extents.Extents.as_ptr();
                             for ei in 0..ext_count {
                                 let ext = &*ext_ptr.add(ei);
+                                let meta = VolMeta {
+                                    volume_guid: vol_guid.clone(),
+                                    mount_paths: mount_paths.clone(),
+                                    drive_letter: drive_letter.clone(),
+                                    fs_name: fs_name.clone(),
+                                    label: label.clone(),
+                                    free_bytes: total_free,
+                                    total_bytes,
+                                    extent_length: ext.ExtentLength.max(0) as u64,
+                                    bus_type: bus_type.clone(),
+                                    read_only,
+                                };
                                 vol_by_extent
-                                    .insert((ext.DiskNumber, ext.StartingOffset as u64), meta.clone());
+                                    .insert((ext.DiskNumber, ext.StartingOffset as u64), meta);
                             }
                         }
                     }
@@ -321,11 +329,12 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
         let _ = SetThreadErrorMode(old_err_mode, std::ptr::null_mut());
     }
 
-    // 2. Scan PhysicalDrive0..PhysicalDrive31 using IOCTL_DISK_GET_DRIVE_LAYOUT_EX + BusType
+    // 2. Scan PhysicalDrive0..PhysicalDrive31 using IOCTL_DISK_GET_DRIVE_LAYOUT_EX + BusType (requires elevation)
     let mut rows = Vec::new();
     let mut found_any_disk = false;
 
-    for disk_num in 0..32u32 {
+    if is_elevated() {
+        for disk_num in 0..32u32 {
         let dev_str = format!(r"\\.\PhysicalDrive{}", disk_num);
         let mut dev_w: Vec<u16> = OsStr::new(&dev_str).encode_wide().collect();
         dev_w.push(0);
@@ -453,12 +462,65 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
             }
         }
     }
+    }
 
     if found_any_disk {
-        Some(rows)
-    } else {
-        None
+        return Some(rows);
     }
+
+    // 3. Non-elevated portable fallback: synthesize mounted partitions from Win32 volume extents
+    if vol_by_extent.is_empty() {
+        return None;
+    }
+    let mut sorted_vols: Vec<_> = vol_by_extent.into_iter().collect();
+    sorted_vols.sort_by_key(|((disk_num, off), _)| (*disk_num, *off));
+    let mut part_counters: HashMap<u32, u32> = HashMap::new();
+
+    for ((disk_num, start_off), meta) in sorted_vols {
+        let size = meta.extent_length.max(meta.total_bytes);
+        if size == 0 && meta.drive_letter.is_none() && meta.mount_paths.is_empty() {
+            continue;
+        }
+        let counter = part_counters.entry(disk_num).or_insert(0);
+        *counter += 1;
+        let pnum = *counter;
+
+        let trimmed_guid = meta
+            .volume_guid
+            .trim_start_matches(r"\\?\Volume{")
+            .trim_end_matches(r"}\")
+            .trim_end_matches('}')
+            .to_uppercase();
+        let guid = if trimmed_guid.len() >= 32 {
+            trimmed_guid
+        } else {
+            format!("WINVOL-D{:02}-P{:02}-{:012X}", disk_num, pnum, start_off)
+        };
+
+        rows.push(RawPartitionRow {
+            disk_number: disk_num,
+            partition_number: pnum,
+            offset: Some(start_off),
+            size,
+            guid: Some(guid),
+            gpt_type: None,
+            part_type: String::new(),
+            drive_letter: meta.drive_letter,
+            access_paths: meta.mount_paths,
+            is_read_only: meta.read_only,
+            file_system: meta.fs_name,
+            fs_label: meta.label,
+            size_remaining: meta.free_bytes,
+            bus_type: if meta.bus_type.is_empty() {
+                "Internal".to_string()
+            } else {
+                meta.bus_type
+            },
+            volume_guid: meta.volume_guid,
+        });
+    }
+
+    Some(rows)
 }
 
 #[cfg(windows)]

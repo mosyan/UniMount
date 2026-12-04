@@ -554,3 +554,52 @@ fn launch_elevated_powershell(_args: &str) -> bool {
     false
 }
 
+#[cfg(test)]
+mod tests {
+    use super::handle_action;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_action_returns_error_json() {
+        let res = handle_action("nonexistent_action_xyz", &json!({}));
+        assert_eq!(res["success"], false);
+        assert!(res["message"].as_str().unwrap_or("").contains("nonexistent_action_xyz"));
+    }
+
+    #[test]
+    fn save_rule_rejects_empty_uuid() {
+        let res = handle_action("save_rule", &json!({ "gpt_uuid": "", "rule": {} }));
+        assert_eq!(res["success"], false);
+    }
+
+    #[test]
+    fn status_reports_windows_schema_and_detects_partitions_on_windows() {
+        let res = handle_action("status", &json!({}));
+        assert_eq!(res["success"], true);
+        assert_eq!(res["platform"], "windows");
+        assert!(res["engines"].is_object());
+        assert!(res["partitions"].is_array());
+        #[cfg(windows)]
+        {
+            let parts = res["partitions"].as_array().unwrap();
+            assert!(!parts.is_empty(), "Even non-elevated Windows runs should discover mounted volumes");
+            assert!(
+                parts.iter().any(|p| p["is_host_os_drive"] == true),
+                "Active Windows host OS drive (C:\\) must be flagged is_host_os_drive=true"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn toggle_write_blocker_refuses_host_os_drive() {
+        let res = handle_action(
+            "toggle_write_blocker",
+            &json!({ "id": "C:", "enabled": true }),
+        );
+        assert_eq!(res["success"], false);
+        let msg = res["message"].as_str().unwrap_or("");
+        assert!(msg.contains("DILINDUNGI"), "Expected DILINDUNGI guard message, got: {}", msg);
+    }
+}
+
