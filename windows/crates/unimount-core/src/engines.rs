@@ -268,6 +268,9 @@ pub fn detect_engines(force_refresh: bool) -> Value {
 
     let qemu = find_bin(&["qemu-system-x86_64.exe"], &[r"C:\Program Files\qemu"]);
     let whpx_ready = check_whpx_available();
+    let vm_dir = crate::logging::system_data_dir().join("whpx-vm");
+    let whpx_vm_assets = vm_dir.join("vmlinuz").is_file() && vm_dir.join("initramfs.cpio.gz").is_file();
+    let whpx_bridge_ready = qemu.is_some() && whpx_vm_assets;
     let veracrypt = find_bin(&["VeraCrypt.exe"], &[r"C:\Program Files\VeraCrypt"]);
     let manage_bde = find_bin(&["manage-bde.exe"], &[r"C:\Windows\System32"]);
     let fast_startup = check_fast_startup_enabled();
@@ -307,18 +310,23 @@ pub fn detect_engines(force_refresh: bool) -> Value {
             "description": "Windows Native Kernel NTFS / exFAT / FAT32 / ReFS Engine (Full R/W)"
         },
         "apfs_engine": {
-            "installed": apfs_installed,
+            "installed": apfs_installed || whpx_bridge_ready,
             "rw_capable": apfs_rw,
-            "ro_only": apfs_installed && !apfs_rw,
+            "ro_only": (apfs_installed || whpx_bridge_ready) && !apfs_rw,
             "paragon_driver": paragon_apfs_sys,
             "macdrive_driver": macdrive_apfs,
             "apfs_fuse_binary": apfs_fuse,
+            "whpx_bridge_ready": whpx_bridge_ready,
             "binary": if paragon_apfs_sys {
                 Some(r"C:\Windows\System32\drivers\apfs.sys".to_string())
             } else if macdrive_apfs {
                 Some(r"C:\Windows\System32\drivers\MDAPFS.sys".to_string())
-            } else {
+            } else if apfs_fuse.is_some() {
                 apfs_fuse.clone()
+            } else if whpx_bridge_ready {
+                Some(vm_dir.to_string_lossy().to_string())
+            } else {
+                None
             },
             "description": if paragon_apfs_sys {
                 "Paragon APFS Native Kernel Driver Aktif (Full Apple APFS R/W di Explorer)"
@@ -326,17 +334,20 @@ pub fn detect_engines(force_refresh: bool) -> Value {
                 "MacDrive APFS Native Kernel Driver Aktif (Full Apple APFS R/W di Explorer)"
             } else if apfs_fuse.is_some() && winfsp_dll {
                 "WinFsp apfs-fuse Open-Source Engine Aktif (Apple APFS + FileVault R/O, Non-WSL)"
+            } else if whpx_bridge_ready {
+                "QEMU WHPX Micro-Linux Bridge Siap (100% Open-Source APFS & FileVault via Alpine VM)"
             } else {
-                "Mount partisi macOS APFS di Windows via WinFsp apfs-fuse, Paragon APFS / MacDrive, atau QEMU WHPX Micro-Linux Bridge"
+                "Mount partisi macOS APFS di Windows via QEMU WHPX Micro-Linux Bridge (Open-Source), WinFsp apfs-fuse, atau Paragon/MacDrive"
             }
         },
         "hfs_engine": {
-            "installed": hfs_installed,
-            "rw_capable": hfs_rw,
-            "ro_only": apple_hfs_sys && !hfs_rw,
+            "installed": hfs_installed || whpx_bridge_ready,
+            "rw_capable": hfs_rw || whpx_bridge_ready,
+            "ro_only": apple_hfs_sys && !hfs_rw && !whpx_bridge_ready,
             "apple_bootcamp_driver": apple_hfs_sys,
             "paragon_driver": paragon_hfs_sys,
             "macdrive_driver": macdrive_hfs,
+            "whpx_bridge_ready": whpx_bridge_ready,
             "fsck_binary": hfs_fsck,
             "binary": if paragon_hfs_sys {
                 Some(r"C:\Windows\System32\drivers\hfsplus.sys".to_string())
@@ -344,6 +355,8 @@ pub fn detect_engines(force_refresh: bool) -> Value {
                 Some(r"C:\Windows\System32\drivers\MDHFS.sys".to_string())
             } else if apple_hfs_sys {
                 Some(r"C:\Windows\System32\drivers\AppleHFS.sys".to_string())
+            } else if whpx_bridge_ready {
+                Some(vm_dir.to_string_lossy().to_string())
             } else {
                 None
             },
@@ -351,10 +364,12 @@ pub fn detect_engines(force_refresh: bool) -> Value {
                 "Paragon HFS+ Kernel Driver Aktif (Full Apple HFS+/HFSX R/W di Explorer)"
             } else if macdrive_hfs {
                 "MacDrive HFS+ Kernel Driver Aktif (Full Apple HFS+/HFSX R/W di Explorer)"
+            } else if whpx_bridge_ready {
+                "QEMU WHPX Micro-Linux Bridge Aktif — Linux Mainline hfsplus (GPLv2) Full R/W & R/O tanpa WSL2!"
             } else if apple_hfs_sys {
                 "Apple Boot Camp Signed Driver (AppleHFS.sys) Aktif — Native HFS+ Read-Only; gunakan WHPX Bridge untuk R/W"
             } else {
-                "Mount partisi macOS HFS+/HFSX di Windows via Apple Boot Camp (AppleHFS.sys), Paragon HFS+ / MacDrive, atau QEMU WHPX Bridge"
+                "Mount partisi macOS HFS+/HFSX di Windows via QEMU WHPX Bridge (Open-Source R/W), Apple Boot Camp (AppleHFS.sys), atau Paragon/MacDrive"
             }
         },
         "ext4_engine": {
@@ -410,7 +425,9 @@ pub fn detect_engines(force_refresh: bool) -> Value {
             }
         },
         "hvf_bridge_engine": {
-            "installed": qemu.is_some(),
+            "installed": whpx_bridge_ready,
+            "qemu_installed": qemu.is_some(),
+            "vm_assets_ready": whpx_vm_assets,
             "hv_hardware_ready": whpx_ready,
             "hvf_available": whpx_ready,
             "whpx_available": whpx_ready,
@@ -419,8 +436,9 @@ pub fn detect_engines(force_refresh: bool) -> Value {
             "dislocker_binary": manage_bde,
             "veracrypt_binary": veracrypt,
             "description": format!(
-                "Native BitLocker + VeraCrypt + QEMU WHPX Micro-Linux Bridge (WHPX: {}, Strict Non-WSL)",
-                if whpx_ready { "Aktif" } else { "Nonaktif" }
+                "Native BitLocker + VeraCrypt + QEMU WHPX Micro-Linux Bridge (WHPX: {}, VM Image: {}, Strict Non-WSL)",
+                if whpx_ready { "Aktif" } else { "Nonaktif" },
+                if whpx_vm_assets { "Siap" } else { "Belum Terpasang" }
             )
         },
         "system_daemon": daemon_status

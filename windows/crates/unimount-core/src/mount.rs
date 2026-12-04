@@ -65,6 +65,56 @@ fn register_winfsp_mount(part: &PartitionInfo, drive_letter: &str, pid: u32, eng
     save_winfsp_mounts(&list);
 }
 
+fn unmount_tracked_whpx(mount_point: &str) -> bool {
+    let bridge = project_root().join("scripts").join("whpx-linux-bridge.ps1");
+    let tracking = system_data_dir().join("whpx_mounts.json");
+    if !bridge.exists() || !tracking.exists() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(&tracking) else {
+        return false;
+    };
+    let clean_mp = mount_point.trim().trim_end_matches('\\').to_uppercase();
+    if clean_mp.is_empty() || !raw.to_uppercase().contains(&clean_mp) {
+        return false;
+    }
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &bridge.to_string_lossy(),
+            "-Action",
+            "unmount",
+            "-MountPoint",
+            mount_point,
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn unmount_all_whpx_bridges() {
+    let bridge = project_root().join("scripts").join("whpx-linux-bridge.ps1");
+    let tracking = system_data_dir().join("whpx_mounts.json");
+    if bridge.exists() && tracking.exists() {
+        let _ = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &bridge.to_string_lossy(),
+                "-Action",
+                "unmount-all",
+            ])
+            .output();
+    }
+}
+
 fn unmount_tracked_winfsp(part: &PartitionInfo) -> bool {
     let mut list = load_winfsp_mounts();
     let Some(pos) = list.iter().position(|m| {
@@ -832,11 +882,16 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         }
     }
 
-    // 5. If mounted via tracked WinFsp FUSE process, terminate cleanly first
+    // 5. If mounted via tracked WinFsp FUSE process or WHPX Micro-Linux Bridge, unmount cleanly first
     let winfsp_unmounted = unmount_tracked_winfsp(&part);
+    let whpx_unmounted = if !winfsp_unmounted {
+        unmount_tracked_whpx(&mp)
+    } else {
+        false
+    };
 
     // 6. Remove Drive Letter / Mount Point cleanly via Win32 DeleteVolumeMountPointW -> Remove-PartitionAccessPath -> mountvol
-    let mut ok = winfsp_unmounted;
+    let mut ok = winfsp_unmounted || whpx_unmounted;
     let mut err_detail = String::new();
     if !ok {
         #[cfg(windows)]
@@ -968,6 +1023,9 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
 
     let parts = scan_partitions(true);
     let mut results = Vec::new();
+
+    // Cleanly stop & flush all active WHPX Micro-Linux Bridge VMs (QMP ACPI powerdown -> sync + umount)
+    unmount_all_whpx_bridges();
 
     // Export OpenZFS pools cleanly if installed
     if let Some(zpool) = detect_engines(false)

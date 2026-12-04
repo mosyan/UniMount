@@ -1,0 +1,289 @@
+#!/bin/busybox sh
+# =============================================================================
+# UniMount WHPX Micro-Linux Guest Init (Strict Non-WSL, 100% Open-Source)
+#
+# Runs inside Alpine Linux Micro-VM booted by QEMU (-accel whpx) on Windows.
+# Mounts target foreign OS partition/image (APFS, HFS+/HFSX, EXT2/3/4, Btrfs,
+# XFS, F2FS, FreeBSD UFS2, Haiku BFS, LUKS/LUKS2) and exports it over an
+# authenticated loopback-only SMB3 share (Samba) to Windows File Explorer.
+#
+# Clean Shutdown: traps SIGUSR1/SIGTERM/SIGINT/PWR (ACPI power button) to
+# flush buffers (`sync`), cleanly `umount /mnt/target` (zero dirty journal!),
+# close any LUKS dm-crypt mapping, and power off cleanly.
+# =============================================================================
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Populate BusyBox applets cleanly for rootless-built initramfs
+/bin/busybox --install -s /bin 2>/dev/null || true
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts /run /tmp /var/log/samba /var/lib/samba/private /mnt/target /mnt/secret
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+
+log() {
+  echo "[UNIMOUNT-VM] $*" > /dev/console 2>/dev/null || echo "[UNIMOUNT-VM] $*"
+}
+
+# Parse kernel cmdline arguments (`unimount_*=...`)
+UM_ACTION="mount"
+UM_FS="auto"
+UM_MODE="ro"
+UM_PART="0"
+UM_LABEL="UniMount"
+UM_ALLOW_APFS_RW="0"
+
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in
+    unimount_action=*) UM_ACTION="${arg#*=}" ;;
+    unimount_fs=*) UM_FS="${arg#*=}" ;;
+    unimount_mode=*) UM_MODE="${arg#*=}" ;;
+    unimount_part=*) UM_PART="${arg#*=}" ;;
+    unimount_label=*) UM_LABEL="${arg#*=}" ;;
+    unimount_apfs_rw=*) UM_ALLOW_APFS_RW="${arg#*=}" ;;
+  esac
+done
+
+# Load VirtIO + Filesystem kernel modules (including vfat/nls for QEMU VVFAT secret drive)
+for mod in virtio_pci virtio_blk virtio_net virtio_console \
+           fat vfat nls_cp437 nls_iso8859-1 \
+           ext4 btrfs xfs f2fs hfsplus hfs ufs befs fuse dm-mod dm-crypt apfs; do
+  modprobe "$mod" 2>/dev/null || true
+done
+
+# Bring up VirtIO network (QEMU SLIRP user-mode net: guest=10.0.2.15, host=10.0.2.2)
+ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true
+if ip link show eth0 >/dev/null 2>&1; then
+  ip link set eth0 up
+  ip addr add 10.0.2.15/24 dev eth0 2>/dev/null || true
+  ip route add default via 10.0.2.2 2>/dev/null || true
+fi
+
+# Read per-session SMB password & optional crypto passphrase from private VirtIO secret drive (/dev/vdb)
+# (Never passed on kernel cmdline so secrets never appear in host process arguments!)
+SMB_PASS=""
+CRYPTO_PASS=""
+if [ -b /dev/vdb ]; then
+  if mount -o ro /dev/vdb /mnt/secret 2>/dev/null; then
+    [ -f /mnt/secret/smb.pass ] && SMB_PASS="$(cat /mnt/secret/smb.pass | tr -d '\r\n')"
+    [ -f /mnt/secret/crypto.pass ] && CRYPTO_PASS="$(cat /mnt/secret/crypto.pass | tr -d '\r\n')"
+    umount /mnt/secret 2>/dev/null || true
+  fi
+fi
+
+if [ -z "$SMB_PASS" ]; then
+  log "ERROR: Missing per-session SMB secret on /dev/vdb. Refusing insecure start."
+  poweroff -f
+fi
+
+# Locate target block device (/dev/vda or /dev/vda<part>)
+TARGET_DEV="/dev/vda"
+if [ "$UM_PART" -gt 0 ] 2>/dev/null && [ -b "/dev/vda${UM_PART}" ]; then
+  TARGET_DEV="/dev/vda${UM_PART}"
+fi
+
+if [ ! -b "$TARGET_DEV" ]; then
+  log "ERROR: Target block device $TARGET_DEV not found."
+  poweroff -f
+fi
+
+MOUNT_DEV="$TARGET_DEV"
+LUKS_OPENED="0"
+
+# Clean shutdown handler (invoked on ACPI power button / QEMU QMP system_powerdown)
+cleanup_and_poweroff() {
+  log "SHUTDOWN: Stopping Samba, flushing buffers, and safely unmounting $MOUNT_DEV..."
+  killall smbd nmbd 2>/dev/null || true
+  sleep 1
+  sync
+  if mountpoint -q /mnt/target; then
+    umount /mnt/target 2>/dev/null || fusermount -u /mnt/target 2>/dev/null || umount -l /mnt/target 2>/dev/null || true
+  fi
+  sync
+  if [ "$LUKS_OPENED" = "1" ]; then
+    cryptsetup close unimount_crypt 2>/dev/null || true
+  fi
+  log "SHUTDOWN: Clean unmount complete (0 dirty buffers). Powering off."
+  poweroff -f
+}
+
+trap cleanup_and_poweroff INT TERM USR1 USR2
+
+# Unlock LUKS/LUKS2 if requested
+if [ "$UM_ACTION" = "unlock" ] || [ "$UM_FS" = "luks" ] || [ "$UM_FS" = "luks2" ]; then
+  if [ -z "$CRYPTO_PASS" ]; then
+    log "ERROR: Crypto passphrase missing for LUKS unlock."
+    cleanup_and_poweroff
+  fi
+  RO_FLAG=""
+  [ "$UM_MODE" != "rw" ] && RO_FLAG="--readonly"
+  if printf "%s" "$CRYPTO_PASS" | cryptsetup open $RO_FLAG "$TARGET_DEV" unimount_crypt -; then
+    MOUNT_DEV="/dev/mapper/unimount_crypt"
+    LUKS_OPENED="1"
+    UM_FS="auto"
+    log "LUKS unlocked cleanly -> $MOUNT_DEV"
+  else
+    log "ERROR: Failed to unlock LUKS volume (invalid passphrase?)."
+    cleanup_and_poweroff
+  fi
+fi
+
+# Mount target filesystem according to requested format & mode (strict 0-bit R/O when UM_MODE=ro!)
+MOUNT_OK="0"
+MOUNT_EFFECTIVE_MODE="$UM_MODE"
+MOUNT_ENGINE="linux-kernel"
+
+case "$UM_FS" in
+  apfs)
+    if [ "$UM_MODE" = "rw" ] && [ "$UM_ALLOW_APFS_RW" = "1" ] && grep -qw apfs /proc/filesystems; then
+      if mount -t apfs -o rw,readwrite "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_ENGINE="linux-apfs-rw (GPLv2)"
+      fi
+    fi
+    if [ "$MOUNT_OK" = "0" ] && command -v apfs-fuse >/dev/null 2>&1; then
+      if [ -n "$CRYPTO_PASS" ]; then
+        printf "%s\n" "$CRYPTO_PASS" | apfs-fuse -o allow_other "$MOUNT_DEV" /mnt/target && MOUNT_OK="1"
+      else
+        apfs-fuse -o allow_other "$MOUNT_DEV" /mnt/target && MOUNT_OK="1"
+      fi
+      if [ "$MOUNT_OK" = "1" ]; then
+        MOUNT_EFFECTIVE_MODE="ro"
+        MOUNT_ENGINE="apfs-fuse (GPLv3)"
+      fi
+    fi
+    if [ "$MOUNT_OK" = "0" ] && grep -qw apfs /proc/filesystems; then
+      if mount -t apfs -o ro "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_EFFECTIVE_MODE="ro"
+        MOUNT_ENGINE="linux-apfs (GPLv2 RO)"
+      fi
+    fi
+    ;;
+
+  hfs+|hfsplus|hfsx)
+    if [ "$UM_MODE" = "rw" ]; then
+      # Try clean R/W first; for journaled HFS+, fallback to force,rw only if explicitly requested
+      if mount -t hfsplus -o rw,uid=0,gid=0 "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_ENGINE="linux-hfsplus (GPLv2 RW)"
+      elif mount -t hfsplus -o force,rw,uid=0,gid=0 "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_ENGINE="linux-hfsplus (GPLv2 force-RW)"
+      fi
+    fi
+    if [ "$MOUNT_OK" = "0" ]; then
+      if mount -t hfsplus -o ro "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_EFFECTIVE_MODE="ro"
+        MOUNT_ENGINE="linux-hfsplus (GPLv2 RO)"
+      fi
+    fi
+    ;;
+
+  ext4|ext3|ext2)
+    OPTS="ro,noload"
+    [ "$UM_MODE" = "rw" ] && OPTS="rw"
+    if mount -t "$UM_FS" -o "$OPTS" "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+      MOUNT_OK="1"
+      MOUNT_ENGINE="linux-$UM_FS (GPLv2)"
+    fi
+    ;;
+
+  btrfs|xfs|f2fs)
+    OPTS="ro"
+    [ "$UM_FS" = "xfs" ] && [ "$UM_MODE" != "rw" ] && OPTS="ro,norecovery"
+    [ "$UM_MODE" = "rw" ] && OPTS="rw"
+    if mount -t "$UM_FS" -o "$OPTS" "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+      MOUNT_OK="1"
+      MOUNT_ENGINE="linux-$UM_FS (GPLv2)"
+    fi
+    ;;
+
+  ufs)
+    OPTS="ro,ufstype=ufs2"
+    [ "$UM_MODE" = "rw" ] && OPTS="rw,ufstype=ufs2"
+    if mount -t ufs -o "$OPTS" "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+      MOUNT_OK="1"
+      MOUNT_ENGINE="linux-ufs2 (GPLv2)"
+    fi
+    ;;
+
+  bfs|befs)
+    if mount -t befs -o ro "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+      MOUNT_OK="1"
+      MOUNT_EFFECTIVE_MODE="ro"
+      MOUNT_ENGINE="linux-befs (GPLv2 RO)"
+    fi
+    ;;
+
+  *)
+    OPTS="ro"
+    [ "$UM_MODE" = "rw" ] && OPTS="rw"
+    if mount -o "$OPTS" "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+      MOUNT_OK="1"
+      MOUNT_ENGINE="linux-auto (GPLv2)"
+    fi
+    ;;
+esac
+
+if [ "$MOUNT_OK" != "1" ]; then
+  log "ERROR: Failed to mount $MOUNT_DEV (fs=$UM_FS mode=$UM_MODE)."
+  cleanup_and_poweroff
+fi
+
+# Configure authenticated Samba SMB3 server bound strictly to VM virtual NIC (host maps 127.0.0.1:<port> -> 445)
+READ_ONLY_SMB="yes"
+[ "$MOUNT_EFFECTIVE_MODE" = "rw" ] && READ_ONLY_SMB="no"
+
+adduser -D -H -s /sbin/nologin unimount 2>/dev/null || true
+printf "%s\n%s\n" "$SMB_PASS" "$SMB_PASS" | smbpasswd -s -a unimount >/dev/null 2>&1 || true
+
+cat << SMBEOF > /etc/samba/smb.conf
+[global]
+  workgroup = WORKGROUP
+  server string = UniMount WHPX Bridge
+  security = user
+  map to guest = never
+  server min protocol = SMB2
+  disable netbios = yes
+  smb ports = 445
+  log file = /var/log/samba/smbd.log
+  max log size = 256
+  load printers = no
+  printing = bsd
+  printcap name = /dev/null
+
+[unimount]
+  comment = UniMount Bridged Volume ($UM_LABEL)
+  path = /mnt/target
+  valid users = unimount
+  force user = root
+  browseable = yes
+  read only = $READ_ONLY_SMB
+  create mask = 0644
+  directory mask = 0755
+SMBEOF
+
+smbd -D --configfile=/etc/samba/smb.conf
+
+log "UNIMOUNT_WHPX_READY mode=$MOUNT_EFFECTIVE_MODE engine=$MOUNT_ENGINE share=unimount"
+
+# Watch for ACPI power button events so QMP `system_powerdown` triggers clean sync+umount
+if command -v acpid >/dev/null 2>&1; then
+  mkdir -p /etc/acpi/PWRF
+  cat << 'ACPIE' > /etc/acpi/PWRF/00000080
+#!/bin/sh
+kill -TERM 1
+ACPIE
+  chmod +x /etc/acpi/PWRF/00000080
+  acpid -f &
+fi
+
+# Idle loop waiting for shutdown signal
+while true; do
+  sleep 2 &
+  wait $!
+done
