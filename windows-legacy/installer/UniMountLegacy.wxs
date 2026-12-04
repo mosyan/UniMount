@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <!-- InstallerVersion="301" = Windows Installer 3.1 (Native on Windows XP SP3, Vista, Win 7, 8, 10, 11!) -->
+  <Package Name="UniMount Classic (XP SP3 - Win 11)"
+           Manufacturer="Mochamad Syaiful Anwar (Mosyans)"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="C8D1A3B2-5F64-4E99-A023-7B4C9D5E6F70"
+           Scope="perMachine"
+           InstallerVersion="301"
+           Compressed="yes">
+
+    <SummaryInformation Description="UniMount Classic/Legacy Edition — Pure Win32 Native Partition Mounter, Forensic Write-Blocker &amp; Multi-Boot Guard (Windows XP SP3 to Windows 11, x86 &amp; x64)" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="UniMountIcon.ico" SourceFile="$(var.IconsDir)\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="UniMountIcon.ico" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.WixDir)\License.rtf" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="UniMount Classic" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="UniMount Classic" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="LegacyComplete"
+             Title="UniMount Classic (GUI, NT Service &amp; CLI)"
+             Level="1">
+      <ComponentRef Id="LegacyAppExe" />
+      <ComponentRef Id="LegacyServiceExe" />
+      <ComponentRef Id="LegacyCliExe" />
+      <ComponentRef Id="LegacyPathEnv" />
+      <ComponentRef Id="LegacyExplorerContext" />
+      <ComponentRef Id="LegacyStartMenuShortcut" />
+      <ComponentRef Id="LegacyDesktopShortcut" />
+    </Feature>
+
+    <ComponentGroup Id="LegacyComponents">
+      <Component Id="LegacyAppExe" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000001">
+        <File Id="ClassicGuiExe" Source="$(var.BinDir)\UniMount.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="LegacyServiceExe" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000002">
+        <File Id="ClassicSvcExe" Source="$(var.BinDir)\unimountd.exe" KeyPath="yes" />
+        <ServiceInstall Id="InstallClassicService"
+                        Name="UniMountService"
+                        DisplayName="UniMount Privileged Disk &amp; Multi-Boot Guard Service"
+                        Description="UniMount Classic NT 5.1+ Disk &amp; Multi-Boot Safe Shutdown Guard."
+                        Type="ownProcess"
+                        Start="auto"
+                        Arguments="--service"
+                        Account="LocalSystem"
+                        ErrorControl="normal"
+                        Vital="yes" />
+        <ServiceControl Id="ControlClassicService"
+                        Name="UniMountService"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+
+      <Component Id="LegacyCliExe" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000003">
+        <File Id="ClassicCliBin" Source="$(var.BinDir)\unimount.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="LegacyPathEnv" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000004">
+        <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Mosyans\UniMountClassic" Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+
+      <Component Id="LegacyExplorerContext" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000005">
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.iso\shell\UniMountClassic">
+          <RegistryValue Type="string" Value="Mount with UniMount Classic" KeyPath="yes" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.iso\shell\UniMountClassic\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.img\shell\UniMountClassic">
+          <RegistryValue Type="string" Value="Mount with UniMount Classic" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.img\shell\UniMountClassic\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]UniMount.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="LegacyStartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="F2B3C4D5-2222-4B00-8001-000000000006">
+        <Shortcut Id="ClassicStartShortcut" Name="UniMount Classic" Target="[INSTALLFOLDER]UniMount.exe" WorkingDirectory="INSTALLFOLDER" Icon="UniMountIcon.ico" />
+        <RemoveFolder Id="RemoveClassicMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Mosyans\UniMountClassic" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="LegacyDesktopShortcut" Directory="DesktopFolder" Guid="F2B3C4D5-2222-4B00-8001-000000000007">
+        <Shortcut Id="ClassicDesktopShortcut" Name="UniMount Classic" Target="[INSTALLFOLDER]UniMount.exe" WorkingDirectory="INSTALLFOLDER" Icon="UniMountIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Mosyans\UniMountClassic" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>
+

@@ -1,10 +1,21 @@
-# UniMount for Windows Native (Rust + Tauri v2 + Windows Service + WiX MSI)
+# UniMount for Windows Native (Modern & Legacy/Classic Editions)
 
-> **100% Feature Parity with macOS v1.0.0 · Strict Non-WSL Architecture (0% WSL2 Dependency)**
+> **100% Feature Parity with macOS v1.0.0 · Strict Non-WSL Architecture (0% WSL2 Dependency) · 32-bit (`x86`) & 64-bit (`x64`) from Windows XP SP3 to Windows 11**
 
 ---
 
-## 🏗 Architecture Overview
+## 🎯 Dual-Edition Windows Distribution Matrix
+
+To cover every Windows generation cleanly without sacrificing modern UI or retro compatibility, UniMount ships **two native Windows editions** sharing the same local HTTP JSON API (`127.0.0.1:19845/api`), `config.json`, 64KB Magic-Bytes engine, Raw Superblock Inspector, and CLI contract:
+
+| Edition | Supported Windows Versions | Architectures | Tech Stack | Installer / Artifacts |
+| :--- | :--- | :---: | :--- | :--- |
+| **Modern Edition** (`windows/`) | **Windows 10 & Windows 11** | **64-bit (`x64`) & 32-bit (`x86`)** | Rust + Tauri v2 (Edge WebView2) + Windows Service (`PRESHUTDOWN`) | `UniMount-1.0.0-x64.msi`, `UniMount-1.0.0-x86.msi` |
+| **Legacy / Classic Edition** (`windows-legacy/`) | **Windows XP SP3, Vista, Windows 7, 8, 8.1** *(also runs ultra-light on Win 10/11!)* | **32-bit (`x86`) & 64-bit (`x64`)** | Pure C++17 Win32 (`_WIN32_WINNT=0x0501`, static CRT, zero WebView2, zero .NET, zero PowerShell) + NT 5.1 Service + WinSock2 API | `UniMount-1.0.0-Legacy-x86.msi` (`InstallerVersion=301`), `UniMount-1.0.0-Legacy-x64.msi`, Portable `.zip` |
+
+---
+
+## 🏗 Modern Edition Architecture Overview
 
 UniMount for Windows is engineered natively in **Rust** with **Tauri v2 (Edge WebView2)** and a **Privileged Windows Service**, sharing the exact same local HTTP JSON API (`127.0.0.1:19845/api`) and zero-dependency Control Center UI (`app/ui/`) as macOS.
 
@@ -80,12 +91,29 @@ Prerequisites on Windows 10/11 (x64):
    wix extension add -g WixToolset.UI.wixext/5.0.0
    ```
 
-Run the automated build & MSI packager:
+Run the automated Modern Edition build & MSI packager (64-bit or 32-bit):
 ```powershell
 .\windows\installer\scripts\build-windows.ps1 -Version 1.0.0 -Arch x64
+.\windows\installer\scripts\build-windows.ps1 -Version 1.0.0 -Arch x86
 ```
 
 Outputs:
-- `dist\UniMount-1.0.0-x64.msi`
+- `dist\UniMount-1.0.0-x64.msi` / `dist\UniMount-1.0.0-x86.msi`
 - `dist\SHA256SUMS-windows.txt`
+
+---
+
+## 🖥 Building Legacy / Classic Edition (Windows XP SP3 -> Windows 11, 32-bit & 64-bit)
+
+```powershell
+# 32-bit x86 (Windows XP SP3 / Vista / Win 7 / Win 8 / Win 10 / Win 11)
+.\windows-legacy\installer\build-legacy.ps1 -Version 1.0.0 -Arch x86
+
+# 64-bit x64 (Windows XP x64 / Vista / Win 7 / Win 8 / Win 10 / Win 11)
+.\windows-legacy\installer\build-legacy.ps1 -Version 1.0.0 -Arch x64
+```
+
+Outputs:
+- `dist\UniMount-1.0.0-Legacy-x86.msi` & `dist\UniMount-1.0.0-Legacy-x86-Portable.zip`
+- `dist\UniMount-1.0.0-Legacy-x64.msi` & `dist\UniMount-1.0.0-Legacy-x64-Portable.zip`
 
