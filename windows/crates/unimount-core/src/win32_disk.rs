@@ -144,15 +144,18 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW,
-        GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, FILE_READ_ONLY_VOLUME,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Ioctl::{
-        DRIVE_LAYOUT_INFORMATION_EX, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-        IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT,
-        PARTITION_STYLE_MBR, VOLUME_DISK_EXTENTS,
+        DRIVE_LAYOUT_INFORMATION_EX, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, PARTITION_INFORMATION_EX,
+        PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, VOLUME_DISK_EXTENTS,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // Immutable Win32 ABI constants (winnt.h / winioctl.h)
+    const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 
     if !is_elevated() {
         return None;

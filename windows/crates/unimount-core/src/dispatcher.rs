@@ -389,7 +389,7 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
 fn launch_elevated_powershell(args: &str) -> bool {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
 
     let to_wide = |s: &str| -> Vec<u16> {
         let mut v: Vec<u16> = OsStr::new(s).encode_wide().collect();
@@ -399,17 +399,13 @@ fn launch_elevated_powershell(args: &str) -> bool {
     let verb = to_wide("runas");
     let file = to_wide("powershell.exe");
     let params = to_wide(args);
-    let ret = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params.as_ptr(),
-            std::ptr::null(),
-            1, // SW_SHOWNORMAL
-        )
-    };
-    (ret as isize) > 32
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.lpVerb = verb.as_ptr();
+    sei.lpFile = file.as_ptr();
+    sei.lpParameters = params.as_ptr();
+    sei.nShow = 1; // SW_SHOWNORMAL
+    unsafe { ShellExecuteExW(&mut sei) != 0 }
 }
 
 #[cfg(not(windows))]
