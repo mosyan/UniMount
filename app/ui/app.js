@@ -184,13 +184,16 @@ async function callApi(action, payload = {}) {
   });
 }
 
-async function refreshStatus() {
+async function refreshStatus(forceEngines = false) {
   if (_refreshInFlight) return;
   _refreshInFlight = true;
   try {
     if (IS_TAURI) {
       try {
-        const data = await window.__TAURI__.core.invoke('api_call', { action: 'status', payload: {} });
+        const data = await window.__TAURI__.core.invoke('api_call', {
+          action: 'status',
+          payload: forceEngines ? { refresh_engines: true } : {}
+        });
         if (data && data.success) {
           window.__UNIMOUNT_RECEIVE_STATE__(data);
         }
@@ -356,7 +359,30 @@ function renderHeaderStatus(data) {
     } else {
       banner.innerHTML = '';
     }
-    if (engineSetupBox) engineSetupBox.style.display = daemonActive ? 'none' : 'flex';
+    const winfspOk = Boolean(eng.winfsp && eng.winfsp.installed);
+    const qemuOk = Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed);
+    const btnSetup = document.getElementById('btnEngineSetup');
+    if (engineSetupBox) {
+      engineSetupBox.style.display = 'flex';
+      if (btnSetup) {
+        if (daemonActive && winfspOk && qemuOk) {
+          btnSetup.textContent = currentLang === 'id' ? '✓ Sudah Terinstall' : '✓ Installed';
+          btnSetup.disabled = true;
+          btnSetup.className = 'btn btn-secondary';
+          btnSetup.onclick = null;
+        } else if (daemonActive && winfspOk) {
+          btnSetup.textContent = currentLang === 'id' ? '✓ WinFsp Terinstall (Tambah QEMU/Opsional)' : '✓ WinFsp Installed (Add Optional Tools)';
+          btnSetup.disabled = false;
+          btnSetup.className = 'btn btn-secondary';
+          btnSetup.onclick = () => runOneClickSetup(true);
+        } else {
+          btnSetup.textContent = currentLang === 'id' ? 'Install WinFsp & Drivers' : 'Install WinFsp & Drivers';
+          btnSetup.disabled = false;
+          btnSetup.className = 'btn btn-primary';
+          btnSetup.onclick = () => runOneClickSetup(false);
+        }
+      }
+    }
   } else if (!daemonActive || !macfuseOk || !sys.plist_installed) {
     banner.innerHTML = `
       <div class="alert-banner">
@@ -835,10 +861,12 @@ function renderEngines(data) {
     {
       title: '1. WinFsp User-Mode FS Layer (Strict Non-WSL)',
       ok: Boolean(eng.winfsp && eng.winfsp.installed),
-      badge: eng.winfsp && eng.winfsp.installed ? (currentLang === 'id' ? 'Aktif' : 'Active') : 'Optional',
+      badge: eng.winfsp && eng.winfsp.installed ? (currentLang === 'id' ? 'Sudah Terinstall' : 'Installed') : 'Optional',
       binary: eng.winfsp && eng.winfsp.path ? eng.winfsp.path : 'C:\\Program Files (x86)\\WinFsp',
       desc: eng.winfsp ? eng.winfsp.description : 'WinFsp open-source FUSE framework for Windows without WSL2.',
-      actionBtn: (eng.winfsp && eng.winfsp.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup()">Install WinFsp &amp; Drivers</button>`
+      actionBtn: (eng.winfsp && eng.winfsp.installed)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Sudah Terinstall' : 'Installed'}</button>`
+        : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install WinFsp & Drivers' : 'Install WinFsp &amp; Drivers'}</button>`
     },
     {
       title: '2. Apple APFS & HFS+/HFSX Engine (macOS Drives on Windows)',
@@ -894,7 +922,9 @@ function renderEngines(data) {
         eng.hvf_bridge_engine?.qemu_binary ? `qemu: ${eng.hvf_bridge_engine.qemu_binary}` : 'qemu-whpx: optional'
       ].join(' | '),
       desc: eng.hvf_bridge_engine ? eng.hvf_bridge_engine.description : '',
-      actionBtn: ''
+      actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU WHPX Terinstall' : 'QEMU WHPX Installed'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? 'Install Optional Drivers (QEMU/VeraCrypt)' : 'Install Optional Drivers (QEMU/VeraCrypt)'}</button>`
     }
   ] : [
     {
@@ -1205,16 +1235,35 @@ async function saveGlobalToggles() {
   showToast(res.message || 'Global settings saved!');
 }
 
-async function runOneClickSetup() {
+async function runOneClickSetup(includeOptional = false) {
+  const btn = document.getElementById('btnEngineSetup');
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = currentLang === 'id' ? 'Memasang Drivers...' : 'Installing Drivers...';
+  }
   showToast(
     isWindowsPlatform()
-      ? 'Opening Windows Administrator (UAC) prompt to install Non-WSL drivers & UniMountService...'
+      ? 'Opening Windows Administrator (UAC) prompt to install WinFsp & Non-WSL drivers...'
       : 'Opening macOS Administrator prompt to install drivers & Root Daemon...',
-    8000
+    10000
   );
-  const res = await callApi('install_system');
-  showToast(res.message || 'Setup complete.', 6000);
-  setTimeout(refreshStatus, 2000);
+  const res = await callApi('install_system', isWindowsPlatform() ? { include_optional: Boolean(includeOptional) } : {});
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+  if (res && res.success) {
+    showToast(res.message || 'Drivers installed!', 6000);
+  } else {
+    openModal(
+      currentLang === 'id' ? 'Status Instalasi Driver' : 'Driver Installation Status',
+      'INFO',
+      'warn',
+      `<p>${escapeHtml((res && res.message) || 'Instalasi dibatalkan atau membutuhkan koneksi internet / hak Administrator.')}</p>`
+    );
+  }
+  await refreshStatus(true);
 }
 
 async function compileFuse2fs() {
