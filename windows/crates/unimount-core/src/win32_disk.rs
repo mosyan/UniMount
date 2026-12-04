@@ -373,7 +373,8 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                     (Some(pid), Some(ptype), pname, is_ro)
                 } else if pe.PartitionStyle == PARTITION_STYLE_MBR {
                     let mbr = &pe.Anonymous.Mbr;
-                    if mbr.PartitionType == 0 {
+                    // Skip empty entries, MBR Extended containers (0x05/0x0F/0x85), and Linux Swap (0x82)
+                    if matches!(mbr.PartitionType, 0x00 | 0x05 | 0x0F | 0x82 | 0x85) {
                         continue;
                     }
                     let synthetic_id = format!("MBR-D{:02}-P{:02}-{:08X}", disk_num, pe.PartitionNumber, start_off as u32);
@@ -659,6 +660,70 @@ pub fn used_drive_letters() -> Vec<char> {
     used
 }
 
+/// Check if a physical disk is currently marked Offline in Windows (`IOCTL_DISK_GET_DISK_ATTRIBUTES`).
+pub fn is_disk_offline(disk_number: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        #[repr(C)]
+        struct GetDiskAttributes {
+            version: u32,
+            reserved1: u32,
+            attributes: u64,
+        }
+        const IOCTL_DISK_GET_DISK_ATTRIBUTES: u32 = 0x0007_00F0;
+        const DISK_ATTRIBUTE_OFFLINE: u64 = 0x0000_0000_0000_0001;
+
+        let dev_str = format!(r"\\.\PhysicalDrive{}", disk_number);
+        let mut dev_w: Vec<u16> = OsStr::new(&dev_str).encode_wide().collect();
+        dev_w.push(0);
+        unsafe {
+            let h = CreateFileW(
+                dev_w.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if h == INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut attrs = GetDiskAttributes {
+                version: std::mem::size_of::<GetDiskAttributes>() as u32,
+                reserved1: 0,
+                attributes: 0,
+            };
+            let mut returned: u32 = 0;
+            let ok = DeviceIoControl(
+                h,
+                IOCTL_DISK_GET_DISK_ATTRIBUTES,
+                std::ptr::null(),
+                0,
+                &mut attrs as *mut _ as *mut _,
+                std::mem::size_of::<GetDiskAttributes>() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            );
+            CloseHandle(h);
+            return ok != 0 && (attrs.attributes & DISK_ATTRIBUTE_OFFLINE) != 0;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = disk_number;
+        false
+    }
+}
+
 pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
     if !force_refresh {
         if let Ok(guard) = PARTITIONS_CACHE.lock() {
@@ -770,7 +835,12 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
             .or_else(|| row.fs_label.clone())
             .unwrap_or_default();
         let content_type = row.part_type.clone();
-        let gpt_name = content_type.clone();
+        // Do not treat synthetic MBR type tags (`MBR_0x07`) as a GPT partition name
+        let gpt_name = if content_type.starts_with("MBR_") {
+            String::new()
+        } else {
+            content_type.clone()
+        };
 
         let rule = cfg
             .partition_rules

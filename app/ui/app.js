@@ -229,11 +229,22 @@ function renderHeaderStatus(data) {
       imgInput.placeholder = 'C:\\path\\to\\image.iso, disk.vhdx, or archive.zip';
     }
     const rulesBanner = document.querySelector('[data-i18n-html="rules_banner"]');
-    if (rulesBanner && !rulesBanner.dataset.winPatched) {
-      rulesBanner.dataset.winPatched = '1';
+    if (rulesBanner) {
       rulesBanner.innerHTML = currentLang === 'id'
         ? '<strong>Sinkron Otomatis GParted (GPT Partition GUID):</strong> Semua aturan diikat ke <code>GPT GUID</code> unik partisi. Anda bisa mengikat huruf drive tetap (<code>E:</code>–<code>Z:</code>) atau sinkron label otomatis di File Explorer.'
         : '<strong>Automatic GParted Sync (GPT Partition GUID):</strong> All rules bind to each partition\'s permanent <code>GPT GUID</code>. Pin fixed drive letters (<code>E:</code>–<code>Z:</code>) or auto-sync labels in File Explorer.';
+    }
+    const engTitle = document.querySelector('[data-i18n="engine_banner_title"]');
+    if (engTitle) {
+      engTitle.textContent = currentLang === 'id'
+        ? '1-Click Installer: Driver Non-WSL & Windows Service (LocalSystem)'
+        : '1-Click Installer: Non-WSL Drivers & Windows Service (LocalSystem)';
+    }
+    const engDesc = document.querySelector('[data-i18n="engine_banner_desc"]');
+    if (engDesc) {
+      engDesc.textContent = currentLang === 'id'
+        ? 'Pasang WinFsp (Non-WSL), driver opsional (Ext2Fsd, WinBtrfs, OpenZFS, QEMU WHPX), dan aktifkan UniMountService untuk auto-mount saat booting & safe pre-shutdown.'
+        : 'Install WinFsp (Strict Non-WSL), optional drivers (Ext2Fsd, WinBtrfs, OpenZFS, QEMU WHPX), and enable UniMountService for boot auto-mount & safe pre-shutdown.';
     }
     const auditTitle = document.querySelector('[data-i18n="guard_audit_title"]');
     if (auditTitle) auditTitle.textContent = 'Real-Time Audit Log (%ProgramData%\\UniMount\\logs\\unimountd.log)';
@@ -974,7 +985,8 @@ async function triggerUnmountAll() {
 }
 
 async function checkHealth(id, bsd) {
-  showToast(`Inspecting filesystem health for ${bsd}...`);
+  const devLabel = formatDevicePath(bsd);
+  showToast(`Inspecting filesystem health for ${devLabel}...`);
   const res = await callApi('health', { id });
   const isClean = Boolean(res.healthy || res.clean || res.status === 'clean');
   const repairBtn = `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
@@ -983,23 +995,23 @@ async function checkHealth(id, bsd) {
 
   if (isClean) {
     openModal(
-      `Health Check — /dev/${bsd}`,
+      `Health Check — ${devLabel}`,
       'CLEAN JOURNAL',
       'ok',
       `<p>${currentLang === 'id'
-        ? `Partisi <strong>/dev/${escapeHtml(bsd)}</strong> dalam keadaan <strong>BERSIH</strong>. Tidak ada indikasi journal kotor atau korupsi filesystem.`
-        : `Partition <strong>/dev/${escapeHtml(bsd)}</strong> is <strong>CLEAN</strong>. No dirty journal or filesystem corruption detected.`}</p>
+        ? `Partisi <strong>${escapeHtml(devLabel)}</strong> dalam keadaan <strong>BERSIH</strong>. Tidak ada indikasi journal kotor atau korupsi filesystem.`
+        : `Partition <strong>${escapeHtml(devLabel)}</strong> is <strong>CLEAN</strong>. No dirty journal or filesystem corruption detected.`}</p>
        <div class="modal-pre">${escapeHtml(res.message || 'Probe passed with exit code 0.')}</div>
        ${repairBtn}`
     );
   } else {
     openModal(
-      `Health Check — /dev/${bsd}`,
+      `Health Check — ${devLabel}`,
       res.hibernated ? 'FAST STARTUP / HIBERNATED' : 'DIRTY / ATTENTION',
       'warn',
       `<p>${currentLang === 'id'
-        ? `Status inspeksi untuk <strong>/dev/${escapeHtml(bsd)}</strong>:`
-        : `Inspection result for <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
+        ? `Status inspeksi untuk <strong>${escapeHtml(devLabel)}</strong>:`
+        : `Inspection result for <strong>${escapeHtml(devLabel)}</strong>:`}</p>
        <div class="modal-pre">${escapeHtml(res.message || 'Dirty state / fsck recommended.')}</div>
        ${repairBtn}`
     );
@@ -1007,10 +1019,11 @@ async function checkHealth(id, bsd) {
 }
 
 async function repairDisk(id, bsd) {
-  showToast(`Running Smart Disk Doctor on /dev/${bsd}...`, 8000);
+  const devLabel = formatDevicePath(bsd);
+  showToast(`Running Smart Disk Doctor on ${devLabel}...`, 8000);
   const res = await callApi('repair', { id });
   openModal(
-    `Smart Disk Doctor — /dev/${bsd}`,
+    `Smart Disk Doctor — ${devLabel}`,
     res.success ? 'REPAIRED' : 'INFO',
     res.success ? 'ok' : 'warn',
     `<p>${escapeHtml(res.message || 'Repair finished.')}</p>
@@ -1020,26 +1033,27 @@ async function repairDisk(id, bsd) {
 }
 
 async function checkLockingApps(id, bsd) {
+  const devLabel = formatDevicePath(bsd);
   const res = await callApi('lsof', { id });
   const locks = res.locks || [];
   if (locks.length === 0) {
     openModal(
-      `Who's Locking My Drive? — /dev/${bsd}`,
+      `Who's Locking My Drive? — ${devLabel}`,
       'NO LOCKS',
       'ok',
       `<p>${currentLang === 'id'
-        ? `Tidak ada aplikasi atau proses yang menahan file di <strong>/dev/${escapeHtml(bsd)}</strong>. Partisi aman untuk di-unmount kapan saja.`
-        : `No applications or processes are holding open files on <strong>/dev/${escapeHtml(bsd)}</strong>. Safe to unmount anytime.`}</p>`
+        ? `Tidak ada aplikasi atau proses yang menahan file di <strong>${escapeHtml(devLabel)}</strong>. Partisi aman untuk di-unmount kapan saja.`
+        : `No applications or processes are holding open files on <strong>${escapeHtml(devLabel)}</strong>. Safe to unmount anytime.`}</p>`
     );
   } else {
     const list = locks.map(l => `PID ${l.pid} (${l.command}) -> ${l.path || l.name || ''}`).join('\n');
     openModal(
-      `Who's Locking My Drive? — /dev/${bsd}`,
+      `Who's Locking My Drive? — ${devLabel}`,
       `${locks.length} LOCK(S)`,
       'warn',
       `<p>${currentLang === 'id'
-        ? `Proses berikut sedang mengakses <strong>/dev/${escapeHtml(bsd)}</strong>:`
-        : `The following processes currently hold open handles on <strong>/dev/${escapeHtml(bsd)}</strong>:`}</p>
+        ? `Proses berikut sedang mengakses <strong>${escapeHtml(devLabel)}</strong>:`
+        : `The following processes currently hold open handles on <strong>${escapeHtml(devLabel)}</strong>:`}</p>
        <div class="modal-pre">${escapeHtml(list)}</div>
        <div style="margin-top:12px;display:flex;justify-content:flex-end;">
          <button class="btn btn-danger-soft" onclick="killLocksAndEject('${escapeJsAttr(id)}', '${escapeJsAttr(bsd)}')">${t('btn_kill_eject')}</button>
@@ -1049,7 +1063,8 @@ async function checkLockingApps(id, bsd) {
 }
 
 async function killLocksAndEject(id, bsd) {
-  showToast(`Terminating locks & safely ejecting /dev/${bsd}...`, 6000);
+  const devLabel = formatDevicePath(bsd);
+  showToast(`Terminating locks & safely ejecting ${devLabel}...`, 6000);
   const res = await callApi('kill_locks_and_eject', { id });
   closeModal();
   showToast(res.message || 'Ejected!');
@@ -1100,7 +1115,12 @@ async function saveGlobalToggles() {
 }
 
 async function runOneClickSetup() {
-  showToast('Opening macOS Administrator prompt to install drivers & Root Daemon...', 8000);
+  showToast(
+    isWindowsPlatform()
+      ? 'Opening Windows Administrator (UAC) prompt to install Non-WSL drivers & UniMountService...'
+      : 'Opening macOS Administrator prompt to install drivers & Root Daemon...',
+    8000
+  );
   const res = await callApi('install_system');
   showToast(res.message || 'Setup complete.', 6000);
   setTimeout(refreshStatus, 2000);
@@ -1456,8 +1476,8 @@ function openUnlockModal(target, label, encType) {
       <div class="unlock-form">
         <p style="font-size:12px;color:var(--text-secondary);">
           ${currentLang === 'id'
-            ? `Masukkan password untuk mendekripsi dan me-mount <strong>${escapeHtml(label)}</strong> ke Finder.`
-            : `Enter your password to decrypt and mount <strong>${escapeHtml(label)}</strong> in Finder.`}
+            ? `Masukkan password untuk mendekripsi dan me-mount <strong>${escapeHtml(label)}</strong> ke ${isWindowsPlatform() ? 'File Explorer' : 'Finder'}.`
+            : `Enter your password to decrypt and mount <strong>${escapeHtml(label)}</strong> in ${isWindowsPlatform() ? 'File Explorer' : 'Finder'}.`}
         </p>
         <div class="unlock-field">
           <label for="unlockPwInput">Password</label>

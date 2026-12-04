@@ -113,6 +113,33 @@ fn assign_native_drive_letter(part: &PartitionInfo, letter: char) -> Result<(), 
         }
     }
 
+    // If the physical disk is currently Offline in Windows, bring it Online first on explicit user mount
+    if crate::win32_disk::is_disk_offline(part.disk_number) {
+        log(
+            "INFO",
+            &format!(
+                "[MOUNT] PhysicalDrive{} sedang Offline — mengaktifkan Online sebelum mount {}...",
+                part.disk_number, target_mp
+            ),
+        );
+        let online_ps = format!(
+            "Set-Disk -Number {} -IsOffline $false -ErrorAction Stop",
+            part.disk_number
+        );
+        let online_out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &online_ps])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !online_out.status.success() {
+            return Err(format!(
+                "Disk {} sedang Offline dan gagal di-online-kan: {}",
+                part.disk_number,
+                String::from_utf8_lossy(&online_out.stderr).trim()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
+
     let ps = format!(
         "Add-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath '{}' -ErrorAction Stop",
         part.disk_number, part.partition_number, target_mp
@@ -784,6 +811,17 @@ pub fn mount_all_configured(boot_mode: bool) -> Value {
         }
         // Never touch Windows system boot drive C:\
         if part.mount_point.to_uppercase().starts_with("C:") {
+            continue;
+        }
+        // Respect user-offlined disks during unattended boot auto-mount
+        if boot_mode && crate::win32_disk::is_disk_offline(part.disk_number) {
+            log(
+                "INFO",
+                &format!(
+                    "[BOOT-MOUNT] Lewati {} (PhysicalDrive{} sedang Offline).",
+                    part.bsd_name, part.disk_number
+                ),
+            );
             continue;
         }
         let res = mount_partition(&part.gpt_uuid, Some(&part.rule.mount_mode));

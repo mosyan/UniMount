@@ -278,6 +278,7 @@ function setLanguage(lang) {
   if (typeof currentState !== 'undefined' && currentState) {
     if (typeof renderHeaderStatus === 'function') renderHeaderStatus(currentState);
     if (typeof renderPartitions === 'function') renderPartitions(currentState);
+    if (typeof renderImagesTab === 'function') renderImagesTab(currentState);
     if (typeof renderRules === 'function') renderRules(currentState);
     if (typeof renderEngines === 'function') renderEngines(currentState);
     if (typeof renderGuardAndLogs === 'function') renderGuardAndLogs(currentState);
