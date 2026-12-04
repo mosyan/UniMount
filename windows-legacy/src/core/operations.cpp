@@ -274,7 +274,8 @@ void mount_all_on_boot() {
     UniMountConfig cfg = load_config();
     if (!cfg.global_settings.auto_mount_on_boot) return;
     for (const auto& p : scan_partitions(true)) {
-        if (!p.rule.enabled || p.rule.ignored || !p.rule.auto_mount_boot || p.is_host_os_drive) continue;
+        if (!p.rule.enabled || p.rule.ignored || !p.rule.auto_mount_boot ||
+            p.is_host_os_drive || p.is_system_partition) continue;
         if (!p.mount_point.empty() &&
             static_cast<char>(std::toupper(static_cast<unsigned char>(p.mount_point[0]))) == get_host_os_drive_letter()) continue;
         do_mount_partition(p.gpt_uuid, p.rule.mount_mode);
