@@ -248,6 +248,24 @@ pub fn detect_engines(force_refresh: bool) -> Value {
     let zfs_sys = Path::new(r"C:\Windows\System32\drivers\OpenZFS.sys").exists();
     let zfs_installed = zpool.is_some() || zfs_sys;
 
+    // First-class Apple macOS Filesystems on Windows (Strict Non-WSL): APFS & HFS+/HFSX
+    let paragon_apfs_sys = Path::new(r"C:\Windows\System32\drivers\apfs.sys").exists()
+        || Path::new(r"C:\Program Files\Paragon Software\APFS for Windows").exists();
+    let macdrive_apfs = Path::new(r"C:\Windows\System32\drivers\MDAPFS.sys").exists()
+        || Path::new(r"C:\Program Files\Mediafour\MacDrive 11").exists()
+        || Path::new(r"C:\Program Files\Mediafour\MacDrive 10").exists();
+    let apfs_fuse = find_bin(&["apfs-fuse.exe"], &[]);
+    let apfs_rw = paragon_apfs_sys || macdrive_apfs;
+    let apfs_installed = apfs_rw || (apfs_fuse.is_some() && winfsp_dll);
+
+    let apple_hfs_sys = Path::new(r"C:\Windows\System32\drivers\AppleHFS.sys").exists();
+    let paragon_hfs_sys = Path::new(r"C:\Windows\System32\drivers\hfsplus.sys").exists()
+        || Path::new(r"C:\Program Files\Paragon Software\HFS+ for Windows").exists();
+    let macdrive_hfs = Path::new(r"C:\Windows\System32\drivers\MDHFS.sys").exists() || macdrive_apfs;
+    let hfs_fsck = find_bin(&["fsck.hfsplus.exe", "fsck_hfs.exe"], &[]);
+    let hfs_rw = paragon_hfs_sys || macdrive_hfs;
+    let hfs_installed = hfs_rw || apple_hfs_sys;
+
     let qemu = find_bin(&["qemu-system-x86_64.exe"], &[r"C:\Program Files\qemu"]);
     let whpx_ready = check_whpx_available();
     let veracrypt = find_bin(&["VeraCrypt.exe"], &[r"C:\Program Files\VeraCrypt"]);
@@ -287,6 +305,57 @@ pub fn detect_engines(force_refresh: bool) -> Value {
             "probe_binary": find_bin(&["fsutil.exe"], &[r"C:\Windows\System32"]),
             "fix_binary": find_bin(&["chkdsk.exe"], &[r"C:\Windows\System32"]),
             "description": "Windows Native Kernel NTFS / exFAT / FAT32 / ReFS Engine (Full R/W)"
+        },
+        "apfs_engine": {
+            "installed": apfs_installed,
+            "rw_capable": apfs_rw,
+            "ro_only": apfs_installed && !apfs_rw,
+            "paragon_driver": paragon_apfs_sys,
+            "macdrive_driver": macdrive_apfs,
+            "apfs_fuse_binary": apfs_fuse,
+            "binary": if paragon_apfs_sys {
+                Some(r"C:\Windows\System32\drivers\apfs.sys".to_string())
+            } else if macdrive_apfs {
+                Some(r"C:\Windows\System32\drivers\MDAPFS.sys".to_string())
+            } else {
+                apfs_fuse.clone()
+            },
+            "description": if paragon_apfs_sys {
+                "Paragon APFS Native Kernel Driver Aktif (Full Apple APFS R/W di Explorer)"
+            } else if macdrive_apfs {
+                "MacDrive APFS Native Kernel Driver Aktif (Full Apple APFS R/W di Explorer)"
+            } else if apfs_fuse.is_some() && winfsp_dll {
+                "WinFsp apfs-fuse Open-Source Engine Aktif (Apple APFS + FileVault R/O, Non-WSL)"
+            } else {
+                "Mount partisi macOS APFS di Windows via WinFsp apfs-fuse, Paragon APFS / MacDrive, atau QEMU WHPX Micro-Linux Bridge"
+            }
+        },
+        "hfs_engine": {
+            "installed": hfs_installed,
+            "rw_capable": hfs_rw,
+            "ro_only": apple_hfs_sys && !hfs_rw,
+            "apple_bootcamp_driver": apple_hfs_sys,
+            "paragon_driver": paragon_hfs_sys,
+            "macdrive_driver": macdrive_hfs,
+            "fsck_binary": hfs_fsck,
+            "binary": if paragon_hfs_sys {
+                Some(r"C:\Windows\System32\drivers\hfsplus.sys".to_string())
+            } else if macdrive_hfs {
+                Some(r"C:\Windows\System32\drivers\MDHFS.sys".to_string())
+            } else if apple_hfs_sys {
+                Some(r"C:\Windows\System32\drivers\AppleHFS.sys".to_string())
+            } else {
+                None
+            },
+            "description": if paragon_hfs_sys {
+                "Paragon HFS+ Kernel Driver Aktif (Full Apple HFS+/HFSX R/W di Explorer)"
+            } else if macdrive_hfs {
+                "MacDrive HFS+ Kernel Driver Aktif (Full Apple HFS+/HFSX R/W di Explorer)"
+            } else if apple_hfs_sys {
+                "Apple Boot Camp Signed Driver (AppleHFS.sys) Aktif — Native HFS+ Read-Only; gunakan WHPX Bridge untuk R/W"
+            } else {
+                "Mount partisi macOS HFS+/HFSX di Windows via Apple Boot Camp (AppleHFS.sys), Paragon HFS+ / MacDrive, atau QEMU WHPX Bridge"
+            }
         },
         "ext4_engine": {
             "installed": ext4_installed,

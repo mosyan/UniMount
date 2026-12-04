@@ -257,8 +257,10 @@ function renderHeaderStatus(data) {
   }
 
   // Sidebar status pill summary
+  const apfsOk = Boolean(eng.apfs_engine && eng.apfs_engine.installed);
+  const hfsOk = Boolean(eng.hfs_engine && eng.hfs_engine.installed);
   const readyCount = isWin
-    ? [Boolean(eng.winfsp && eng.winfsp.installed), ntfsOk, extOk, Boolean(eng.btrfs_engine && eng.btrfs_engine.installed), ufsOk, zfsOk].filter(Boolean).length
+    ? [Boolean(eng.winfsp && eng.winfsp.installed), ntfsOk, apfsOk || hfsOk, extOk, Boolean(eng.btrfs_engine && eng.btrfs_engine.installed), ufsOk, zfsOk].filter(Boolean).length
     : [macfuseOk && !macfuseReboot, ntfsOk, fuse2fsOk, ufsOk, zfsOk].filter(Boolean).length;
   const sideDot = document.getElementById('sidebarStatusDot');
   const sideText = document.getElementById('sidebarDaemonText');
@@ -267,7 +269,7 @@ function renderHeaderStatus(data) {
       sideDot.className = 'status-dot green';
       sideText.textContent = currentLang === 'id'
         ? `Service & ${readyCount} Engine Siap`
-        : `Service & ${readyCount} Engines Ready`;
+        : `Service & ${readyCount} ${readyCount === 1 ? 'Engine' : 'Engines'} Ready`;
     } else if (!isWin && daemonActive && macfuseOk && !macfuseReboot) {
       sideDot.className = 'status-dot green';
       sideText.textContent = currentLang === 'id'
@@ -292,7 +294,7 @@ function renderHeaderStatus(data) {
         ? `<span class="pill"><span class="dot green"></span> Windows Service: Active (SYSTEM)</span>`
         : `<span class="pill"><span class="dot amber"></span> User Mode (Run as Admin / MSI Service)</span>`
     );
-    pills.push(`<span class="pill"><span class="dot green"></span> Native NTFS/exFAT/VirtDisk: Ready</span>`);
+    pills.push(`<span class="pill"><span class="dot ${apfsOk || hfsOk ? 'green' : 'amber'}"></span> ${apfsOk || hfsOk ? 'Apple APFS/HFS+: Active' : 'Apple APFS/HFS+: Optional'}</span>`);
     pills.push(`<span class="pill"><span class="dot ${winfspOk ? 'green' : 'amber'}"></span> ${winfspOk ? 'WinFsp (Non-WSL): Active' : 'WinFsp: Optional'}</span>`);
     pills.push(`<span class="pill"><span class="dot ${extOk ? 'green' : 'amber'}"></span> ${extOk ? 'EXT4 (Ext2Fsd/fuse2fs): Ready' : 'EXT4: Optional'}</span>`);
     pills.push(`<span class="pill"><span class="dot ${btrfsOk ? 'green' : 'amber'}"></span> ${btrfsOk ? 'WinBtrfs: Ready' : 'WinBtrfs: Optional'}</span>`);
@@ -469,6 +471,7 @@ function renderPartitions(data) {
       ? `<span><strong>${formatBytes(usedBytes)}</strong> ${t('meta_used_of')} ${formatBytes(totalBytes)}</span><span>${formatBytes(freeBytes)} ${t('meta_free')}</span>`
       : `<span><strong>${formatBytes(totalBytes)}</strong></span><span>${p.mounted ? (p.read_write ? 'R/W' : 'R/O') : t('unmounted')}</span>`;
 
+    const isHostOs = Boolean(p.is_host_os_drive);
     const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
     const isWriteBlocked = rule.write_blocker === true;
     const rwBtnText = (p.mounted && p.apple_ro_trap) ? t('btn_remount_rw') : t('btn_mount_rw');
@@ -481,7 +484,19 @@ function renderPartitions(data) {
     let primaryRowHtml = '';
     let secondaryRowHtml = '';
 
-    if (p.mounted && p.read_write) {
+    if (isHostOs) {
+      // Active Host OS Drive (e.g., Windows C:\): NEVER show mount/unmount/R/O/write-blocker!
+      // Show safe Windows-native diagnostic actions only (Check Dirty Bit, Online CheckDisk, Explorer, Quick I/O, Locks).
+      primaryRowHtml = `
+        <button class="btn btn-primary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">🔍 ${currentLang === 'id' ? 'Cek Dirty Bit' : 'Check Dirty Bit'}</button>
+        <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(p.mount_point)}')">${openLabel(data)}</button>
+      `;
+      secondaryRowHtml = `
+        <button class="btn btn-amber" onclick="repairDisk('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">🩺 ${currentLang === 'id' ? 'Online CheckDisk' : 'CheckDisk (/scan)'}</button>
+        <button class="btn btn-secondary" onclick="runBenchmark('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">⚡ Quick I/O</button>
+        <button class="btn btn-secondary" onclick="checkLockingApps('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${locksLabel(data)}</button>
+      `;
+    } else if (p.mounted && p.read_write) {
       primaryRowHtml = `
         <button class="btn btn-secondary" onclick="unmountPart('${escapeJsAttr(p.gpt_uuid)}', false)">${t('btn_unmount')}</button>
         <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(p.mount_point)}')">${openLabel(data)}</button>
@@ -546,7 +561,9 @@ function renderPartitions(data) {
             ${engineBadge}
             ${smartBadge}
             <span class="fs-badge ${fsClass}">${fsUpper}</span>
-            <span class="boot-pill ${autoBootOn ? 'on' : 'off'}">${autoBootOn ? t('auto_boot_on') : t('auto_boot_off')}</span>
+            ${isHostOs
+              ? `<span class="boot-pill on" title="Active Host OS System Partition — Protected">🛡 SYSTEM OS</span>`
+              : `<span class="boot-pill ${autoBootOn ? 'on' : 'off'}">${autoBootOn ? t('auto_boot_on') : t('auto_boot_off')}</span>`}
           </div>
         </div>
 
@@ -555,7 +572,7 @@ function renderPartitions(data) {
         <div class="part-status-row">
           <span class="mount-state ${statusClass}">
             <span class="dot ${statusClass === 'rw' ? 'green' : (statusClass === 'ro' ? 'amber' : 'gray')}"></span>
-            ${statusLabel}
+            ${isHostOs ? (currentLang === 'id' ? 'Sistem OS Aktif (Dilindungi)' : 'Active System OS (Protected)') : statusLabel}
           </span>
           <span class="mount-path-chip" title="${escapeHtml(pathLabel)}">${escapeHtml(pathLabel)}</span>
         </div>
@@ -567,6 +584,13 @@ function renderPartitions(data) {
           <div class="storage-stats">${storageText}</div>
         </div>
 
+        ${isHostOs ? `
+        <div class="write-blocker-row" style="cursor:default;opacity:0.9;">
+          <span class="wb-label-group">
+            <span>🛡️</span>
+            <span>${currentLang === 'id' ? 'Partisi Sistem Windows Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Protected Windows System Drive (Mount/Unmount Disabled)'}</span>
+          </span>
+        </div>` : `
         <label class="write-blocker-row ${isWriteBlocked ? 'active' : ''}">
           <span class="wb-label-group">
             <span>🛡</span>
@@ -576,7 +600,7 @@ function renderPartitions(data) {
             <input type="checkbox" ${isWriteBlocked ? 'checked' : ''} onchange="toggleWriteBlocker('${escapeJsAttr(p.gpt_uuid)}', this.checked)">
             <span class="switch-slider"></span>
           </div>
-        </label>
+        </label>`}
 
         <button class="part-details-toggle" onclick="toggleMetaPanel('${escapeJsAttr(p.gpt_uuid)}')">
           <span>${t('meta_details_toggle')}</span>
@@ -633,7 +657,7 @@ function renderRules(data) {
   if (currentTabId === 'rules' && document.activeElement && container.contains(document.activeElement)) {
     return;
   }
-  const parts = data.partitions || [];
+  const parts = (data.partitions || []).filter(p => !p.is_host_os_drive);
   const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
 
   container.innerHTML = parts.map(p => {
@@ -783,13 +807,18 @@ function renderEngines(data) {
       actionBtn: (eng.winfsp && eng.winfsp.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup()">Install WinFsp &amp; Drivers</button>`
     },
     {
-      title: '2. Windows Native Kernel Engine (NTFS / exFAT / VirtDisk)',
-      ok: true,
-      badge: currentLang === 'id' ? 'Native R/W Aktif' : 'Native R/W Active',
-      binary: 'C:\\Windows\\System32\\drivers\\ntfs.sys',
+      title: '2. Apple APFS & HFS+/HFSX Engine (macOS Drives on Windows)',
+      ok: Boolean((eng.apfs_engine && eng.apfs_engine.installed) || (eng.hfs_engine && eng.hfs_engine.installed)),
+      badge: (eng.apfs_engine && eng.apfs_engine.rw_capable) || (eng.hfs_engine && eng.hfs_engine.rw_capable)
+        ? 'Native R/W Ready'
+        : ((eng.apfs_engine && eng.apfs_engine.installed) || (eng.hfs_engine && eng.hfs_engine.installed) ? 'Read-Only Active' : 'APFS / HFS+ Ready via Bridge'),
+      binary: [
+        eng.apfs_engine?.binary ? `APFS: ${eng.apfs_engine.binary}` : 'APFS: apfs-fuse / Paragon / WHPX',
+        eng.hfs_engine?.binary ? `HFS+: ${eng.hfs_engine.binary}` : 'HFS+: AppleHFS.sys / Paragon / WHPX'
+      ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Native Windows NTFS, exFAT, FAT32, ReFS, VirtDisk (.iso/.vhd/.vhdx), DISM (.wim), dan Kernel Read-Only Write-Blocker.'
-        : 'Native Windows NTFS, exFAT, FAT32, ReFS, VirtDisk (.iso/.vhd/.vhdx), DISM (.wim), and Kernel Read-Only Write-Blocker.',
+        ? 'Mount & baca-tulis partisi macOS APFS (termasuk FileVault) & HFS+/HFSX di Windows tanpa WSL2 — mendukung Paragon APFS/HFS+, MacDrive, Apple Boot Camp (AppleHFS.sys), WinFsp apfs-fuse, dan QEMU WHPX Bridge.'
+        : 'Mount macOS APFS (including FileVault) & HFS+/HFSX partitions on Windows without WSL2 — supports Paragon APFS/HFS+, MacDrive, Apple Boot Camp (AppleHFS.sys), WinFsp apfs-fuse, and QEMU WHPX Bridge.',
       actionBtn: ''
     },
     {

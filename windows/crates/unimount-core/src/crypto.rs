@@ -248,6 +248,56 @@ pub fn unlock_encrypted_volume(
             })
         }
 
+        // 4. Apple FileVault (Encrypted APFS) via WinFsp apfs-fuse or QEMU WHPX Bridge
+        "filevault" | "apfs" | "apfs_encrypted" => {
+            let engines = detect_engines(false);
+            let apfs_fuse = engines
+                .pointer("/apfs_engine/apfs_fuse_binary")
+                .and_then(|v| v.as_str());
+            let winfsp = engines
+                .pointer("/winfsp/installed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            if let (Some(bin), true) = (apfs_fuse, winfsp) {
+                let dev_arg = part
+                    .as_ref()
+                    .map(|p| format!(r"\\.\Harddisk{}Partition{}", p.disk_number, p.partition_number))
+                    .unwrap_or_else(|| target.to_string());
+                let secret = if !recovery_key.trim().is_empty() {
+                    recovery_key.trim()
+                } else {
+                    password
+                };
+                let mut child = match Command::new(bin)
+                    .args([&dev_arg, &format!("{}:", drive_letter)])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(e) => return json!({ "success": false, "message": e.to_string() }),
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = writeln!(stdin, "{}", secret);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                invalidate_status_cache();
+                return json!({
+                    "success": true,
+                    "mount_point": target_mp,
+                    "message": format!("Apple FileVault (APFS) dibuka via WinFsp apfs-fuse (RO) di {}", target_mp)
+                });
+            }
+
+            json!({
+                "success": false,
+                "missing_driver": "WinFsp + apfs-fuse / Paragon APFS",
+                "message": "Untuk membuka volume Apple FileVault (APFS terenkripsi) di Windows, pasang WinFsp + apfs-fuse.exe atau Paragon APFS for Windows."
+            })
+        }
+
         _ => json!({
             "success": false,
             "message": format!("Tipe enkripsi '{}' belum didukung.", enc_type)

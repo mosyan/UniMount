@@ -218,6 +218,10 @@ pub struct PartitionInfo {
     pub smart_temp_c: Option<i32>,
     pub smart_health: Option<String>,
     pub is_system_partition: bool,
+    /// True when this partition is the live running Windows OS drive (e.g., `C:\`).
+    /// Dangerous mount/unmount/R/O/write-blocker operations are blocked on this drive.
+    #[serde(default)]
+    pub is_host_os_drive: bool,
     pub apple_ro_trap: bool,
     pub superblock_state: String,
     pub encrypted: bool,

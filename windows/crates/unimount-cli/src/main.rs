@@ -367,10 +367,13 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                     .iter()
                     .map(|p| {
                         let wb = p.pointer("/rule/write_blocker").and_then(|v| v.as_bool()) == Some(true);
+                        let is_host_os = p["is_host_os_drive"].as_bool() == Some(true);
                         let mounted = p["mounted"].as_bool() == Some(true);
                         let rw = p["read_write"].as_bool() == Some(true);
                         let enc = p["encrypted"].as_bool() == Some(true);
-                        let status = if mounted {
+                        let status = if is_host_os {
+                            opts.color("36", "System OS")
+                        } else if mounted {
                             if rw {
                                 opts.color("32", "Mounted R/W")
                             } else {
@@ -381,7 +384,9 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                         } else {
                             opts.color("90", "Unmounted")
                         };
-                        let wb_str = if wb {
+                        let wb_str = if is_host_os {
+                            opts.color("36", "PROTECTED")
+                        } else if wb {
                             opts.color("33", "STRICT R/O")
                         } else {
                             opts.color("90", "off")
@@ -614,6 +619,8 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
             let eng = &st["engines"];
             let daemon_ok = st["running_as_root"].as_bool() == Some(true);
             let winfsp_ok = eng.pointer("/winfsp/installed").and_then(|v| v.as_bool()) == Some(true);
+            let apfs_ok = eng.pointer("/apfs_engine/installed").and_then(|v| v.as_bool()) == Some(true);
+            let hfs_ok = eng.pointer("/hfs_engine/installed").and_then(|v| v.as_bool()) == Some(true);
             let ext4_ok = eng.pointer("/ext4_engine/installed").and_then(|v| v.as_bool()) == Some(true);
             let btrfs_ok = eng.pointer("/btrfs_engine/installed").and_then(|v| v.as_bool()) == Some(true);
             let ufs_ok = eng.pointer("/ufs_engine/installed").and_then(|v| v.as_bool()) == Some(true);
@@ -624,7 +631,8 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
 
             let checks = vec![
                 ("daemon", "Windows Service (UniMountService)", daemon_ok, false, if daemon_ok { format!("Active (PID {})", st["daemon_pid"]) } else { "Not running as SYSTEM/Admin".to_string() }),
-                ("native_fs", "Windows Native NTFS/exFAT/VirtDisk", true, false, "Ready (Built-in Kernel)".to_string()),
+                ("apfs", "Apple APFS Engine (Paragon/apfs-fuse)", apfs_ok, true, if apfs_ok { "Ready".to_string() } else { "Optional (Paragon APFS / MacDrive / WinFsp apfs-fuse / WHPX)".to_string() }),
+                ("hfs", "Apple HFS+/HFSX Engine (AppleHFS/WHPX)", hfs_ok, true, if hfs_ok { "Ready".to_string() } else { "Optional (AppleHFS.sys Boot Camp / Paragon HFS+ / WHPX)".to_string() }),
                 ("winfsp", "WinFsp User-Mode FS (Strict Non-WSL)", winfsp_ok, true, if winfsp_ok { "Ready".to_string() } else { "Optional (winget install WinFsp.WinFsp)".to_string() }),
                 ("ext4", "EXT2/3/4 Engine (Ext2Fsd / fuse2fs)", ext4_ok, true, if ext4_ok { "Ready".to_string() } else { "Optional (Ext2Fsd / WinFsp fuse2fs)".to_string() }),
                 ("btrfs", "WinBtrfs Kernel Driver (Btrfs R/W)", btrfs_ok, true, if btrfs_ok { "Ready".to_string() } else { "Optional (maharmstone/btrfs)".to_string() }),

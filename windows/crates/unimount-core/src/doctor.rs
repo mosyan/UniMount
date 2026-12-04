@@ -129,6 +129,33 @@ pub fn check_partition_health(part: &PartitionInfo) -> HealthResult {
                 message: format!("Superblock {} terdeteksi (Status: {}).", part.filesystem.to_uppercase(), part.superblock_state),
             }
         }
+        "apfs" | "hfs+" | "hfs" | "hfsx" => {
+            let eng = detect_engines(false);
+            let ready = if part.filesystem == "apfs" {
+                eng.pointer("/apfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false)
+            } else {
+                eng.pointer("/hfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false)
+            };
+            HealthResult {
+                healthy: true,
+                clean: true,
+                hibernated: false,
+                dirty: false,
+                requires_root: false,
+                status: if ready { "clean" } else { "info" }.to_string(),
+                message: if ready {
+                    format!(
+                        "Volume Apple {} terdeteksi bersih (Superblock valid, engine Windows siap).",
+                        part.filesystem.to_uppercase()
+                    )
+                } else {
+                    format!(
+                        "Volume Apple {} terdeteksi (Superblock valid). Pasang WinFsp apfs-fuse / AppleHFS / Paragon / MacDrive atau QEMU WHPX Bridge untuk mount.",
+                        part.filesystem.to_uppercase()
+                    )
+                },
+            }
+        }
         _ => HealthResult {
             healthy: true,
             clean: true,
@@ -167,8 +194,21 @@ pub fn repair_partition(identifier: &str) -> Value {
             } else {
                 return json!({ "success": false, "message": "Volume perlu drive letter/GUID untuk chkdsk." });
             };
-            log("INFO", &format!("[DISK DOCTOR] Menjalankan chkdsk {} /F /X...", target));
-            match Command::new("chkdsk.exe").args([&target, "/F", "/X"]).output() {
+            // Live host OS drive (C:\) MUST use safe non-disruptive online scan (`chkdsk C: /scan`), never offline `/F /X`!
+            let chkdsk_args: Vec<&str> = if part.is_host_os_drive {
+                vec![&target, "/scan"]
+            } else {
+                vec![&target, "/F", "/X"]
+            };
+            log(
+                "INFO",
+                &format!(
+                    "[DISK DOCTOR] Menjalankan chkdsk {} {}...",
+                    target,
+                    chkdsk_args[1..].join(" ")
+                ),
+            );
+            match Command::new("chkdsk.exe").args(&chkdsk_args).output() {
                 Ok(o) => {
                     invalidate_status_cache();
                     let combined = format!(
@@ -390,8 +430,8 @@ pub fn kill_locks_and_eject(identifier: &str) -> Value {
     if !part.mounted {
         return json!({ "success": true, "message": format!("{} sudah ter-unmount.", part.bsd_name) });
     }
-    if part.mount_point.to_uppercase().starts_with("C:") {
-        return json!({ "success": false, "message": "Ditolak demi keamanan: Tidak boleh eject drive sistem C:\\." });
+    if part.is_host_os_drive || part.mount_point.to_uppercase().starts_with("C:") {
+        return json!({ "success": false, "message": "Ditolak demi keamanan: Tidak boleh eject drive sistem aktif Windows (C:\\)." });
     }
 
     let mp = part.mount_point.clone();

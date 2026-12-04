@@ -111,6 +111,12 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let Some(part) = find_partition(uuid, true) else {
                 return json!({ "success": false, "message": format!("Partisi '{}' tidak ditemukan.", uuid) });
             };
+            if part.is_host_os_drive {
+                return json!({
+                    "success": false,
+                    "message": "DILINDUNGI: Write-Blocker tidak boleh diaktifkan pada partisi sistem aktif Windows (C:\\)."
+                });
+            }
 
             let mut cfg = load_config();
             let mut rule = cfg

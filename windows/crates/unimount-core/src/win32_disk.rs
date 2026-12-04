@@ -645,6 +645,14 @@ if ($res.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($res) -Compr
     map
 }
 
+pub fn host_system_drive_prefix() -> String {
+    std::env::var("SystemDrive")
+        .ok()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| s.len() >= 2 && s.as_bytes()[1] == b':')
+        .unwrap_or_else(|| "C:".to_string())
+}
+
 pub fn used_drive_letters() -> Vec<char> {
     let mut used = Vec::new();
     #[cfg(windows)]
@@ -889,6 +897,13 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
 
         let bus = row.bus_type.to_lowercase();
         let internal = !matches!(bus.as_str(), "usb" | "sd" | "mmc");
+        let sys_drive = host_system_drive_prefix();
+        let is_host_os = is_mounted && mount_point.to_uppercase().starts_with(&sys_drive);
+        let display_name = if is_host_os && fs_label.is_empty() && rule.custom_name.is_empty() {
+            format!("Windows_OS ({})", sys_drive)
+        } else {
+            naming.resolved_name
+        };
 
         partitions.push(PartitionInfo {
             bsd_name: bsd_name.clone(),
@@ -914,6 +929,7 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
             smart_temp_c: smart.temp_c,
             smart_health: smart.health,
             is_system_partition: is_system_partition(gpt_kind, &content_type, &gpt_name, &fs_label),
+            is_host_os_drive: is_host_os,
             apple_ro_trap: false,
             superblock_state: raw_sb
                 .as_ref()
@@ -921,9 +937,13 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
                 .unwrap_or_else(|| "clean".to_string()),
             encrypted,
             encryption_type,
-            resolved_name: naming.resolved_name,
+            resolved_name: display_name,
             target_mount_point: target_mp,
-            naming_source: naming.source,
+            naming_source: if is_host_os {
+                "Windows Active System Drive".to_string()
+            } else {
+                naming.source
+            },
             rule,
         });
     }
