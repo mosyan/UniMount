@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     UniMount by Mosyans — Micro-Linux WHPX Bridge (QEMU + Windows Hypervisor Platform)

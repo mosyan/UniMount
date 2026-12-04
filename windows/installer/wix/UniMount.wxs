@@ -29,6 +29,7 @@
     <!-- Directory Tree (ProgramFiles6432Folder resolves cleanly for BOTH x64 and 32-bit x86 MSI builds!) -->
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="UniMount">
+        <Directory Id="BinFolder" Name="bin" />
         <Directory Id="ScriptsFolder" Name="scripts" />
         <Directory Id="CompletionsFolder" Name="completions" />
         <Directory Id="IconsFolder" Name="icons">
@@ -102,14 +103,14 @@
                         Wait="yes" />
       </Component>
 
-      <Component Id="UniMountCliBinary" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000003">
-        <File Id="UniMountCliExe" Source="$(var.BinDir)\unimount.exe" KeyPath="yes" />
+      <Component Id="UniMountCliBinary" Directory="BinFolder" Guid="E1A2B3C4-1111-4A00-9001-000000000003">
+        <File Id="UniMountCliExe" Name="unimount.exe" Source="$(var.BinDir)\unimount-cli.exe" KeyPath="yes" />
       </Component>
 
       <Component Id="SystemPathEnv" Directory="INSTALLFOLDER" Guid="E1A2B3C4-1111-4A00-9001-000000000004">
         <Environment Id="PATH"
                      Name="PATH"
-                     Value="[INSTALLFOLDER]"
+                     Value="[BinFolder]"
                      Permanent="no"
                      Part="last"
                      Action="set"

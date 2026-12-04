@@ -25,7 +25,9 @@
     <ui:WixUI Id="WixUI_InstallDir" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="UniMount Classic" />
+      <Directory Id="INSTALLFOLDER" Name="UniMount Classic">
+        <Directory Id="BinFolder" Name="bin" />
+      </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -71,12 +73,12 @@
                         Wait="yes" />
       </Component>
 
-      <Component Id="LegacyCliExe" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000003">
-        <File Id="ClassicCliBin" Source="$(var.BinDir)\unimount.exe" KeyPath="yes" />
+      <Component Id="LegacyCliExe" Directory="BinFolder" Guid="F2B3C4D5-2222-4B00-8001-000000000003">
+        <File Id="ClassicCliBin" Name="unimount.exe" Source="$(var.BinDir)\unimount-cli.exe" KeyPath="yes" />
       </Component>
 
       <Component Id="LegacyPathEnv" Directory="INSTALLFOLDER" Guid="F2B3C4D5-2222-4B00-8001-000000000004">
-        <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="yes" />
+        <Environment Id="PATH" Name="PATH" Value="[BinFolder]" Permanent="no" Part="last" Action="set" System="yes" />
         <RegistryValue Root="HKLM" Key="Software\Mosyans\UniMountClassic" Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
       </Component>
 

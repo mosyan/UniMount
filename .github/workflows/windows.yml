@@ -62,7 +62,7 @@ jobs:
       - name: Verify CLI exit codes and PowerShell completions (${{ matrix.arch }})
         shell: pwsh
         run: |
-          $cli = "windows/target/${{ matrix.target }}/release/unimount.exe"
+          $cli = "windows/target/${{ matrix.target }}/release/unimount-cli.exe"
           & $cli version --json | Out-Host
           & $cli about --json | Out-Host
           $comp = & $cli completions powershell | Out-String

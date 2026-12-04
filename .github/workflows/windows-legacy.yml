@@ -37,7 +37,7 @@ jobs:
       - name: Verify Legacy CLI smoke tests (${{ matrix.arch }})
         shell: pwsh
         run: |
-          $cli = "windows-legacy/build-${{ matrix.arch }}/Release/unimount.exe"
+          $cli = "windows-legacy/build-${{ matrix.arch }}/Release/unimount-cli.exe"
           & $cli version --json | Out-Host
           & $cli about --json | Out-Host
           & $cli nonexistent-cmd 2>$null
