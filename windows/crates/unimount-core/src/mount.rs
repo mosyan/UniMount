@@ -368,6 +368,13 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
         });
     };
 
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": format!("DILINDUNGI: Partisi sistem aktif Windows ({}) tidak dapat diubah mode mount / di-remount demi stabilitas OS.", part.mount_point)
+        });
+    }
+
     let cfg = load_config();
     let forensic_profile = cfg.global_settings.mount_profile.eq_ignore_ascii_case("forensic");
     let write_blocker = part.rule.write_blocker || forensic_profile;
@@ -586,7 +593,110 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
             mount_via_whpx_bridge(&part, &target_mp, &mode)
         }
 
-        // 5. XFS, F2FS, Haiku BFS, APFS, HFS+ -> QEMU WHPX Micro-Linux Bridge
+        // 5. Apple APFS (Strict Non-WSL: Paragon APFS / MacDrive R/W -> WinFsp apfs-fuse R/O -> QEMU WHPX Bridge)
+        "apfs" => {
+            let apfs_rw = engines
+                .pointer("/apfs_engine/rw_capable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let apfs_fuse = engines
+                .pointer("/apfs_engine/apfs_fuse_binary")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let winfsp = engines
+                .pointer("/winfsp/installed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            if apfs_rw {
+                let _ = set_partition_readonly_attr(&part, mode != "rw");
+                if !part.mounted {
+                    if let Err(err) = assign_native_drive_letter(&part, letter) {
+                        return json!({
+                            "success": false,
+                            "message": format!("Gagal mount APFS {} ke {}: {}", part.bsd_name, target_mp, err)
+                        });
+                    }
+                }
+                apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+                invalidate_status_cache();
+                return json!({
+                    "success": true,
+                    "mount_point": target_mp,
+                    "mode": mode,
+                    "message": format!("Berhasil mount Apple APFS {} ({}) via Native Kernel Driver di {}", part.resolved_name, mode.to_uppercase(), target_mp)
+                });
+            }
+
+            if let (Some(bin), true) = (apfs_fuse, winfsp) {
+                if mode == "rw" {
+                    log("WARN", "[APFS] apfs-fuse berjalan Strict Read-Only; mount otomatis dialihkan ke R/O demi keamanan metadata APFS.");
+                }
+                let dev_arg = format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number);
+                let safe_vol = crate::security::sanitize_mount_option_value(&part.resolved_name);
+                let opts = format!("allow_other,volname={}", safe_vol);
+                if let Ok(child) = Command::new(&bin)
+                    .args(["-o", &opts, &dev_arg, &format!("{}:", letter)])
+                    .spawn()
+                {
+                    register_winfsp_mount(&part, &target_mp, child.id(), "apfs-fuse");
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+                    invalidate_status_cache();
+                    return json!({
+                        "success": true,
+                        "mount_point": target_mp,
+                        "mode": "ro",
+                        "message": format!("Berhasil mount Apple APFS {} (RO) via WinFsp apfs-fuse di {}", part.resolved_name, target_mp)
+                    });
+                }
+            }
+
+            mount_via_whpx_bridge(&part, &target_mp, &mode)
+        }
+
+        // 6. Apple HFS+ / HFSX (Strict Non-WSL: Paragon HFS+ / MacDrive R/W -> Apple Boot Camp AppleHFS.sys R/O -> QEMU WHPX Bridge)
+        "hfs+" | "hfs" | "hfsx" => {
+            let hfs_rw = engines
+                .pointer("/hfs_engine/rw_capable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let apple_bootcamp = engines
+                .pointer("/hfs_engine/apple_bootcamp_driver")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            if hfs_rw || (apple_bootcamp && mode != "rw") {
+                let effective_mode = if hfs_rw { mode.as_str() } else { "ro" };
+                let _ = set_partition_readonly_attr(&part, effective_mode != "rw");
+                if !part.mounted {
+                    if let Err(err) = assign_native_drive_letter(&part, letter) {
+                        return json!({
+                            "success": false,
+                            "message": format!("Gagal mount Apple HFS+ {} ke {}: {}", part.bsd_name, target_mp, err)
+                        });
+                    }
+                }
+                apply_windows_hygiene(&target_mp, &part.rule, &part.filesystem);
+                invalidate_status_cache();
+                return json!({
+                    "success": true,
+                    "mount_point": target_mp,
+                    "mode": effective_mode,
+                    "message": format!(
+                        "Berhasil mount Apple HFS+ {} ({}) via {} di {}",
+                        part.resolved_name,
+                        effective_mode.to_uppercase(),
+                        if hfs_rw { "Native HFS+ Kernel Driver" } else { "Apple Boot Camp (AppleHFS.sys)" },
+                        target_mp
+                    )
+                });
+            }
+
+            mount_via_whpx_bridge(&part, &target_mp, &mode)
+        }
+
+        // 7. XFS, F2FS, Haiku BFS -> QEMU WHPX Micro-Linux Bridge
         _ => mount_via_whpx_bridge(&part, &target_mp, &mode),
     }
 }
@@ -655,6 +765,13 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
             "message": format!("Partisi '{}' tidak ditemukan.", identifier)
         });
     };
+
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": format!("DILINDUNGI: Partisi sistem aktif Windows ({}) tidak boleh di-unmount.", part.mount_point)
+        });
+    }
 
     if !part.mounted {
         return json!({

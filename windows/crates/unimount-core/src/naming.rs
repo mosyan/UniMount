@@ -196,8 +196,14 @@ pub fn resolve_engine_badge(fs: &str, driver_used: Option<&str>, whpx_active: bo
     if fs == "btrfs" || driver_used == Some("winbtrfs") {
         return "WinBtrfs".to_string();
     }
-    if matches!(fs, "bitlocker") {
-        return "BitLocker".to_string();
+    if fs == "apfs" || driver_used == Some("apfs") {
+        return "Apple APFS".to_string();
+    }
+    if matches!(fs, "hfs+" | "hfs" | "hfsx") || driver_used == Some("hfs+") {
+        return "Apple HFS+".to_string();
+    }
+    if matches!(fs, "bitlocker" | "filevault") {
+        return if fs == "filevault" { "FileVault" } else { "BitLocker" }.to_string();
     }
     if matches!(fs, "xfs" | "f2fs" | "bfs" | "luks" | "luks2")
         || driver_used == Some("whpx_bridge")
