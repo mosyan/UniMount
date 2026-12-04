@@ -46,10 +46,13 @@ static std::string call_api(const std::string& action, const std::string& payloa
                 std::string body = payload.empty() || payload == "{}"
                                        ? ("{\"action\":" + unimount::json::quote(action) + "}")
                                        : ("{\"action\":" + unimount::json::quote(action) + "," + payload.substr(1));
+                std::string tok = unimount::read_api_token();
+                std::string tok_hdr = tok.empty() ? "" : ("X-UniMount-Token: " + tok + "\r\n");
                 std::string req =
                     "POST /api HTTP/1.1\r\n"
                     "Host: 127.0.0.1\r\n"
-                    "Content-Type: application/json\r\n"
+                    "Content-Type: application/json\r\n" +
+                    tok_hdr +
                     "Content-Length: " + std::to_string(body.size()) + "\r\n"
                     "Connection: close\r\n\r\n" + body;
                 send(s, req.c_str(), static_cast<int>(req.size()), 0);

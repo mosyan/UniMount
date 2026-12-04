@@ -194,8 +194,8 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
         FindVolumeClose(hFind);
     }
 
-    // Step 2: Scan PhysicalDrive0..15 via IOCTL_DISK_GET_DRIVE_LAYOUT_EX (NT 5.1 XP SP3+)
-    std::vector<uint8_t> buf(32 * 1024);
+    // Step 2: Scan PhysicalDrive0..15 via IOCTL_DISK_GET_DRIVE_LAYOUT_EX (8-byte aligned buffer!)
+    std::vector<uint64_t> buf(4096, 0);
     for (uint32_t d = 0; d < 16; ++d) {
         wchar_t dev[64];
         std::swprintf(dev, 64, L"\\\\.\\PhysicalDrive%u", d);
@@ -205,7 +205,8 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
 
         DWORD ret = 0;
         BOOL ok = DeviceIoControl(hDisk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-                                  nullptr, 0, buf.data(), static_cast<DWORD>(buf.size()),
+                                  nullptr, 0, buf.data(),
+                                  static_cast<DWORD>(buf.size() * sizeof(uint64_t)),
                                   &ret, nullptr);
         CloseHandle(hDisk);
         if (!ok || ret < sizeof(DRIVE_LAYOUT_INFORMATION_EX)) continue;
@@ -351,7 +352,8 @@ bool find_partition(const std::string& query, PartitionInfo& out, bool force_ref
 bool set_partition_readonly(const PartitionInfo& part, bool readonly) {
 #ifdef _WIN32
     if (part.mount_point.empty()) return false;
-    char letter = part.mount_point[0];
+    char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(part.mount_point[0])));
+    if (letter < 'D' || letter > 'Z') return false;
     std::string tmp_script = get_data_dir() + "\\wb_diskpart.txt";
     {
         std::ofstream f(tmp_script, std::ios::trunc);
@@ -359,8 +361,7 @@ bool set_partition_readonly(const PartitionInfo& part, bool readonly) {
           << "attributes volume " << (readonly ? "set" : "clear") << " readonly\n"
           << "exit\n";
     }
-    std::string cmd = "diskpart.exe /s \"" + tmp_script + "\" >nul 2>&1";
-    int rc = std::system(cmd.c_str());
+    int rc = run_process_no_shell("diskpart.exe", {"/s", tmp_script});
     std::remove(tmp_script.c_str());
     return rc == 0;
 #else

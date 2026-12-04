@@ -149,6 +149,20 @@ static void test_naming_and_config() {
     auto logs = read_recent_logs(10);
     assert(!logs.empty());
     std::cout << "PASS atomic config & audit logging\n";
+
+    // Security primitives: 256-bit API token, constant-time compare & Origin whitelist
+    std::string tok = generate_and_store_api_token();
+    assert(tok.size() == 64);
+    assert(read_api_token() == tok);
+    assert(constant_time_eq(tok, read_api_token()));
+    assert(!constant_time_eq(tok, std::string(64, '0')));
+    assert(!constant_time_eq("abc", "abcd"));
+    assert(is_allowed_origin(""));
+    assert(is_allowed_origin("http://127.0.0.1:19845"));
+    assert(is_allowed_origin("http://tauri.localhost"));
+    assert(!is_allowed_origin("https://evil.example.com"));
+    assert(!is_allowed_origin("http://127.0.0.1:19845.evil.com"));
+    std::cout << "PASS security primitives (256-bit API token, constant-time eq, Origin CSRF guard)\n";
 }
 
 int main() {

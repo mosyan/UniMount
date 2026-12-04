@@ -276,14 +276,14 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
 
         "open_finder" | "open_explorer" => {
             let mp = payload.get("mount_point").and_then(|v| v.as_str()).unwrap_or("");
-            if !mp.is_empty() && Path::new(mp).exists() {
+            if !mp.is_empty() && Path::new(mp).is_dir() {
                 #[cfg(windows)]
                 {
                     let _ = Command::new("explorer.exe").arg(mp).spawn();
                 }
                 json!({ "success": true, "message": format!("Membuka {} di File Explorer.", mp) })
             } else {
-                json!({ "success": false, "message": format!("Folder/Drive '{}' belum ter-mount.", mp) })
+                json!({ "success": false, "message": format!("Folder/Drive '{}' bukan direktori mount yang valid.", mp) })
             }
         }
 

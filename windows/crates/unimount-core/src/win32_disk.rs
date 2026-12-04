@@ -327,8 +327,8 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
             }
             found_any_disk = true;
 
-            // Buffer large enough for 128 GPT partitions (~20 KB)
-            let mut raw_buf = vec![0u8; 32 * 1024];
+            // 8-byte aligned buffer large enough for 128 GPT partitions (32 KB, safe on x86/x64/ARM64!)
+            let mut raw_buf = vec![0u64; 4096];
             let mut returned: u32 = 0;
             let ok = DeviceIoControl(
                 h_disk,
@@ -336,7 +336,7 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                 std::ptr::null(),
                 0,
                 raw_buf.as_mut_ptr() as *mut _,
-                raw_buf.len() as u32,
+                (raw_buf.len() * std::mem::size_of::<u64>()) as u32,
                 &mut returned,
                 std::ptr::null_mut(),
             );

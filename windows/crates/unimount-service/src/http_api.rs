@@ -1,6 +1,13 @@
-//! Local HTTP JSON API Server on `http://127.0.0.1:19845/api`
+//! Hardened Local HTTP JSON API Server on `http://127.0.0.1:19845/api`
+//!
+//! Security Controls:
+//! - Loopback-only bind (`127.0.0.1:19845`)
+//! - Strict `Origin` validation (blocks all external websites / CSRF)
+//! - Mandatory 256-bit `X-UniMount-Token` bearer header (constant-time verified)
+//! - 1 MB maximum request body limit (prevents local memory exhaustion DoS)
 
 use serde_json::{json, Value};
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,26 +17,34 @@ use unimount_core::dispatcher::handle_action;
 use unimount_core::engines::is_elevated;
 use unimount_core::logging::log;
 use unimount_core::mount::mount_all_configured;
+use unimount_core::security::{constant_time_eq, generate_and_store_api_token, is_allowed_origin};
 use unimount_core::win32_disk::invalidate_status_cache;
 use unimount_core::{API_HOST, API_PORT};
+
+const MAX_BODY_BYTES: u64 = 1_048_576; // 1 MB hard cap
+
+fn mk_header(name: &[u8], val: &[u8]) -> Option<Header> {
+    Header::from_bytes(name, val).ok()
+}
 
 pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> Result<(), String> {
     let addr = format!("{}:{}", API_HOST, API_PORT);
     let server = Server::http(&addr)
         .map_err(|e| format!("Gagal bind HTTP API di {}: {}", addr, e))?;
 
+    let api_token = generate_and_store_api_token();
+
     log("INFO", "=================================================================");
     log(
         "INFO",
         &format!(
-            "UniMount Windows Daemon (unimountd) dimulai (PID: {}, Elevated/SYSTEM: {})",
+            "UniMount Windows Daemon (unimountd) dimulai (PID: {}, Elevated/SYSTEM: {}, TokenAuth: ON)",
             std::process::id(),
             is_elevated()
         ),
     );
     log("INFO", "=================================================================");
 
-    // Write daemon PID file
     let role = if is_elevated() { "system" } else { "user" };
     let pid_content = format!(
         "{}\n{}\n{}",
@@ -42,7 +57,6 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
     );
     let _ = unimount_core::config::atomic_write(&daemon_pid_path(), &pid_content);
 
-    // Boot Auto-Mount in background thread (only when elevated / Windows Service)
     if run_boot_mount && is_elevated() {
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(2));
@@ -57,7 +71,7 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
         });
     }
 
-    log("INFO", &format!("unimountd API aktif di http://{}/api", addr));
+    log("INFO", &format!("unimountd API aktif di http://{}/api (Token-Protected)", addr));
 
     while !shutdown_flag.load(Ordering::SeqCst) {
         match server.recv_timeout(Duration::from_millis(250)) {
@@ -65,24 +79,89 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
                 let url = req.url().to_string();
                 let method = req.method().clone();
 
-                let cors_origin = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap();
-                let cors_methods = Header::from_bytes(&b"Access-Control-Allow-Methods"[..], &b"GET, POST, OPTIONS"[..]).unwrap();
-                let cors_headers = Header::from_bytes(&b"Access-Control-Allow-Headers"[..], &b"Content-Type"[..]).unwrap();
-                let content_json = Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).unwrap();
+                let origin_hdr = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Origin"))
+                    .map(|h| h.value.as_str().to_string());
+                let token_hdr = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("X-UniMount-Token"))
+                    .map(|h| h.value.as_str().to_string());
+
+                let mut resp_headers = Vec::new();
+                if let Some(h) = mk_header(b"Content-Type", b"application/json; charset=utf-8") {
+                    resp_headers.push(h);
+                }
+                if let Some(ref orig) = origin_hdr {
+                    if is_allowed_origin(Some(orig)) {
+                        if let Some(h) = mk_header(b"Access-Control-Allow-Origin", orig.as_bytes()) {
+                            resp_headers.push(h);
+                        }
+                    }
+                }
+                if let Some(h) = mk_header(b"Access-Control-Allow-Methods", b"GET, POST, OPTIONS") {
+                    resp_headers.push(h);
+                }
+                if let Some(h) = mk_header(b"Access-Control-Allow-Headers", b"Content-Type, X-UniMount-Token") {
+                    resp_headers.push(h);
+                }
+
+                let send_json = |req: tiny_http::Request, status: u16, body: String| {
+                    let mut resp = Response::from_string(body).with_status_code(status);
+                    for h in &resp_headers {
+                        resp = resp.with_header(h.clone());
+                    }
+                    let _ = req.respond(resp);
+                };
+
+                // 1. Block cross-origin requests from external websites (CSRF protection)
+                if !is_allowed_origin(origin_hdr.as_deref()) {
+                    log(
+                        "WARN",
+                        &format!(
+                            "[SECURITY] Blocked unauthorized cross-origin request from {:?}",
+                            origin_hdr
+                        ),
+                    );
+                    send_json(req, 403, r#"{"success":false,"message":"Forbidden Origin"}"#.to_string());
+                    continue;
+                }
 
                 if method == Method::Options {
-                    let resp = Response::from_string("{}")
-                        .with_header(content_json)
-                        .with_header(cors_origin)
-                        .with_header(cors_methods)
-                        .with_header(cors_headers);
-                    let _ = req.respond(resp);
+                    send_json(req, 200, "{}".to_string());
+                    continue;
+                }
+
+                if url == "/" || url == "/health" {
+                    send_json(req, 200, r#"{"service":"unimountd","status":"ok"}"#.to_string());
                     continue;
                 }
 
                 if url.starts_with("/api") {
+                    // 2. Enforce 256-bit local bearer token authentication
+                    let authorized = token_hdr
+                        .as_deref()
+                        .map(|t| constant_time_eq(t.trim(), &api_token))
+                        .unwrap_or(false);
+                    if !authorized {
+                        log("WARN", "[SECURITY] Rejected /api call with missing or invalid X-UniMount-Token");
+                        send_json(
+                            req,
+                            401,
+                            r#"{"success":false,"message":"Unauthorized: valid X-UniMount-Token required"}"#.to_string(),
+                        );
+                        continue;
+                    }
+
+                    // 3. Enforce 1 MB body cap to prevent OOM DoS
                     let mut body_str = String::new();
-                    let _ = req.as_reader().read_to_string(&mut body_str);
+                    let _ = req
+                        .as_reader()
+                        .take(MAX_BODY_BYTES)
+                        .read_to_string(&mut body_str);
+
                     let payload: Value = if body_str.trim().is_empty() {
                         json!({})
                     } else {
@@ -104,22 +183,9 @@ pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> 
                     }
 
                     let body = serde_json::to_string(&response_data).unwrap_or_else(|_| "{}".to_string());
-                    let resp = Response::from_string(body)
-                        .with_header(content_json)
-                        .with_header(cors_origin)
-                        .with_header(cors_methods)
-                        .with_header(cors_headers);
-                    let _ = req.respond(resp);
-                } else if url == "/" || url == "/health" {
-                    let resp = Response::from_string(r#"{"service":"unimountd","status":"ok"}"#)
-                        .with_header(content_json)
-                        .with_header(cors_origin);
-                    let _ = req.respond(resp);
+                    send_json(req, 200, body);
                 } else {
-                    let resp = Response::from_string(r#"{"success":false,"message":"Not Found"}"#)
-                        .with_status_code(404)
-                        .with_header(content_json);
-                    let _ = req.respond(resp);
+                    send_json(req, 404, r#"{"success":false,"message":"Not Found"}"#.to_string());
                 }
             }
             Ok(None) => continue,
@@ -146,4 +212,3 @@ fn query_param(url: &str, key: &str) -> Option<String> {
     }
     None
 }
-

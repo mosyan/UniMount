@@ -79,6 +79,13 @@ pub fn unlock_encrypted_volume(
                 }
             }
 
+            if !recovery_key.trim().is_empty() && !crate::security::validate_recovery_key(recovery_key) {
+                return json!({
+                    "success": false,
+                    "message": "Format BitLocker Recovery Key tidak valid (harus 48 digit angka dengan tanda '-')."
+                });
+            }
+
             let output = if !recovery_key.trim().is_empty() {
                 Command::new(&manage_bde)
                     .args(["-unlock", &volume_arg, "-RecoveryPassword", recovery_key.trim()])

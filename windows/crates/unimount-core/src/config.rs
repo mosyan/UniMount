@@ -37,7 +37,34 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     );
     let tmp_path = path.with_file_name(tmp_name);
     fs::write(&tmp_path, content.as_bytes())?;
-    // On Windows fs::rename fails if target exists; remove or replace cleanly.
+
+    // Crash-safe atomic replacement on Windows via MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let to_wide = |p: &Path| -> Vec<u16> {
+            let mut v: Vec<u16> = OsStr::new(p).encode_wide().collect();
+            v.push(0);
+            v
+        };
+        let src_w = to_wide(&tmp_path);
+        let dst_w = to_wide(path);
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+    }
+
     if path.exists() {
         let _ = fs::remove_file(path);
     }

@@ -146,11 +146,15 @@ pub fn repair_partition(identifier: &str) -> Value {
         return json!({ "success": false, "message": format!("Partisi '{}' tidak ditemukan.", identifier) });
     };
 
-    if part.rule.write_blocker {
+    let forensic_profile = crate::config::load_config()
+        .global_settings
+        .mount_profile
+        .eq_ignore_ascii_case("forensic");
+    if part.rule.write_blocker || forensic_profile {
         return json!({
             "success": false,
             "write_blocked": true,
-            "message": format!("DITOLAK: Write-Blocker aktif pada {}. Nonaktifkan Write-Blocker terlebih dahulu untuk menjalankan repair.", part.resolved_name)
+            "message": format!("DITOLAK: Write-Blocker atau Forensic Profile aktif pada {}. Nonaktifkan proteksi terlebih dahulu untuk menjalankan repair.", part.resolved_name)
         });
     }
 

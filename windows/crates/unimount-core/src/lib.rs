@@ -24,6 +24,7 @@ pub mod magic;
 pub mod models;
 pub mod mount;
 pub mod naming;
+pub mod security;
 pub mod superblock;
 pub mod win32_disk;
 
