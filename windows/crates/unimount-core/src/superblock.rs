@@ -209,6 +209,26 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         }
     }
 
+    // 10b. Linux Swap / Swap2 / Hibernate signatures at 4 KB page end (offset 4086..4096)
+    if buf0.len() >= 4096 {
+        let tail = &buf0[4086..4096];
+        if tail == b"SWAPSPACE2"
+            || tail == b"SWAP-SPACE"
+            || tail == b"S1SUSPEND\0"
+            || tail == b"S2SUSPEND\0"
+            || tail == b"ULSUSPEND\0"
+        {
+            return Some(SuperblockInfo {
+                fs: "linux_swap".to_string(),
+                label: None,
+                state: "clean".to_string(),
+                family: "swap".to_string(),
+                encrypted: false,
+                encryption_type: None,
+            });
+        }
+    }
+
     // 11. FAT32 / FAT16 / FAT12
     if buf0.len() >= 90 && &buf0[82..90] == b"FAT32   " {
         let label = cstr_from_slice(&buf0[71..82]);
@@ -405,6 +425,11 @@ mod tests {
         luks2[24..34].copy_from_slice(b"VAULT_ROOT");
         let sb_luks = inspect_superblock_reader(&mut Cursor::new(luks2)).unwrap();
         assert_eq!(sb_luks.label.as_deref(), Some("VAULT_ROOT"));
+
+        let mut swap2 = vec![0u8; 4096];
+        swap2[4086..4096].copy_from_slice(b"SWAPSPACE2");
+        let sb_swap = inspect_superblock_reader(&mut Cursor::new(swap2)).unwrap();
+        assert_eq!(sb_swap.fs, "linux_swap");
     }
 }
 

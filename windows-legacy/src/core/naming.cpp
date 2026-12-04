@@ -131,6 +131,13 @@ std::string classify_gpt_type_guid(const std::string& guid) {
     if (g == "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F") return "linux_swap";
     if (g == "516E7CB5-6ECF-11D6-8FF8-00022D09712B") return "freebsd_swap";
     if (g == "516E7FBA-6ECF-11D6-8FF8-00022D09712B") return "freebsd_boot";
+    if (g == "49F48D32-B10E-11DC-B99B-0019D1879648") return "netbsd_swap";
+    if (g == "6A87C46F-1DD2-11B2-99A6-080020736631") return "solaris_swap";
+    if (g == "21686148-6449-6E6F-744E-656564454649") return "bios_boot";
+    if (g == "5808C8AA-7E8F-42E0-85D2-E1E90434CFB3" ||
+        g == "AF9B60A0-1431-4F62-BC68-3311714A69AD") return "ms_ldm_meta";
+    if (g == "E75CAF8F-F680-4CEE-AFA3-B001E56EFC2D") return "ms_storage_spaces";
+    if (g == "FE3A2A5D-4F32-41A7-B725-ACCC3285A309") return "chromeos_kernel";
     if (g == "E3C9E316-0B5C-4DB8-817D-F92DF00215AE") return "ms_reserved";
     if (g == "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC") return "ms_recovery";
     if (g == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B") return "efi";
@@ -140,22 +147,55 @@ std::string classify_gpt_type_guid(const std::string& guid) {
 }
 
 bool is_ignored_gpt_type(const std::string& kind) {
-    return kind == "linux_swap" || kind == "freebsd_swap" ||
-           kind == "freebsd_boot" || kind == "ms_reserved";
+    return kind == "efi" || kind == "ms_reserved" || kind == "ms_recovery" ||
+           kind == "bios_boot" || kind == "linux_swap" || kind == "freebsd_swap" ||
+           kind == "freebsd_boot" || kind == "netbsd_swap" || kind == "solaris_swap" ||
+           kind == "ms_ldm_meta" || kind == "ms_storage_spaces" || kind == "chromeos_kernel";
+}
+
+bool is_ignored_mbr_type(uint8_t t) {
+    return t == 0x00 || t == 0x05 || t == 0x0F || t == 0x12 || t == 0x27 ||
+           t == 0x42 || t == 0x82 || t == 0x84 || t == 0x85 || t == 0xA0 ||
+           t == 0xB8 || t == 0xEE || t == 0xEF;
 }
 
 bool is_system_partition_kind(const std::string& kind,
                               const std::string& content_type,
                               const std::string& gpt_name,
                               const std::string& fs_label) {
-    if (kind == "efi" || kind == "ms_reserved" || kind == "ms_recovery") return true;
+    if (kind == "efi" || kind == "ms_reserved" || kind == "ms_recovery" || kind == "bios_boot") return true;
     std::string ct = to_lower(content_type);
     std::string gn = to_lower(gpt_name);
     std::string fl = to_lower(fs_label);
     if (ct.find("efi") != std::string::npos || ct.find("recovery") != std::string::npos ||
         ct.find("reserved") != std::string::npos) return true;
-    if (gn.find("efi") != std::string::npos || gn.find("recovery") != std::string::npos) return true;
+    if (gn.find("efi") != std::string::npos || gn.find("recovery") != std::string::npos ||
+        gn.find("microsoft reserved") != std::string::npos) return true;
     return fl == "efi" || fl == "system reserved" || fl == "recovery";
+}
+
+bool should_exclude_partition(uint64_t size_bytes,
+                              bool is_host_os,
+                              const std::string& gpt_kind,
+                              int mbr_type,
+                              const std::string& content_type,
+                              const std::string& gpt_name,
+                              const std::string& fs_label,
+                              const std::string& detected_fs) {
+    if (is_host_os) return false;
+    if (is_ignored_gpt_type(gpt_kind)) return true;
+    if (mbr_type >= 0 && is_ignored_mbr_type(static_cast<uint8_t>(mbr_type))) return true;
+    if (size_bytes < MIN_LISTABLE_SIZE_BYTES) return true;
+    std::string fs_low = to_lower(detected_fs);
+    if (fs_low.find("swap") != std::string::npos) return true;
+    if (is_system_partition_kind(gpt_kind, content_type, gpt_name, fs_label)) return true;
+    std::string ct = to_lower(content_type);
+    std::string gn = to_lower(gpt_name);
+    std::string fl = to_lower(fs_label);
+    auto has_swap_kw = [](const std::string& s) {
+        return s.find("swap") != std::string::npos || s.find("bios boot") != std::string::npos;
+    };
+    return has_swap_kw(ct) || has_swap_kw(gn) || has_swap_kw(fl);
 }
 
 } // namespace unimount

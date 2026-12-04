@@ -138,7 +138,21 @@ static void test_superblocks() {
     std::memcpy(fat16.data() + 54, "FAT16   ", 8);
     assert(inspect_superblock_bytes(fat16.data(), fat16.size(), nullptr, 0, sb));
     assert(sb.fs == "fat16" && sb.label == "LEGACY_FAT");
-    std::cout << "PASS superblock: ReFS & FAT16\n";
+
+    std::vector<uint8_t> swap2(4096, 0);
+    std::memcpy(swap2.data() + 4086, "SWAPSPACE2", 10);
+    assert(inspect_superblock_bytes(swap2.data(), swap2.size(), nullptr, 0, sb));
+    assert(sb.fs == "linux_swap");
+    std::cout << "PASS superblock: ReFS, FAT16 & Linux SWAPSPACE2\n";
+
+    uint64_t two_gb = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+    assert(should_exclude_partition(two_gb - 1, false, "ms_basic_data", 0x07, "Basic", "D", "D", "ntfs"));
+    assert(should_exclude_partition(4 * two_gb, false, "efi", -1, "EFI", "EFI", "EFI", "fat32"));
+    assert(should_exclude_partition(4 * two_gb, false, "ms_reserved", -1, "Microsoft Reserved", "", "", ""));
+    assert(should_exclude_partition(4 * two_gb, false, "linux_swap", 0x82, "Swap", "", "", "swap2"));
+    assert(should_exclude_partition(4 * two_gb, false, "unknown", 0xEE, "MBR", "", "", ""));
+    assert(!should_exclude_partition(two_gb, false, "linux_fs", 0x83, "Linux", "Kali", "KALI", "ext4"));
+    std::cout << "PASS partition index filters: 2GB min + Swap/Swap2/EFI/MBR/MSR exclusion\n";
 }
 
 static void test_naming_and_config() {

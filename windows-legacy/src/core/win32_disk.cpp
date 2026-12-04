@@ -265,8 +265,11 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
             auto it_vol = vol_map.find({d, off});
             VolMeta vm = (it_vol != vol_map.end()) ? it_vol->second : VolMeta{};
             bool mounted = !vm.mount_point.empty();
+            char os_dl_pre = get_host_os_drive_letter();
+            bool is_host_os = mounted && vm.mount_point.size() >= 2 && vm.mount_point[1] == ':' &&
+                              static_cast<char>(std::toupper(static_cast<unsigned char>(vm.mount_point[0]))) == os_dl_pre;
 
-            if (sz < MIN_LISTABLE_SIZE_BYTES && !mounted) continue;
+            if (sz < MIN_LISTABLE_SIZE_BYTES && !is_host_os) continue;
 
             PartitionInfo p;
             p.disk_number = d;
@@ -279,6 +282,7 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
             p.device_node = "\\\\.\\PhysicalDrive" + std::to_string(d);
 
             std::string gpt_kind = "unknown";
+            int mbr_type_val = -1;
             bool gpt_ro = false;
             if (pe.PartitionStyle == PARTITION_STYLE_GPT) {
                 p.gpt_uuid = format_guid(pe.Gpt.PartitionId);
@@ -289,7 +293,8 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                 p.content_type = gpt_kind;
                 gpt_ro = (pe.Gpt.Attributes & (1ULL << 60)) != 0;
             } else if (pe.PartitionStyle == PARTITION_STYLE_MBR) {
-                if (pe.Mbr.PartitionType == 0) continue;
+                if (is_ignored_mbr_type(pe.Mbr.PartitionType)) continue;
+                mbr_type_val = static_cast<int>(pe.Mbr.PartitionType);
                 char idbuf[64];
                 std::snprintf(idbuf, sizeof(idbuf), "MBR-D%02u-P%02u-%08X",
                               d, pe.PartitionNumber, static_cast<unsigned>(off & 0xFFFFFFFFU));
@@ -297,7 +302,7 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                 char tbuf[32];
                 std::snprintf(tbuf, sizeof(tbuf), "MBR_0x%02X", pe.Mbr.PartitionType);
                 p.content_type = tbuf;
-                p.gpt_name = tbuf;
+                p.gpt_name = "";
             } else {
                 continue;
             }
@@ -340,6 +345,11 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
 
             p.fs_label = (has_sb && !sb.label.empty()) ? sb.label : vm.label;
 
+            if (should_exclude_partition(sz, is_host_os, gpt_kind, mbr_type_val,
+                                         p.content_type, p.gpt_name, p.fs_label, p.filesystem)) {
+                continue;
+            }
+
             auto rit = cfg.partition_rules.find(p.gpt_uuid);
             if (rit != cfg.partition_rules.end()) {
                 p.rule = rit->second;
@@ -381,7 +391,10 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
             const VolMeta& vm = kv.second;
             uint64_t sz = (vm.extent_length > 0) ? vm.extent_length : vm.total_bytes;
             bool mounted = !vm.mount_point.empty();
-            if (sz < MIN_LISTABLE_SIZE_BYTES && !mounted) continue;
+            char os_dl_fb = get_host_os_drive_letter();
+            bool is_host_os_fb = mounted && vm.mount_point.size() >= 2 && vm.mount_point[1] == ':' &&
+                                 static_cast<char>(std::toupper(static_cast<unsigned char>(vm.mount_point[0]))) == os_dl_fb;
+            if (sz < MIN_LISTABLE_SIZE_BYTES && !is_host_os_fb) continue;
 
             uint32_t pnum = ++part_counter[d];
             PartitionInfo p;

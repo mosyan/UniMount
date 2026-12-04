@@ -14,7 +14,7 @@ namespace unimount {
 constexpr const char* VERSION = "1.0.0";
 constexpr int API_PORT = 19845;
 constexpr const char* SERVICE_NAME = "UniMountService";
-constexpr uint64_t MIN_LISTABLE_SIZE_BYTES = 64ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MIN_LISTABLE_SIZE_BYTES = 2ULL * 1024ULL * 1024ULL * 1024ULL; // 2 GB minimum
 
 struct MagicResult {
     std::string format;
@@ -145,10 +145,19 @@ std::string pick_available_drive_letter(const std::vector<char>& used,
                                         const std::string& preferred);
 std::string classify_gpt_type_guid(const std::string& guid);
 bool is_ignored_gpt_type(const std::string& kind);
+bool is_ignored_mbr_type(uint8_t mbr_type);
 bool is_system_partition_kind(const std::string& kind,
                               const std::string& content_type,
                               const std::string& gpt_name,
                               const std::string& fs_label);
+bool should_exclude_partition(uint64_t size_bytes,
+                              bool is_host_os,
+                              const std::string& gpt_kind,
+                              int mbr_type,
+                              const std::string& content_type,
+                              const std::string& gpt_name,
+                              const std::string& fs_label,
+                              const std::string& detected_fs);
 
 // Config, Logging & Storage
 std::string get_data_dir();

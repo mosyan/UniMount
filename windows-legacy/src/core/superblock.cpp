@@ -107,6 +107,16 @@ bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
             out = {"f2fs", "", "clean", "legacy_bridge", false, ""};
             return true;
         }
+        // 10b. Linux Swap / Swap2 / Hibernate signatures at offset 4086..4096
+        if (head_len >= 4096) {
+            if (std::memcmp(head + 4086, "SWAPSPACE2", 10) == 0 ||
+                std::memcmp(head + 4086, "SWAP-SPACE", 10) == 0 ||
+                std::memcmp(head + 4086, "S1SUSPEND\0", 10) == 0 ||
+                std::memcmp(head + 4086, "S2SUSPEND\0", 10) == 0) {
+                out = {"linux_swap", "", "clean", "swap", false, ""};
+                return true;
+            }
+        }
         // 11. FAT32 & FAT16/12
         if (head_len >= 90 && std::memcmp(head + 82, "FAT32   ", 8) == 0) {
             out = {"fat32", read_cstr(head + 71, 11), "clean", "native_windows", false, ""};

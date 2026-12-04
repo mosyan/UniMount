@@ -10,8 +10,9 @@ use crate::engines::{detect_engines, find_bin, is_elevated, is_process_running_p
 use crate::logging::{log, system_data_dir};
 use crate::models::{PartitionInfo, PartitionRule};
 use crate::naming::{
-    classify_gpt_type_guid, is_ignored_gpt_kind, is_system_partition, pick_available_drive_letter,
-    resolve_engine_badge, resolve_volume_name, GptPartitionKind, MIN_LISTABLE_SIZE_BYTES,
+    classify_gpt_type_guid, is_ignored_gpt_kind, is_ignored_mbr_type, is_system_partition,
+    pick_available_drive_letter, resolve_engine_badge, resolve_volume_name,
+    should_exclude_partition_from_index, GptPartitionKind, MIN_LISTABLE_SIZE_BYTES,
 };
 use crate::security::{extract_drive_root_letter, hidden_command};
 use crate::superblock::{inspect_superblock_reader, SuperblockInfo};
@@ -431,8 +432,8 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                     (Some(pid), Some(ptype), pname, is_ro)
                 } else if pe.PartitionStyle == PARTITION_STYLE_MBR {
                     let mbr = &pe.Anonymous.Mbr;
-                    // Skip empty entries, MBR Extended containers (0x05/0x0F/0x85), and Linux Swap (0x82)
-                    if matches!(mbr.PartitionType, 0x00 | 0x05 | 0x0F | 0x82 | 0x85) {
+                    // Skip empty entries, MBR Extended/Protective containers, EFI, Recovery/Reserved, and Swap
+                    if is_ignored_mbr_type(mbr.PartitionType) {
                         continue;
                     }
                     let synthetic_id =
@@ -967,10 +968,17 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
             .or(folder_mount)
             .unwrap_or_default();
         let is_mounted = !mount_point.is_empty();
+        let sys_letter = host_system_drive_letter();
+        let is_host_os = is_mounted && extract_drive_root_letter(&mount_point) == Some(sys_letter);
 
-        if size_bytes < MIN_LISTABLE_SIZE_BYTES && !is_mounted {
+        if size_bytes < MIN_LISTABLE_SIZE_BYTES && !is_host_os {
             continue;
         }
+
+        let mbr_type_byte = row
+            .part_type
+            .strip_prefix("MBR_0x")
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
 
         let raw_sb = row
             .offset
@@ -1050,6 +1058,19 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
             content_type.clone()
         };
 
+        if should_exclude_partition_from_index(
+            size_bytes,
+            is_host_os,
+            gpt_kind,
+            mbr_type_byte,
+            &content_type,
+            &gpt_name,
+            &fs_label,
+            &detected_fs,
+        ) {
+            continue;
+        }
+
         let rule = cfg
             .partition_rules
             .get(&gpt_uuid)
@@ -1099,9 +1120,6 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
         let bus = row.bus_type.to_lowercase();
         let internal = !matches!(bus.as_str(), "usb" | "sd" | "mmc");
         let sys_drive = host_system_drive_prefix();
-        let sys_letter = host_system_drive_letter();
-        // Exact drive-root match so folder-mounted partitions under C:\ProgramData\... are NEVER treated as C:\!
-        let is_host_os = is_mounted && extract_drive_root_letter(&mount_point) == Some(sys_letter);
         let display_name = if is_host_os && fs_label.is_empty() && rule.custom_name.is_empty() {
             format!("Windows_OS ({})", sys_drive)
         } else {
