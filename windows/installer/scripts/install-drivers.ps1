@@ -62,20 +62,43 @@ function Install-MsiFromUrl([string]$Url, [string]$Name, [string]$ExtraArgs = "/
 }
 
 # 1. Install WinFsp (MS-Signed Open-Source User-Mode Filesystem Framework - 0% WSL2)
-$winfspReady = (Test-Path "C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll") -or (Test-Path "C:\Program Files\WinFsp\bin\winfsp-x64.dll")
+function Test-WinFspInstalled {
+    return (Test-Path "C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll") -or (Test-Path "C:\Program Files\WinFsp\bin\winfsp-x64.dll")
+}
+
+$winfspReady = Test-WinFspInstalled
 if (-not $winfspReady) {
     $bundledWinfsp = Get-ChildItem -Path (Join-Path $AppRoot "vendor") -Filter "winfsp*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($bundledWinfsp) {
         Write-Host "[1/5] Installing bundled MS-signed WinFsp MSI..." -ForegroundColor Yellow
         Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($bundledWinfsp.FullName)`" /qn /norestart" -Wait -NoNewWindow
-    } elseif ($winget) {
-        Write-Host "[1/5] Installing WinFsp via WinGet..." -ForegroundColor Yellow
-        winget install --id WinFsp.WinFsp --exact --silent --accept-package-agreements --accept-source-agreements
-    } else {
-        Write-Host "[WARN] WinFsp not installed (System/headless context: run 'winget install WinFsp.WinFsp' in Admin terminal or download from https://winfsp.dev/rel/)." -ForegroundColor Yellow
+        $winfspReady = Test-WinFspInstalled
     }
-} else {
+    if (-not $winfspReady -and $winget) {
+        Write-Host "[1/5] Installing WinFsp via WinGet (machine scope)..." -ForegroundColor Yellow
+        & $winget install --id WinFsp.WinFsp --exact --silent --scope machine --accept-package-agreements --accept-source-agreements
+        Start-Sleep -Seconds 1
+        $winfspReady = Test-WinFspInstalled
+    }
+    if (-not $winfspReady) {
+        Write-Host "[1/5] Fetching official MS-signed WinFsp MSI from GitHub Releases..." -ForegroundColor Yellow
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/winfsp/winfsp/releases/latest" -Headers @{ "User-Agent" = "UniMount-Installer" } -TimeoutSec 20
+            $msiAsset = $rel.assets | Where-Object { $_.name -like "winfsp-*.msi" } | Select-Object -First 1
+            if ($msiAsset -and $msiAsset.browser_download_url) {
+                $null = Install-MsiFromUrl -Url $msiAsset.browser_download_url -Name $msiAsset.name
+                $winfspReady = Test-WinFspInstalled
+            }
+        } catch {
+            Write-Host "[WARN] Direct GitHub download for WinFsp failed: $_" -ForegroundColor Yellow
+        }
+    }
+}
+if ($winfspReady) {
     Write-Host "[OK] WinFsp (MS-Signed Non-WSL) is installed." -ForegroundColor Green
+} else {
+    Write-Host "[ERROR] WinFsp failed to install. Check internet connection or run 'winget install WinFsp.WinFsp'." -ForegroundColor Red
 }
 
 # 2. Universal Win10 / Win11 < 24H2 SSHFS-Win bridge (optional / auto-suggested on older builds)
@@ -143,3 +166,12 @@ if (Test-Path $ServiceBin) {
 } else {
     Write-Host "[WARN] unimountd.exe not found at $ServiceBin." -ForegroundColor Yellow
 }
+
+if (-not (Test-WinFspInstalled)) {
+    Write-Host "WinFsp installation incomplete; exiting with error code 1." -ForegroundColor Red
+    Start-Sleep -Seconds 2
+    exit 1
+}
+Write-Host "ALL DRIVER & SERVICE SETUP COMPLETED SUCCESSFULLY!" -ForegroundColor Green
+Start-Sleep -Seconds 1
+exit 0

@@ -34,6 +34,13 @@ use std::path::Path;
 pub fn handle_action(action: &str, payload: &Value) -> Value {
     match action {
         "status" => {
+            let force_eng = payload
+                .get("refresh_engines")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if force_eng {
+                invalidate_engine_caches();
+            }
             let daemon = detect_daemon_status();
             let cfg = load_config();
             json!({
@@ -45,12 +52,22 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 "timestamp": Utc::now().to_rfc3339(),
                 "config": cfg,
                 "mount_profile": cfg.global_settings.mount_profile,
-                "engines": detect_engines(false),
+                "engines": detect_engines(force_eng),
                 "partitions": scan_partitions(false),
                 "image_engines": detect_image_engines(),
                 "mounted_images": load_mounted_images(),
                 "recent_images": cfg.recent_images,
                 "recent_logs": read_recent_logs(80)
+            })
+        }
+
+        "refresh_engines" => {
+            invalidate_engine_caches();
+            let eng = detect_engines(true);
+            json!({
+                "success": true,
+                "engines": eng,
+                "image_engines": detect_image_engines()
             })
         }
 
@@ -392,36 +409,68 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
 
         "install_system" | "install_drivers" => {
             let script = project_root().join("scripts").join("install-drivers.ps1");
+            let include_opt = payload
+                .get("include_optional")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if script.exists() {
+                let mut ps_args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", script.display());
+                if include_opt {
+                    ps_args.push_str(" -IncludeOptionalTools");
+                }
                 if !is_elevated() && !running_in_session_zero() && cfg!(windows) {
-                    if launch_elevated_powershell(&format!(
-                        "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-                        script.display()
-                    )) {
-                        return json!({
-                            "success": true,
-                            "message": "Prompt UAC Administrator Windows dibuka untuk memasang Drivers & UniMountService."
-                        });
+                    match run_elevated_powershell_wait(&ps_args) {
+                        Ok(code) => {
+                            invalidate_engine_caches();
+                            let eng = detect_engines(true);
+                            let winfsp_ok = eng
+                                .pointer("/winfsp/installed")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            return json!({
+                                "success": code == 0 && winfsp_ok,
+                                "engines": eng,
+                                "message": if code == 0 && winfsp_ok {
+                                    "WinFsp & Drivers berhasil dipasang dan aktif!".to_string()
+                                } else {
+                                    format!("Installer selesai (kode {}), namun WinFsp belum terdeteksi. Cek koneksi internet atau pasang via `winget install WinFsp.WinFsp`.", code)
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            return json!({ "success": false, "message": e });
+                        }
                     }
                 }
-                match hidden_command("powershell.exe")
-                    .args([
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        &script.to_string_lossy(),
-                    ])
-                    .output()
-                {
+                let mut args_vec = vec![
+                    "-NoProfile".to_string(),
+                    "-ExecutionPolicy".to_string(),
+                    "Bypass".to_string(),
+                    "-File".to_string(),
+                    script.to_string_lossy().to_string(),
+                ];
+                if include_opt {
+                    args_vec.push("-IncludeOptionalTools".to_string());
+                }
+                match hidden_command("powershell.exe").args(&args_vec).output() {
                     Ok(o) => {
                         invalidate_engine_caches();
+                        let eng = detect_engines(true);
+                        let winfsp_ok = eng
+                            .pointer("/winfsp/installed")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let ok = o.status.success() && winfsp_ok;
+                        let err_msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
                         json!({
-                            "success": o.status.success(),
-                            "message": if o.status.success() {
+                            "success": ok,
+                            "engines": eng,
+                            "message": if ok {
                                 "Drivers (WinFsp / Non-WSL Stack) & UniMount Windows Service berhasil dipasang!".to_string()
+                            } else if !err_msg.is_empty() {
+                                err_msg
                             } else {
-                                String::from_utf8_lossy(&o.stderr).trim().to_string()
+                                "WinFsp belum terpasang (jalankan dari sesi Admin interaktif atau install `winget install WinFsp.WinFsp`).".to_string()
                             }
                         })
                     }
@@ -524,6 +573,51 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             "message": format!("Action tidak dikenal: {}", action)
         }),
     }
+}
+
+#[cfg(windows)]
+pub fn run_elevated_powershell_wait(args: &str) -> Result<u32, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    let to_wide = |s: &str| -> Vec<u16> {
+        let mut v: Vec<u16> = OsStr::new(s).encode_wide().collect();
+        v.push(0);
+        v
+    };
+    let verb = to_wide("runas");
+    let file = to_wide("powershell.exe");
+    let params = to_wide(args);
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = verb.as_ptr();
+    sei.lpFile = file.as_ptr();
+    sei.lpParameters = params.as_ptr();
+    sei.nShow = 1; // SW_SHOWNORMAL
+    unsafe {
+        if ShellExecuteExW(&mut sei) == 0 {
+            return Err("Prompt UAC dibatalkan atau gagal membuka PowerShell Administrator.".to_string());
+        }
+        if !sei.hProcess.is_null() {
+            WaitForSingleObject(sei.hProcess, INFINITE);
+            let mut exit_code: u32 = 1;
+            let _ = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+            CloseHandle(sei.hProcess);
+            Ok(exit_code)
+        } else {
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn run_elevated_powershell_wait(_args: &str) -> Result<u32, String> {
+    Err("Not supported on non-Windows hosts.".to_string())
 }
 
 #[cfg(windows)]

@@ -74,9 +74,61 @@ fn take_initial_file_arg(state: State<'_, InitialFileArg>) -> Option<String> {
 #[tauri::command]
 async fn api_call(app: AppHandle<Wry>, action: String, payload: Value) -> Result<Value, String> {
     let act_clone = action.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || call_daemon_api(&act_clone, payload, 90))
+    let res = if cfg!(windows) && (action == "install_system" || action == "install_drivers") {
+        tauri::async_runtime::spawn_blocking(move || {
+            let script = unimount_core::engines::project_root()
+                .join("scripts")
+                .join("install-drivers.ps1");
+            if !script.exists() {
+                return call_daemon_api(&act_clone, payload, 180);
+            }
+            let include_opt = payload
+                .get("include_optional")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut ps_args = format!(
+                "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                script.display()
+            );
+            if include_opt {
+                ps_args.push_str(" -IncludeOptionalTools");
+            }
+            match unimount_core::dispatcher::run_elevated_powershell_wait(&ps_args) {
+                Ok(code) => {
+                    unimount_core::engines::invalidate_engine_caches();
+                    let refreshed = call_daemon_api("refresh_engines", json!({}), 15);
+                    let winfsp_ok = refreshed
+                        .pointer("/engines/winfsp/installed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| {
+                            unimount_core::engines::detect_engines(true)
+                                .pointer("/winfsp/installed")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        });
+                    if code == 0 && winfsp_ok {
+                        json!({
+                            "success": true,
+                            "engines": refreshed.get("engines").cloned().unwrap_or(Value::Null),
+                            "message": "WinFsp & Drivers berhasil dipasang dan aktif!"
+                        })
+                    } else {
+                        json!({
+                            "success": false,
+                            "message": format!("Instalasi driver belum lengkap (exit {}). Pastikan internet aktif atau jalankan `winget install WinFsp.WinFsp` sebagai Administrator.", code)
+                        })
+                    }
+                }
+                Err(e) => json!({ "success": false, "message": e }),
+            }
+        })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+    } else {
+        tauri::async_runtime::spawn_blocking(move || call_daemon_api(&act_clone, payload, 90))
+            .await
+            .map_err(|e| e.to_string())?
+    };
 
     if (action == "open_explorer" || action == "open_finder")
         && res.get("delegated_to_client").and_then(|v| v.as_bool()) == Some(true)
