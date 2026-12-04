@@ -30,7 +30,7 @@ $DistDir = Join-Path $RepoRoot "dist"
 $TargetBin = Join-Path $WinDir "target\$RustTarget\release"
 
 Write-Host "=================================================================" -ForegroundColor Cyan
-Write-Host " UniMount Windows Native Build Pipeline (v$Version · $Arch · Strict Non-WSL)" -ForegroundColor Cyan
+Write-Host " UniMount Windows Native Build Pipeline (v$Version - $Arch - Strict Non-WSL)" -ForegroundColor Cyan
 Write-Host "=================================================================" -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
@@ -120,16 +120,23 @@ if (-not $SkipMsi) {
     $WixDir = Join-Path $WinDir "installer\wix"
     $WxsFile = Join-Path $WixDir "UniMount.wxs"
 
-    wix build $WxsFile `
-        -ext WixToolset.UI.wixext `
-        -arch $Arch `
-        -d ProductVersion=$Version `
-        -d BinDir=$TargetBin `
-        -d IconsDir=$WinIcons `
-        -d WixDir=$WixDir `
-        -d ScriptsDir=(Join-Path $WinDir "installer\scripts") `
-        -d CompletionsDir=(Join-Path $RepoRoot "completions") `
-        -o $MsiOut
+    $WixArgs = @(
+        "build", $WxsFile,
+        "-ext", "WixToolset.UI.wixext",
+        "-arch", $Arch,
+        "-d", "ProductVersion=$Version",
+        "-d", "BinDir=$TargetBin",
+        "-d", "IconsDir=$WinIcons",
+        "-d", "WixDir=$WixDir",
+        "-d", "ScriptsDir=$(Join-Path $WinDir 'installer\scripts')",
+        "-d", "CompletionsDir=$(Join-Path $RepoRoot 'completions')"
+    )
+    $WhpxVmCandidate = Join-Path $WinDir "whpx-vm\dist"
+    if (Test-Path (Join-Path $WhpxVmCandidate "initramfs.cpio.zst")) {
+        $WixArgs += @("-d", "WhpxVmDir=$WhpxVmCandidate")
+    }
+    $WixArgs += @("-o", $MsiOut)
+    & wix @WixArgs
 
     if ($LASTEXITCODE -ne 0) { throw "WiX MSI build failed!" }
 

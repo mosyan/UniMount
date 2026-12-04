@@ -1,9 +1,15 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Cleanly stops and removes UniMountService and temporary registry DriveIcons.
+    Cleanly stops WHPX VMs, UniMountService, and removes DriveIcons & temporary runtime artifacts.
 #>
 $ErrorActionPreference = "SilentlyContinue"
+
+Write-Host "Stopping active WHPX Micro-Linux VMs (flush & clean unmount)..." -ForegroundColor Yellow
+$bridgeScript = "C:\Program Files\UniMount\scripts\whpx-linux-bridge.ps1"
+if (Test-Path $bridgeScript) {
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $bridgeScript -Action unmount-all | Out-Null
+}
 
 Write-Host "Stopping UniMount UI & UniMountService..." -ForegroundColor Yellow
 Stop-Process -Name "UniMount" -Force
@@ -17,5 +23,24 @@ if (Test-Path $svcBin) {
     sc.exe delete UniMountService | Out-Null
 }
 
-Write-Host "[OK] UniMount Windows Service removed cleanly." -ForegroundColor Green
+# Clean up custom DriveIcons registry entries set by UniMount
+$driveIconsBase = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons"
+if (Test-Path $driveIconsBase) {
+    Get-ChildItem $driveIconsBase | ForEach-Object {
+        $defIcon = Join-Path $_.PSPath "DefaultIcon"
+        if (Test-Path $defIcon) {
+            $val = (Get-ItemProperty $defIcon).'(default)'
+            if ($val -and $val -like '*UniMount*') {
+                Remove-Item -Path $_.PSPath -Recurse -Force
+            }
+        }
+    }
+}
 
+# Clean up runtime secret tokens & transient logs
+$umData = Join-Path $env:ProgramData "UniMount"
+Remove-Item -Force (Join-Path $umData "api.token")
+Remove-Item -Recurse -Force (Join-Path $umData "whpx-vm\secrets")
+Remove-Item -Recurse -Force (Join-Path $umData "whpx-vm\qmp")
+
+Write-Host "[OK] UniMount Windows Service, WHPX Bridge & registry keys removed cleanly." -ForegroundColor Green
