@@ -64,19 +64,22 @@ jobs:
         run: |
           $cli = "windows/target/${{ matrix.target }}/release/unimount-cli.exe"
           & $cli version --json | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "CLI version --json failed ($LASTEXITCODE)" }
           & $cli about --json | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "CLI about --json failed ($LASTEXITCODE)" }
           $comp = & $cli completions powershell | Out-String
-          if (-not $comp.Contains("Register-ArgumentCompleter")) {
+          if ($LASTEXITCODE -ne 0 -or -not $comp.Contains("Register-ArgumentCompleter")) {
             throw "PowerShell completion output missing Register-ArgumentCompleter"
           }
-          & $cli nonexistent-cmd-xyz 2>$null
-          if ($LASTEXITCODE -ne 2) {
-            throw "Expected exit code 2 for invalid command, got $LASTEXITCODE"
+          $p1 = Start-Process -FilePath $cli -ArgumentList "nonexistent-cmd-xyz" -NoNewWindow -Wait -PassThru
+          if ($p1.ExitCode -ne 2) {
+            throw "Expected exit code 2 for invalid command, got $($p1.ExitCode)"
           }
-          & $cli mount 2>$null
-          if ($LASTEXITCODE -ne 2) {
-            throw "Expected exit code 2 for missing target, got $LASTEXITCODE"
+          $p2 = Start-Process -FilePath $cli -ArgumentList "mount" -NoNewWindow -Wait -PassThru
+          if ($p2.ExitCode -ne 2) {
+            throw "Expected exit code 2 for missing target, got $($p2.ExitCode)"
           }
+          $global:LASTEXITCODE = 0
           Write-Host "[PASS] All Windows (${{ matrix.arch }}) CLI checks passed!" -ForegroundColor Green
 
       - name: Upload Enterprise MSI & Checksums (${{ matrix.arch }})
@@ -84,6 +87,8 @@ jobs:
         with:
           name: UniMount-Windows-${{ matrix.arch }}-MSI
           path: |
-            dist/UniMount-1.0.0-${{ matrix.arch }}.msi
+            dist/UniMount-1.0.0-win-${{ matrix.arch }}.msi
+            dist/UniMount-Setup.exe
             dist/SHA256SUMS-windows.txt
+          if-no-files-found: warn
 
