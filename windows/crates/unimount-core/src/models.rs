@@ -1,0 +1,293 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UniMountConfig {
+    #[serde(default = "default_app_name")]
+    pub app_name: String,
+    #[serde(default = "default_version")]
+    pub version: String,
+    #[serde(default)]
+    pub global_settings: GlobalSettings,
+    #[serde(default)]
+    pub partition_rules: BTreeMap<String, PartitionRule>,
+    #[serde(default)]
+    pub recent_images: Vec<RecentImage>,
+}
+
+fn default_app_name() -> String {
+    "UniMount by Mosyans".to_string()
+}
+
+fn default_version() -> String {
+    crate::VERSION.to_string()
+}
+
+impl Default for UniMountConfig {
+    fn default() -> Self {
+        Self {
+            app_name: default_app_name(),
+            version: default_version(),
+            global_settings: GlobalSettings::default(),
+            partition_rules: BTreeMap::new(),
+            recent_images: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalSettings {
+    #[serde(default = "default_true")]
+    pub auto_mount_on_boot: bool,
+    #[serde(default = "default_true")]
+    pub safe_unmount_on_shutdown: bool,
+    #[serde(default)]
+    pub unmount_on_sleep: bool,
+    #[serde(default = "default_naming_mode")]
+    pub default_naming_mode: String,
+    #[serde(default = "default_rw")]
+    pub default_mount_mode: String,
+    #[serde(default = "default_true")]
+    pub safe_ro_fallback_on_dirty: bool,
+    #[serde(default = "default_true")]
+    pub anti_macos_junk: bool,
+    #[serde(default = "default_true")]
+    pub disable_spotlight_indexing: bool,
+    #[serde(default = "default_true")]
+    pub anti_windows_junk: bool,
+    #[serde(default = "default_true")]
+    pub warn_fast_startup: bool,
+    #[serde(default = "default_uid")]
+    pub default_linux_uid: u32,
+    #[serde(default = "default_uid")]
+    pub default_linux_gid: u32,
+    #[serde(default = "default_true")]
+    pub auto_import_zfs_pools: bool,
+    #[serde(default = "default_true")]
+    pub enable_whpx_linux_bridge: bool,
+    #[serde(default = "default_profile")]
+    pub mount_profile: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_naming_mode() -> String {
+    "auto_gparted".to_string()
+}
+fn default_rw() -> String {
+    "rw".to_string()
+}
+fn default_uid() -> u32 {
+    1000
+}
+fn default_profile() -> String {
+    "normal".to_string()
+}
+
+impl Default for GlobalSettings {
+    fn default() -> Self {
+        Self {
+            auto_mount_on_boot: true,
+            safe_unmount_on_shutdown: true,
+            unmount_on_sleep: false,
+            default_naming_mode: default_naming_mode(),
+            default_mount_mode: default_rw(),
+            safe_ro_fallback_on_dirty: true,
+            anti_macos_junk: true,
+            disable_spotlight_indexing: true,
+            anti_windows_junk: true,
+            warn_fast_startup: true,
+            default_linux_uid: 1000,
+            default_linux_gid: 1000,
+            auto_import_zfs_pools: true,
+            enable_whpx_linux_bridge: true,
+            mount_profile: default_profile(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartitionRule {
+    #[serde(default)]
+    pub gpt_uuid: String,
+    #[serde(default)]
+    pub filesystem: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_mount_boot: bool,
+    #[serde(default = "default_rw")]
+    pub mount_mode: String,
+    #[serde(default)]
+    pub auto_mount_policy: Option<String>,
+    #[serde(default = "default_naming_mode")]
+    pub naming_mode: String,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub drive_letter: Option<String>,
+    #[serde(default = "default_true")]
+    pub safe_ro_fallback: bool,
+    #[serde(default = "default_true")]
+    pub anti_macos_junk: bool,
+    #[serde(default = "default_true")]
+    pub disable_spotlight: bool,
+    #[serde(default)]
+    pub run_fsck_premount: bool,
+    #[serde(default = "default_uid")]
+    pub linux_uid: u32,
+    #[serde(default = "default_uid")]
+    pub linux_gid: u32,
+    #[serde(default = "default_icon")]
+    pub custom_icon: String,
+    #[serde(default)]
+    pub ignored: bool,
+    #[serde(default)]
+    pub write_blocker: bool,
+    #[serde(default)]
+    pub symlink_path: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_icon() -> String {
+    "auto".to_string()
+}
+
+impl PartitionRule {
+    pub fn default_for(gpt_uuid: &str, filesystem: &str) -> Self {
+        let is_linux_ext = matches!(filesystem, "ext4" | "ext3" | "ext2");
+        let auto_boot = matches!(
+            filesystem,
+            "ntfs" | "ext4" | "ext3" | "ext2" | "btrfs" | "zfs" | "ufs" | "exfat" | "fat32"
+        );
+        Self {
+            gpt_uuid: gpt_uuid.to_string(),
+            filesystem: filesystem.to_string(),
+            enabled: true,
+            auto_mount_boot: auto_boot,
+            mount_mode: "rw".to_string(),
+            auto_mount_policy: None,
+            naming_mode: "auto_gparted".to_string(),
+            custom_name: String::new(),
+            drive_letter: None,
+            safe_ro_fallback: true,
+            anti_macos_junk: true,
+            disable_spotlight: true,
+            run_fsck_premount: is_linux_ext,
+            linux_uid: 1000,
+            linux_gid: 1000,
+            custom_icon: "auto".to_string(),
+            ignored: false,
+            write_blocker: false,
+            symlink_path: String::new(),
+            notes: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartitionInfo {
+    /// Cross-platform disk partition identifier (e.g., `disk0p4` on Windows, `disk0s4` on macOS)
+    pub bsd_name: String,
+    /// Windows physical device path (`\\.\PhysicalDrive0` / `\\.\HarddiskVolume4`)
+    pub device_node: String,
+    /// Windows physical disk index (0, 1, ...)
+    pub disk_number: u32,
+    /// 1-based partition number on disk
+    pub partition_number: u32,
+    /// Windows Volume GUID path (`\\?\Volume{...}\`) if assigned by OS
+    #[serde(default)]
+    pub volume_guid_path: String,
+    pub gpt_uuid: String,
+    pub volume_uuid: String,
+    pub filesystem: String,
+    pub fs_label: String,
+    pub gpt_name: String,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub free_bytes: u64,
+    pub internal: bool,
+    pub mounted: bool,
+    pub mount_point: String,
+    pub read_write: bool,
+    pub read_only: bool,
+    pub driver: Option<String>,
+    pub engine_label: String,
+    pub smart_temp_c: Option<i32>,
+    pub smart_health: Option<String>,
+    pub is_system_partition: bool,
+    pub apple_ro_trap: bool,
+    pub superblock_state: String,
+    pub encrypted: bool,
+    pub encryption_type: Option<String>,
+    pub resolved_name: String,
+    pub target_mount_point: String,
+    pub naming_source: String,
+    pub rule: PartitionRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentImage {
+    pub file_path: String,
+    pub file_name: String,
+    pub format: String,
+    pub pinned: bool,
+    pub last_mounted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MountedImage {
+    pub id: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub format: String,
+    pub engine: String,
+    pub mount_point: String,
+    #[serde(default)]
+    pub dev_node: Option<String>,
+    #[serde(default)]
+    pub staging_dir: Option<String>,
+    pub mode: String,
+    #[serde(default)]
+    pub overlay: bool,
+    #[serde(default)]
+    pub overlay_path: Option<String>,
+    pub mounted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LockInfo {
+    pub pid: u32,
+    pub command: String,
+    pub user: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthResult {
+    pub healthy: bool,
+    #[serde(default)]
+    pub clean: bool,
+    #[serde(default)]
+    pub hibernated: bool,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default)]
+    pub requires_root: bool,
+    pub status: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkResult {
+    pub success: bool,
+    pub bsd_name: String,
+    pub mount_point: String,
+    pub seq_write_mbps: Option<f64>,
+    pub seq_read_mbps: Option<f64>,
+    pub read_only_test: bool,
+    pub message: String,
+}
+

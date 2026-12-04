@@ -1,0 +1,20 @@
+[package]
+name = "unimount-service"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "UniMount Privileged Windows Service (unimountd.exe) with PRESHUTDOWN Guard & Local HTTP API"
+
+[[bin]]
+name = "unimountd"
+path = "src/main.rs"
+
+[dependencies]
+unimount-core = { path = "../unimount-core" }
+serde_json.workspace = true
+tiny_http.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+

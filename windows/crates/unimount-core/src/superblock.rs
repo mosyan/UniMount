@@ -1,0 +1,320 @@
+//! Raw Superblock Inspector for Windows Physical Drives / Partitions
+//!
+//! Reads raw partition headers at offset 0..4096 and 65536..67584 to classify
+//! foreign OS filesystems and encryption containers without relying on Windows
+//! recognizing them:
+//! - BitLocker (`-FVE-FS-`), LUKS / LUKS2 (`LUKS\xBA\xBE`)
+//! - NTFS, exFAT, FAT32
+//! - EXT2 / EXT3 / EXT4 (including dirty/journal-replay flags and volume label)
+//! - Btrfs (`_BHRfS_M` + label), XFS (`XFSB` + label), F2FS
+//! - FreeBSD UFS2 (`0x19540119`), Haiku BFS (`BFS1` + label)
+//! - Apple APFS (`NXSB`) & HFS+ (`H+`/`HX`)
+
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Seek, SeekFrom};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SuperblockInfo {
+    pub fs: String,
+    pub label: Option<String>,
+    pub state: String,
+    pub family: String,
+    pub encrypted: bool,
+    pub encryption_type: Option<String>,
+}
+
+fn cstr_from_slice(bytes: &[u8]) -> Option<String> {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let s = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+/// Inspect raw bytes from a reader positioned at partition start (offset 0).
+pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<SuperblockInfo> {
+    let mut buf0 = vec![0u8; 4096];
+    let n0 = read_some(reader, &mut buf0)?;
+    buf0.truncate(n0);
+
+    // 1. BitLocker ("-FVE-FS-" at offset 3)
+    if buf0.len() >= 64 && &buf0[3..11] == b"-FVE-FS-" {
+        return Some(SuperblockInfo {
+            fs: "bitlocker".to_string(),
+            label: None,
+            state: "encrypted".to_string(),
+            family: "crypto".to_string(),
+            encrypted: true,
+            encryption_type: Some("bitlocker".to_string()),
+        });
+    }
+
+    // 2. Linux LUKS / LUKS2 ("LUKS\xBA\xBE" at offset 0)
+    if buf0.len() >= 256 && &buf0[0..6] == b"LUKS\xBA\xBE" {
+        let ver = u16::from_be_bytes([buf0[6], buf0[7]]);
+        let label = if ver == 1 && buf0.len() >= 200 {
+            cstr_from_slice(&buf0[168..200])
+        } else {
+            None
+        };
+        let fs_tag = if ver == 2 { "luks2" } else { "luks" };
+        return Some(SuperblockInfo {
+            fs: fs_tag.to_string(),
+            label,
+            state: "encrypted".to_string(),
+            family: "crypto".to_string(),
+            encrypted: true,
+            encryption_type: Some(fs_tag.to_string()),
+        });
+    }
+
+    // 3. XFS ("XFSB" at offset 0)
+    if buf0.len() >= 120 && &buf0[0..4] == b"XFSB" {
+        let label = cstr_from_slice(&buf0[108..120]);
+        return Some(SuperblockInfo {
+            fs: "xfs".to_string(),
+            label,
+            state: "clean".to_string(),
+            family: "whpx_bridge".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+
+    // 4. NTFS ("NTFS    " at offset 3)
+    if buf0.len() >= 64 && &buf0[3..11] == b"NTFS    " {
+        return Some(SuperblockInfo {
+            fs: "ntfs".to_string(),
+            label: None,
+            state: "clean".to_string(),
+            family: "native_windows".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+
+    // 5. exFAT ("EXFAT   " at offset 3)
+    if buf0.len() >= 64 && &buf0[3..11] == b"EXFAT   " {
+        return Some(SuperblockInfo {
+            fs: "exfat".to_string(),
+            label: None,
+            state: "clean".to_string(),
+            family: "native_windows".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+
+    // 6. Apple APFS ("NXSB" at offset 32)
+    if buf0.len() >= 64 && &buf0[32..36] == b"NXSB" {
+        return Some(SuperblockInfo {
+            fs: "apfs".to_string(),
+            label: None,
+            state: "clean".to_string(),
+            family: "winfsp_apfs".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+
+    // 7. Haiku / BeOS BFS ("BFS1" at offset 512 + 32 = 544)
+    if buf0.len() >= 600 {
+        let bfs_magic = u32::from_le_bytes([buf0[544], buf0[545], buf0[546], buf0[547]]);
+        if bfs_magic == 0x4246_5331 || bfs_magic == 0x3153_4642 {
+            let label = cstr_from_slice(&buf0[512..544]);
+            return Some(SuperblockInfo {
+                fs: "bfs".to_string(),
+                label,
+                state: "clean".to_string(),
+                family: "whpx_bridge".to_string(),
+                encrypted: false,
+                encryption_type: None,
+            });
+        }
+    }
+
+    // 8. EXT2 / EXT3 / EXT4 (magic 0xEF53 at offset 1024 + 0x38 = 1080)
+    if buf0.len() >= 1200 {
+        let ext_magic = u16::from_le_bytes([buf0[1080], buf0[1081]]);
+        if ext_magic == 0xEF53 {
+            let state_flag = u16::from_le_bytes([buf0[1082], buf0[1083]]);
+            let compat = u32::from_le_bytes([buf0[1116], buf0[1117], buf0[1118], buf0[1119]]);
+            let incompat = u32::from_le_bytes([buf0[1120], buf0[1121], buf0[1122], buf0[1123]]);
+            let label = cstr_from_slice(&buf0[1144..1160]);
+            let has_journal = (compat & 0x0004) != 0;
+            let is_ext4 = (incompat & 0x0040) != 0 || (incompat & 0x0080) != 0;
+            let needs_recovery = (incompat & 0x0004) != 0;
+            let fs_type = if is_ext4 {
+                "ext4"
+            } else if has_journal {
+                "ext3"
+            } else {
+                "ext2"
+            };
+            let st = if state_flag == 1 && !needs_recovery {
+                "clean"
+            } else if needs_recovery {
+                "needs_journal_replay"
+            } else {
+                "dirty"
+            };
+            return Some(SuperblockInfo {
+                fs: fs_type.to_string(),
+                label,
+                state: st.to_string(),
+                family: "winfsp_ext".to_string(),
+                encrypted: false,
+                encryption_type: None,
+            });
+        }
+    }
+
+    // 9. Apple HFS+ / HFSX ("H+" or "HX" at offset 1024)
+    if buf0.len() >= 1030 && (&buf0[1024..1026] == b"H+" || &buf0[1024..1026] == b"HX") {
+        return Some(SuperblockInfo {
+            fs: "hfs+".to_string(),
+            label: None,
+            state: "clean".to_string(),
+            family: "winfsp_hfs".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+
+    // 10. F2FS (magic 0xF2F52010 at offset 1024)
+    if buf0.len() >= 2048 {
+        let f2fs_magic = u32::from_le_bytes([buf0[1024], buf0[1025], buf0[1026], buf0[1027]]);
+        if f2fs_magic == 0xF2F5_2010 {
+            return Some(SuperblockInfo {
+                fs: "f2fs".to_string(),
+                label: None,
+                state: "clean".to_string(),
+                family: "whpx_bridge".to_string(),
+                encrypted: false,
+                encryption_type: None,
+            });
+        }
+    }
+
+    // 11. FAT32 / FAT16
+    if buf0.len() >= 90 && &buf0[82..90] == b"FAT32   " {
+        let label = cstr_from_slice(&buf0[71..82]);
+        return Some(SuperblockInfo {
+            fs: "fat32".to_string(),
+            label,
+            state: "clean".to_string(),
+            family: "native_windows".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+
+    // 12. Btrfs ("_BHRfS_M" at offset 0x10040 = 65600)
+    if reader.seek(SeekFrom::Start(65_536)).is_ok() {
+        let mut buf64 = vec![0u8; 2048];
+        if let Some(n64) = read_some(reader, &mut buf64) {
+            buf64.truncate(n64);
+            if buf64.len() >= 556 && &buf64[64..72] == b"_BHRfS_M" {
+                let label = cstr_from_slice(&buf64[299..555]);
+                return Some(SuperblockInfo {
+                    fs: "btrfs".to_string(),
+                    label,
+                    state: "clean".to_string(),
+                    family: "winbtrfs".to_string(),
+                    encrypted: false,
+                    encryption_type: None,
+                });
+            }
+            // 13. FreeBSD UFS2 (offset 65536 + 1372, magic 0x19540119)
+            if buf64.len() >= 1376 {
+                let ufs_magic =
+                    u32::from_le_bytes([buf64[1372], buf64[1373], buf64[1374], buf64[1375]]);
+                if ufs_magic == 0x1954_0119 {
+                    return Some(SuperblockInfo {
+                        fs: "ufs".to_string(),
+                        label: None,
+                        state: "clean".to_string(),
+                        family: "winfsp_ufs".to_string(),
+                        encrypted: false,
+                        encryption_type: None,
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn read_some<R: Read>(reader: &mut R, buf: &mut [u8]) -> Option<usize> {
+    let mut total = 0;
+    while total < buf.len() {
+        match reader.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    if total == 0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn test_superblock_ext4_with_label() {
+        let mut data = vec![0u8; 4096];
+        data[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());
+        data[1082..1084].copy_from_slice(&1u16.to_le_bytes()); // clean
+        data[1116..1120].copy_from_slice(&0x0004u32.to_le_bytes()); // journal
+        data[1120..1124].copy_from_slice(&0x0040u32.to_le_bytes()); // extents -> ext4
+        data[1144..1154].copy_from_slice(b"KALI_LINUX");
+
+        let mut cur = Cursor::new(data);
+        let sb = inspect_superblock_reader(&mut cur).unwrap();
+        assert_eq!(sb.fs, "ext4");
+        assert_eq!(sb.label.as_deref(), Some("KALI_LINUX"));
+        assert_eq!(sb.state, "clean");
+    }
+
+    #[test]
+    fn test_superblock_bitlocker_and_luks2() {
+        let mut bl = vec![0u8; 4096];
+        bl[3..11].copy_from_slice(b"-FVE-FS-");
+        let sb = inspect_superblock_reader(&mut Cursor::new(bl)).unwrap();
+        assert!(sb.encrypted);
+        assert_eq!(sb.fs, "bitlocker");
+
+        let mut luks = vec![0u8; 4096];
+        luks[0..6].copy_from_slice(b"LUKS\xBA\xBE");
+        luks[6..8].copy_from_slice(&2u16.to_be_bytes());
+        let sb2 = inspect_superblock_reader(&mut Cursor::new(luks)).unwrap();
+        assert!(sb2.encrypted);
+        assert_eq!(sb2.fs, "luks2");
+    }
+
+    #[test]
+    fn test_superblock_btrfs_and_ufs2() {
+        let mut btrfs = vec![0u8; 68_000];
+        btrfs[65_536 + 64..65_536 + 72].copy_from_slice(b"_BHRfS_M");
+        btrfs[65_536 + 299..65_536 + 310].copy_from_slice(b"ARCH_BTRFS\0");
+        let sb = inspect_superblock_reader(&mut Cursor::new(btrfs)).unwrap();
+        assert_eq!(sb.fs, "btrfs");
+        assert_eq!(sb.label.as_deref(), Some("ARCH_BTRFS"));
+
+        let mut ufs = vec![0u8; 68_000];
+        ufs[65_536 + 1372..65_536 + 1376].copy_from_slice(&0x1954_0119u32.to_le_bytes());
+        let sb2 = inspect_superblock_reader(&mut Cursor::new(ufs)).unwrap();
+        assert_eq!(sb2.fs, "ufs");
+    }
+}
+

@@ -1,0 +1,28 @@
+[package]
+name = "unimount-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "UniMount Native Windows Desktop App (Tauri v2 + Edge WebView2 + System Tray)"
+
+[lib]
+name = "unimount_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "UniMount"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+unimount-core = { path = "../unimount-core" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+

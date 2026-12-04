@@ -1,0 +1,160 @@
+//! Windows Service Control Manager (SCM) Integration with `PRESHUTDOWN` Multi-Boot Guard
+//!
+//! Registers `SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_PRESHUTDOWN`
+//! so Windows waits up to 45 seconds during Shutdown/Restart while UniMount flushes buffers
+//! and cleanly unmounts all foreign OS partitions & virtual images.
+
+#[cfg(windows)]
+pub mod scm {
+    use crate::http_api::run_http_server;
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use unimount_core::logging::log;
+    use unimount_core::mount::unmount_all_managed;
+    use unimount_core::{SERVICE_DISPLAY_NAME, SERVICE_NAME};
+    use windows_service::service::{
+        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
+        ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+    };
+    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    use windows_service::{define_windows_service, service_dispatcher};
+
+    define_windows_service!(ffi_service_main, unimount_service_main);
+
+    pub fn dispatch_service() -> Result<(), String> {
+        service_dispatcher::start(SERVICE_NAME, ffi_service_main)
+            .map_err(|e| format!("Failed starting Windows Service dispatcher: {}", e))
+    }
+
+    fn unimount_service_main(_arguments: Vec<OsString>) {
+        if let Err(e) = run_service() {
+            log("ERROR", &format!("[SCM] Service error: {}", e));
+        }
+    }
+
+    fn run_service() -> Result<(), String> {
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let shutdown_clone = Arc::clone(&shutdown_flag);
+        let guard_triggered = Arc::new(AtomicBool::new(false));
+        let guard_clone = Arc::clone(&guard_triggered);
+
+        let event_handler = move |control_event| -> ServiceControlHandlerResult {
+            match control_event {
+                ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
+                    let is_shutdown = matches!(
+                        control_event,
+                        ServiceControl::Shutdown | ServiceControl::Preshutdown
+                    );
+                    if !guard_clone.swap(true, Ordering::SeqCst) {
+                        log(
+                            "INFO",
+                            &format!(
+                                "[PRESHUTDOWN-GUARD] Menerima event {:?} dari Windows SCM!",
+                                control_event
+                            ),
+                        );
+                        let _ = unmount_all_managed(is_shutdown);
+                    }
+                    shutdown_clone.store(true, Ordering::SeqCst);
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            }
+        };
+
+        let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)
+            .map_err(|e| format!("Failed registering SCM handler: {}", e))?;
+
+        status_handle
+            .set_service_status(ServiceStatus {
+                service_type: ServiceType::OWN_PROCESS,
+                current_state: ServiceState::Running,
+                controls_accepted: ServiceControlAccept::STOP
+                    | ServiceControlAccept::SHUTDOWN
+                    | ServiceControlAccept::PRESHUTDOWN,
+                exit_code: ServiceExitCode::Win32(0),
+                checkpoint: 0,
+                wait_hint: Duration::default(),
+                process_id: None,
+            })
+            .map_err(|e| format!("Failed setting Running state: {}", e))?;
+
+        let server_res = run_http_server(Arc::clone(&shutdown_flag), true);
+
+        let _ = status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::StopPending,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 1,
+            wait_hint: Duration::from_secs(45),
+            process_id: None,
+        });
+
+        if !guard_triggered.swap(true, Ordering::SeqCst) {
+            let _ = unmount_all_managed(false);
+        }
+
+        let _ = status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::default(),
+            process_id: None,
+        });
+
+        server_res
+    }
+
+    pub fn install_windows_service() -> Result<(), String> {
+        let manager = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+        )
+        .map_err(|e| format!("Gagal membuka Windows SCM (jalankan sebagai Administrator): {}", e))?;
+
+        let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
+        let service_info = ServiceInfo {
+            name: OsString::from(SERVICE_NAME),
+            display_name: OsString::from(SERVICE_DISPLAY_NAME),
+            service_type: ServiceType::OWN_PROCESS,
+            start_type: ServiceStartType::AutoStart,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: exe_path,
+            launch_arguments: vec![OsString::from("--service")],
+            dependencies: vec![],
+            account_name: None, // LocalSystem
+            account_password: None,
+        };
+
+        let service = manager
+            .create_service(&service_info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
+            .map_err(|e| format!("Gagal mendaftarkan service {}: {}", SERVICE_NAME, e))?;
+
+        let _ = service.set_description(
+            "UniMount Universal Partition Mounter, Forensic 0-Bit Write-Blocker, and Safe Pre-Shutdown Multi-Boot Guard.",
+        );
+        let _ = service.start(&[OsString::from("--service")]);
+        Ok(())
+    }
+
+    pub fn uninstall_windows_service() -> Result<(), String> {
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .map_err(|e| format!("Gagal membuka Windows SCM: {}", e))?;
+        let service = manager
+            .open_service(SERVICE_NAME, ServiceAccess::STOP | ServiceAccess::DELETE)
+            .map_err(|e| format!("Service {} tidak ditemukan: {}", SERVICE_NAME, e))?;
+        let _ = service.stop();
+        service
+            .delete()
+            .map_err(|e| format!("Gagal menghapus service {}: {}", SERVICE_NAME, e))?;
+        Ok(())
+    }
+}
+
