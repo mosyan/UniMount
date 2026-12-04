@@ -13,8 +13,6 @@ version = "1.0.0"
 edition = "2021"
 authors = ["Mochamad Syaiful Anwar <mosyans@mosyans.web.id>"]
 license = "MIT"
-repository = "https://github.com/mosyans/UniMount"
-homepage = "https://mosyans.web.id"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

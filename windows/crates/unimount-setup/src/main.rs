@@ -662,10 +662,9 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         log_path.display()
     );
 
-    let mut reboot_required = false;
-    match run_msiexec_elevated(&msi_args) {
+    let reboot_required = match run_msiexec_elevated(&msi_args) {
         Ok(code @ (0 | 3010)) => {
-            reboot_required = code == 3010;
+            let req_reboot = code == 3010;
             emit_progress(
                 app,
                 ProgressEvent {
@@ -680,11 +679,12 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
                         "Core binaries & features [{}] deployed to {}{}",
                         addlocal,
                         install_dir,
-                        if reboot_required { " (reboot requested by MSI)" } else { "" }
+                        if req_reboot { " (reboot requested by MSI)" } else { "" }
                     )),
                     level: Some("ok".to_string()),
                 },
             );
+            req_reboot
         }
         Ok(1602) => {
             emit_progress(
@@ -740,7 +740,7 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
             );
             return json!({ "success": false, "message": e });
         }
-    }
+    };
 
     // Stage 3: Verify UniMountService PID & configure boot behavior
     let t3 = Instant::now();

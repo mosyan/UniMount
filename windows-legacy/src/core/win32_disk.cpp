@@ -166,6 +166,8 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
         std::string fs_name;
         std::string label;
         uint64_t free_bytes = 0;
+        uint64_t total_bytes = 0;
+        uint64_t extent_length = 0;
         bool read_only = false;
     };
     std::map<std::pair<uint32_t, uint64_t>, VolMeta> vol_map;
@@ -217,10 +219,14 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                     ULARGE_INTEGER avail{}, total{}, total_free{};
                     if (GetDiskFreeSpaceExW(vol_name, &avail, &total, &total_free)) {
                         vm.free_bytes = total_free.QuadPart;
+                        vm.total_bytes = total.QuadPart;
                     }
 
                     uint32_t dnum = ext->Extents[0].DiskNumber;
                     uint64_t off = static_cast<uint64_t>(ext->Extents[0].StartingOffset.QuadPart);
+                    if (ext->Extents[0].ExtentLength.QuadPart > 0) {
+                        vm.extent_length = static_cast<uint64_t>(ext->Extents[0].ExtentLength.QuadPart);
+                    }
                     vol_map[{dnum, off}] = vm;
                 }
                 CloseHandle(hVol);
@@ -362,6 +368,82 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                                         ? "Ext2Fsd"
                                         : (p.filesystem == "btrfs" ? "WinBtrfs" : "Classic"));
 
+            parts.push_back(p);
+        }
+    }
+
+    // Step 3: Non-elevated portable fallback from FindFirstVolumeW + IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS
+    if (parts.empty() && !vol_map.empty()) {
+        std::map<uint32_t, uint32_t> part_counter;
+        for (const auto& kv : vol_map) {
+            uint32_t d = kv.first.first;
+            uint64_t off = kv.first.second;
+            const VolMeta& vm = kv.second;
+            uint64_t sz = (vm.extent_length > 0) ? vm.extent_length : vm.total_bytes;
+            bool mounted = !vm.mount_point.empty();
+            if (sz < MIN_LISTABLE_SIZE_BYTES && !mounted) continue;
+
+            uint32_t pnum = ++part_counter[d];
+            PartitionInfo p;
+            p.disk_number = d;
+            p.partition_number = pnum;
+            p.offset_bytes = off;
+            p.size_bytes = sz;
+            p.free_bytes = vm.free_bytes;
+            p.volume_guid_path = vm.volume_guid;
+            p.bsd_name = "disk" + std::to_string(d) + "p" + std::to_string(pnum);
+            p.device_node = "\\\\.\\PhysicalDrive" + std::to_string(d);
+
+            std::string vg = vm.volume_guid;
+            size_t bpos = vg.find('{');
+            size_t epos = vg.find('}');
+            if (bpos != std::string::npos && epos != std::string::npos && epos > bpos + 1) {
+                std::string g = vg.substr(bpos + 1, epos - bpos - 1);
+                std::transform(g.begin(), g.end(), g.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::toupper(c));
+                });
+                p.gpt_uuid = g;
+            } else {
+                char idbuf[64];
+                std::snprintf(idbuf, sizeof(idbuf), "WINVOL-D%02u-P%02u-%08X",
+                              d, pnum, static_cast<unsigned>(off & 0xFFFFFFFFU));
+                p.gpt_uuid = idbuf;
+            }
+
+            std::string fs_win = vm.fs_name;
+            std::transform(fs_win.begin(), fs_win.end(), fs_win.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            p.filesystem = fs_win.empty() ? "unknown" : fs_win;
+            p.superblock_state = "clean";
+            p.fs_label = vm.label;
+
+            auto rit = cfg.partition_rules.find(p.gpt_uuid);
+            if (rit != cfg.partition_rules.end()) {
+                p.rule = rit->second;
+            } else {
+                p.rule.gpt_uuid = p.gpt_uuid;
+                p.rule.filesystem = p.filesystem;
+            }
+
+            resolve_volume_name(p.fs_label, p.gpt_name, p.filesystem, p.bsd_name,
+                                &p.rule, p.resolved_name, p.naming_source);
+
+            p.mounted = mounted;
+            p.mount_point = vm.mount_point;
+            char os_dl = get_host_os_drive_letter();
+            p.is_host_os_drive = mounted && vm.mount_point.size() >= 2 && vm.mount_point[1] == ':' &&
+                                 static_cast<char>(std::toupper(static_cast<unsigned char>(vm.mount_point[0]))) == os_dl;
+            p.read_only = mounted && !p.is_host_os_drive && (vm.read_only || p.rule.write_blocker);
+            p.read_write = mounted && !p.read_only;
+            p.target_mount_point = mounted ? vm.mount_point
+                                           : pick_available_drive_letter(used_letters, p.rule.drive_letter);
+            p.is_system_partition = p.is_host_os_drive;
+            p.engine_label = (p.filesystem == "ntfs" || p.filesystem == "fat32" || p.filesystem == "exfat" || p.filesystem == "refs")
+                                 ? "Native"
+                                 : (p.filesystem == "ext4" || p.filesystem == "ext3" || p.filesystem == "ext2"
+                                        ? "Ext2Fsd"
+                                        : (p.filesystem == "btrfs" ? "WinBtrfs" : "Classic"));
             parts.push_back(p);
         }
     }
