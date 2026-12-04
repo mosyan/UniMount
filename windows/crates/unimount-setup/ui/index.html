@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UniMount Setup</title>
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+  <div class="setup-shell">
+
+    <!-- Custom Frameless Titlebar + 4-Step Progress Rail -->
+    <header class="setup-header">
+      <div class="titlebar-row" data-tauri-drag-region>
+        <div class="brand-group" data-tauri-drag-region>
+          <img src="logo.png" alt="UniMount" class="brand-logo-sm" data-tauri-drag-region>
+          <span class="brand-title" data-tauri-drag-region>UniMount Setup</span>
+          <span class="status-pill" id="headerBadge" data-tauri-drag-region>
+            <span id="headerBadgeText">v1.0.0 x64</span>
+          </span>
+        </div>
+
+        <div class="window-controls">
+          <button type="button" class="win-btn" id="btnMinimize" onclick="minimizeWindow()" aria-label="Minimize window" title="Minimize">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button type="button" class="win-btn close" id="btnClose" onclick="closeWindow()" aria-label="Close window" title="Close">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <nav class="step-rail" aria-label="Installation steps">
+        <div class="step-pill active" id="rail-1">
+          <span class="step-num" id="rail-num-1">01</span>
+          <span>Welcome &amp; Preflight</span>
+        </div>
+        <div class="step-pill" id="rail-2">
+          <span class="step-num" id="rail-num-2">02</span>
+          <span>Components</span>
+        </div>
+        <div class="step-pill" id="rail-3">
+          <span class="step-num" id="rail-num-3">03</span>
+          <span>Installing</span>
+        </div>
+        <div class="step-pill" id="rail-4">
+          <span class="step-num" id="rail-num-4">04</span>
+          <span>Ready</span>
+        </div>
+      </nav>
+    </header>
+
+    <!-- Main Content -->
+    <main class="setup-main">
+
+      <!-- ================================================================
+           STEP 1: WELCOME & SYSTEM PREFLIGHT
+           ================================================================ -->
+      <section class="step-view active" id="step-1">
+        <div class="split-grid">
+          <div class="col-stack">
+            <div class="hero-row">
+              <img src="logo.png" alt="UniMount App Badge" class="hero-badge">
+              <div>
+                <h1 class="display-title">Mount any OS partition safely on Windows.</h1>
+                <p class="body-md">Full R/W access for NTFS, EXT4, Btrfs, UFS2, and ZFS with a privileged Multi-Boot Protection Service and 0-Bit Forensic Write-Blocker (Strict Non-WSL).</p>
+              </div>
+            </div>
+
+            <div class="col-stack-sm">
+              <span class="section-label">Choose Installation Profile</span>
+
+              <div class="preset-list" id="presetList">
+                <!-- Preset 1: Standard Workstation -->
+                <div role="button" tabindex="0" class="preset-card selected" data-preset="workstation" onclick="selectPreset('workstation')">
+                  <div class="preset-left">
+                    <span class="preset-icon blue">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7" cy="17" r="1"/><circle cx="11" cy="17" r="1"/></svg>
+                    </span>
+                    <div>
+                      <div class="preset-title-row">
+                        <span class="item-title">Standard Workstation</span>
+                        <span class="mini-badge primary">Recommended</span>
+                      </div>
+                      <p class="body-sm">GUI + CLI, Multi-Boot Protection Service, NTFS/EXT4/Btrfs/UFS2/ZFS, Smart Disk Doctor.</p>
+                    </div>
+                  </div>
+                  <span class="size-tag">24 MB</span>
+                </div>
+
+                <!-- Preset 2: Forensic Read-Only -->
+                <div role="button" tabindex="0" class="preset-card" data-preset="forensic" onclick="selectPreset('forensic')">
+                  <div class="preset-left">
+                    <span class="preset-icon crimson">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10 11V9a2 2 0 1 1 4 0v2"/></svg>
+                    </span>
+                    <div>
+                      <div class="preset-title-row">
+                        <span class="item-title">Forensic Read-Only</span>
+                        <span class="mini-badge crimson">0-Bit Lock</span>
+                      </div>
+                      <p class="body-sm">Enforces 0-Bit Write-Blocker, Magic-Bytes Image Inspector, and CoW Overlay by default.</p>
+                    </div>
+                  </div>
+                  <span class="size-tag">24 MB</span>
+                </div>
+
+                <!-- Preset 3: Developer CLI -->
+                <div role="button" tabindex="0" class="preset-card" data-preset="developer" onclick="selectPreset('developer')">
+                  <div class="preset-left">
+                    <span class="preset-icon cyan">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    </span>
+                    <div>
+                      <div class="preset-title-row">
+                        <span class="item-title">Developer CLI + PowerShell</span>
+                      </div>
+                      <p class="body-sm">Headless CLI binary (`unimount.exe`), System PATH, PowerShell autocomplete &amp; Service.</p>
+                    </div>
+                  </div>
+                  <span class="size-tag">12 MB</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Live System Preflight Telemetry -->
+          <aside class="elevated-card">
+            <div class="card-head">
+              <div class="card-head-left">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0037B0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                <h2 class="headline-md">System Preflight</h2>
+              </div>
+              <span class="status-pill success" id="preflightBadge">
+                <span class="dot"></span>
+                <span id="preflightBadgeText">Checking...</span>
+              </span>
+            </div>
+
+            <ul class="preflight-list">
+              <li class="preflight-item">
+                <div class="preflight-left">
+                  <svg class="check-ok" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                  <div>
+                    <div class="item-title" id="pfOsName">Windows 11</div>
+                    <div class="body-sm" id="pfOsDetail">Detecting OS build &amp; architecture...</div>
+                  </div>
+                </div>
+                <span class="mono tag-ok" id="pfOsStatus">OK</span>
+              </li>
+
+              <li class="preflight-item">
+                <div class="preflight-left">
+                  <svg class="check-ok" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                  <div>
+                    <div class="item-title">Windows Installer &amp; UAC</div>
+                    <div class="body-sm" id="pfMsiDetail">Embedded Enterprise MSI ready</div>
+                  </div>
+                </div>
+                <span class="mono tag-ok" id="pfMsiStatus">VALID</span>
+              </li>
+
+              <li class="preflight-item">
+                <div class="preflight-left">
+                  <svg class="check-ok" id="pfWinfspIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                  <div>
+                    <div class="item-title">WinFsp / Non-WSL Stack</div>
+                    <div class="body-sm" id="pfWinfspDetail">Checking WinFsp &amp; VirtDisk...</div>
+                  </div>
+                </div>
+                <span class="mono tag-ok" id="pfWinfspStatus">READY</span>
+              </li>
+
+              <li class="preflight-item">
+                <div class="preflight-left">
+                  <svg class="check-ok" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                  <div>
+                    <div class="item-title">Target Volume (C:\)</div>
+                    <div class="body-sm" id="pfDiskDetail">Checking available disk space...</div>
+                  </div>
+                </div>
+                <span class="mono tag-ok" id="pfDiskStatus">OK</span>
+              </li>
+            </ul>
+
+            <div class="card-foot-row">
+              <span class="body-sm">Embedded MSI SHA-256</span>
+              <code class="mono" id="pfSha256">computing...</code>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           STEP 2: COMPONENTS & PROTECTION
+           ================================================================ -->
+      <section class="step-view" id="step-2">
+        <div class="split-grid">
+          <div class="col-stack-sm">
+            <div>
+              <h1 class="headline-lg">Select Kernel Bridges &amp; Modules</h1>
+              <p class="body-sm" style="margin-top:3px;">Core Multi-Boot Protection Service is required; toggle optional components below.</p>
+            </div>
+
+            <div class="module-list">
+              <!-- Module 1: Required Core -->
+              <div class="module-row locked">
+                <div class="preset-left">
+                  <span class="preset-icon blue">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+                  </span>
+                  <div>
+                    <div class="preset-title-row">
+                      <span class="item-title">UniMount Core + Protection Service</span>
+                      <span class="mini-badge muted">Required</span>
+                    </div>
+                    <span class="body-sm">LocalSystem PRESHUTDOWN Guard, Win32 IOCTL scanner &amp; NTFS/exFAT/VirtDisk.</span>
+                  </div>
+                </div>
+                <span class="size-tag">8 MB</span>
+              </div>
+
+              <!-- Module 2: Desktop Control Center GUI -->
+              <div class="module-row" data-mod="gui" data-size="11" onclick="toggleModule('gui')">
+                <div class="preset-left">
+                  <span class="preset-icon crimson">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </span>
+                  <div>
+                    <div class="item-title">Desktop Control Center + 0-Bit Write-Blocker</div>
+                    <span class="body-sm">Tauri v2 WebView2 GUI, System Tray, CoW Overlay &amp; Smart Disk Doctor.</span>
+                  </div>
+                </div>
+                <div class="module-right">
+                  <span class="size-tag">11 MB</span>
+                  <button type="button" role="switch" aria-checked="true" id="sw-gui" class="switch-btn">
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Module 3: Crypto Unlock Engine -->
+              <div class="module-row" data-mod="crypto" data-size="2" onclick="toggleModule('crypto')">
+                <div class="preset-left">
+                  <span class="preset-icon cyan">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                  </span>
+                  <div>
+                    <div class="item-title">BitLocker / LUKS2 / VeraCrypt Unlock Engine</div>
+                    <span class="body-sm">Native manage-bde, VeraCrypt &amp; QEMU WHPX Micro-Linux crypto scripts.</span>
+                  </div>
+                </div>
+                <div class="module-right">
+                  <span class="size-tag">2 MB</span>
+                  <button type="button" role="switch" aria-checked="true" id="sw-crypto" class="switch-btn">
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Module 4: Official CLI & System PATH -->
+              <div class="module-row" data-mod="cli" data-size="3" onclick="toggleModule('cli')">
+                <div class="preset-left">
+                  <span class="preset-icon cyan">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                  </span>
+                  <div>
+                    <div class="item-title">Official CLI (unimount.exe) &amp; System PATH</div>
+                    <span class="body-sm">Adds bin\unimount.exe to System PATH with --json &amp; PowerShell completions.</span>
+                  </div>
+                </div>
+                <div class="module-right">
+                  <span class="size-tag">3 MB</span>
+                  <button type="button" role="switch" aria-checked="true" id="sw-cli" class="switch-btn">
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Destination & Policy -->
+          <aside class="elevated-card">
+            <div class="card-head">
+              <h2 class="headline-md">Destination &amp; Policy</h2>
+              <span class="mono tag-primary" id="totalFootprint">24 MB</span>
+            </div>
+
+            <div class="col-stack-sm">
+              <label for="installDirInput" class="section-label">Install Directory</label>
+              <div class="path-row">
+                <input id="installDirInput" type="text" class="path-input" value="C:\Program Files\UniMount">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnBrowseDir" onclick="browseInstallDir()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  <span>Browse</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="col-stack-sm">
+              <span class="section-label">Daemon &amp; Shell Integration</span>
+
+              <label class="policy-item">
+                <div>
+                  <div class="item-title">Start Protection Daemon at Boot</div>
+                  <div class="body-sm">Traps Windows PRESHUTDOWN &amp; prevents Fast Startup corruption</div>
+                </div>
+                <input type="checkbox" id="chkBootDaemon" checked>
+              </label>
+
+              <label class="policy-item">
+                <div>
+                  <div class="item-title">Explorer Context Menu</div>
+                  <div class="body-sm">Right-click .iso / .img / .vhdx / .qcow2 to mount with UniMount</div>
+                </div>
+                <input type="checkbox" id="chkContextMenu" checked>
+              </label>
+
+              <label class="policy-item">
+                <div>
+                  <div class="item-title">Enable Forensic 0-Bit Mode by Default</div>
+                  <div class="body-sm">Locks all mounted foreign partitions strictly Read-Only</div>
+                </div>
+                <input type="checkbox" id="chkForensicDefault">
+              </label>
+            </div>
+
+            <div class="card-foot-row">
+              <span class="body-sm">Space required on C:\</span>
+              <span class="mono" id="summaryFootprint">24 MB / checking...</span>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           STEP 3: INSTALLING & DRIVER VERIFICATION
+           ================================================================ -->
+      <section class="step-view" id="step-3">
+        <div class="error-banner" id="installErrorBanner"></div>
+
+        <div class="progress-head">
+          <div>
+            <h1 class="headline-lg" id="installHeadline">Installing UniMount Windows Native...</h1>
+            <p class="body-md" id="installSubtext">Verifying embedded Enterprise MSI integrity &amp; configuring Windows Service.</p>
+          </div>
+          <div class="progress-meta">
+            <span class="progress-pct" id="progressPct">0%</span>
+            <span class="mono tag-muted" id="progressEta">starting...</span>
+          </div>
+        </div>
+
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+
+        <div class="split-grid-install">
+          <!-- Left: 4-Stage Pipeline Stepper -->
+          <div class="col-stack-sm">
+            <span class="section-label">Installation Pipeline</span>
+            <div class="stage-list">
+              <div class="stage-card" id="stage-1">
+                <div class="preflight-left">
+                  <span id="stage-icon-1" class="check-info">●</span>
+                  <div>
+                    <div class="item-title">Verify &amp; Extract Enterprise MSI</div>
+                    <div class="body-sm" id="stage-desc-1">Checking SHA-256 checksum &amp; unpacking</div>
+                  </div>
+                </div>
+                <span class="mono tag-muted" id="stage-tag-1">WAIT</span>
+              </div>
+
+              <div class="stage-card" id="stage-2">
+                <div class="preflight-left">
+                  <span id="stage-icon-2" class="check-info">●</span>
+                  <div>
+                    <div class="item-title">Install Core Binaries &amp; Shell</div>
+                    <div class="body-sm" id="stage-desc-2">Deploying UniMount.exe, Service &amp; Explorer menus</div>
+                  </div>
+                </div>
+                <span class="mono tag-muted" id="stage-tag-2">WAIT</span>
+              </div>
+
+              <div class="stage-card" id="stage-3">
+                <div class="preflight-left">
+                  <span id="stage-icon-3" class="check-info">●</span>
+                  <div>
+                    <div class="item-title">Start Protection Daemon</div>
+                    <div class="body-sm" id="stage-desc-3">Binding LocalSystem PRESHUTDOWN &amp; 256-bit API</div>
+                  </div>
+                </div>
+                <span class="mono tag-muted" id="stage-tag-3">WAIT</span>
+              </div>
+
+              <div class="stage-card" id="stage-4">
+                <div class="preflight-left">
+                  <span id="stage-icon-4" class="check-info">●</span>
+                  <div>
+                    <div class="item-title">Apply Profile &amp; Verify CLI</div>
+                    <div class="body-sm" id="stage-desc-4">Writing policy &amp; checking bin\unimount.exe</div>
+                  </div>
+                </div>
+                <span class="mono tag-muted" id="stage-tag-4">WAIT</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Live Dark Verification Stream + Spotlight -->
+          <div class="col-stack">
+            <div class="col-stack-sm">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span class="section-label">Live Verification Stream</span>
+                <span class="mono" style="color:var(--secondary);">unimount-setup.log</span>
+              </div>
+              <div class="terminal-box" id="liveLogStream"></div>
+            </div>
+
+            <article class="spotlight-card">
+              <div class="spotlight-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10 11V9a2 2 0 1 1 4 0v2"/></svg>
+              </div>
+              <div>
+                <div class="preset-title-row">
+                  <span class="item-title">0-Bit Forensic Write-Blocker + CoW Overlay</span>
+                  <span class="mini-badge crimson">0-Bit Lock</span>
+                </div>
+                <p class="body-sm">Inspect Linux, FreeBSD, or foreign Windows drives without altering a single byte on disk. Need temporary edits? Enable Copy-on-Write Overlay to safely discard or commit later.</p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           STEP 4: SETUP COMPLETE & QUICK LAUNCH
+           ================================================================ -->
+      <section class="step-view" id="step-4">
+        <div class="split-grid">
+          <div class="col-stack">
+            <div class="hero-row">
+              <img src="logo.png" alt="UniMount App Badge" class="hero-badge">
+              <div>
+                <h1 class="display-title">UniMount is ready for action.</h1>
+                <p class="body-md">All core binaries, CLI tools, and the Multi-Boot Protection Service are installed and verified — no Windows reboot required.</p>
+              </div>
+            </div>
+
+            <div class="col-stack-sm">
+              <span class="section-label">Post-Install Actions</span>
+
+              <div class="module-row" onclick="togglePost('launchGui')">
+                <div>
+                  <div class="item-title">Launch UniMount Control Center</div>
+                  <div class="body-sm">Open the Partition Mounter, Images Engine &amp; Smart Disk Doctor immediately.</div>
+                </div>
+                <button type="button" role="switch" aria-checked="true" id="sw-launchGui" class="switch-btn">
+                  <span class="switch-thumb"></span>
+                </button>
+              </div>
+
+              <div class="module-row" onclick="togglePost('openDocs')">
+                <div>
+                  <div class="item-title">Keep System Tray &amp; Multi-Boot Guard Active</div>
+                  <div class="body-sm">UniMountService monitors shutdowns and protects dual-boot drives automatically.</div>
+                </div>
+                <button type="button" role="switch" aria-checked="true" id="sw-openDocs" class="switch-btn">
+                  <span class="switch-thumb"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Verified Runtime & CLI Quick-Check -->
+          <aside class="elevated-card">
+            <div class="card-head">
+              <h2 class="headline-md">Verified Runtime</h2>
+              <span class="mono tag-ok">NO REBOOT</span>
+            </div>
+
+            <ul class="runtime-list">
+              <li class="runtime-row">
+                <span class="body-sm">Protection Service</span>
+                <span class="mono tag-ok" id="rtServiceStatus">ACTIVE</span>
+              </li>
+              <li class="runtime-row">
+                <span class="body-sm">Filesystems</span>
+                <span class="mono">NTFS · EXT4 · Btrfs · UFS2 · ZFS</span>
+              </li>
+              <li class="runtime-row">
+                <span class="body-sm">Install Path</span>
+                <span class="mono" id="rtInstallPath">C:\Program Files\UniMount</span>
+              </li>
+              <li class="runtime-row">
+                <span class="body-sm">Active Profile</span>
+                <span class="mono tag-primary" id="rtProfile">NORMAL</span>
+              </li>
+            </ul>
+
+            <div class="col-stack-sm" style="padding-top:10px;border-top:1px solid var(--outline-variant);">
+              <span class="section-label">CLI Quick-Check</span>
+              <div class="cli-snippet">
+                <code id="cliSnippetCode">unimount ls</code>
+                <button type="button" class="copy-btn" id="btnCopyCli" onclick="copyCliCommand()">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span id="copyBtnLabel">Copy</span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Anchored Bottom Action Bar (updates dynamically per step) -->
+    <footer class="setup-footer">
+      <div class="footer-left" id="footerLeft">
+        <button type="button" class="btn btn-tertiary" id="btnCancel" onclick="closeWindow()">Cancel Setup</button>
+        <span class="body-sm" id="footerHint">MIT Open Source · github.com/mosyans/UniMount</span>
+      </div>
+      <div class="footer-right" id="footerRight">
+        <button type="button" class="btn btn-primary" id="btnNext" onclick="goToStep(2)">
+          <span>Configure Components</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </button>
+      </div>
+    </footer>
+
+  </div>
+
+  <script src="setup.js"></script>
+</body>
+</html>
+
