@@ -699,6 +699,12 @@ html[data-theme="light"] .btn-danger-soft {
   border-color: rgba(16, 185, 129, 0.35);
 }
 
+.fs-crypto {
+  background: rgba(244, 63, 94, 0.12);
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
 .fs-other {
   background: var(--bg-hover);
   color: var(--text-secondary);
@@ -711,7 +717,9 @@ html[data-theme="light"] .fs-ufs { color: #b45309; }
 html[data-theme="light"] .fs-apfs,
 html[data-theme="light"] .fs-hfs,
 html[data-theme="light"] .fs-exfat,
-html[data-theme="light"] .fs-zfs { color: #047857; }
+html[data-theme="light"] .fs-zfs,
+html[data-theme="light"] .fs-btrfs { color: #047857; }
+html[data-theme="light"] .fs-crypto { color: #be123c; }
 
 .boot-pill {
   font-size: 10.5px;
@@ -793,7 +801,9 @@ html[data-theme="light"] .boot-pill.on {
 .storage-fill.fs-apfs,
 .storage-fill.fs-hfs,
 .storage-fill.fs-exfat,
-.storage-fill.fs-zfs { background: linear-gradient(90deg, #059669, #34d399); }
+.storage-fill.fs-zfs,
+.storage-fill.fs-btrfs { background: linear-gradient(90deg, #059669, #34d399); }
+.storage-fill.fs-crypto { background: linear-gradient(90deg, #e11d48, #fb7185); }
 .storage-fill.fs-other { background: var(--text-muted); }
 
 .storage-stats {
@@ -1713,8 +1723,8 @@ html[data-theme="light"] .write-blocker-row.active {
   padding: 10px 14px;
   margin-bottom: 14px;
   border-radius: 12px;
-  background: var(--card-bg, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
 .profile-switcher-label {
@@ -1746,6 +1756,15 @@ html[data-theme="light"] .write-blocker-row.active {
   background: rgba(99, 102, 241, 0.2);
   color: #a5b4fc;
   border-color: rgba(99, 102, 241, 0.65);
+}
+html[data-theme="light"] .profile-btn.active {
+  background: rgba(79, 70, 229, 0.14);
+  color: #4338ca;
+  border-color: rgba(79, 70, 229, 0.48);
+}
+html[data-theme="light"] .dirty-warning-strip {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
 }
 .engine-mini-badge,
 .smart-mini-badge {
@@ -1791,8 +1810,8 @@ html[data-theme="light"] .write-blocker-row.active {
   gap: 12px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--card-bg, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
 }
 .recent-img-row.pinned {
   border-color: rgba(99, 102, 241, 0.45);

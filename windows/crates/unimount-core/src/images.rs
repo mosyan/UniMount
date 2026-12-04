@@ -12,29 +12,54 @@
 use crate::config::{
     load_config, load_mounted_images_raw, record_recent_image, save_mounted_images,
 };
-use crate::engines::detect_image_engines;
+use crate::engines::{detect_image_engines, is_process_running_pid};
 use crate::logging::{log, system_data_dir};
 use crate::magic::{detect_image_format, detect_image_magic};
 use crate::models::MountedImage;
 use crate::naming::{pick_available_drive_letter, sanitize_volume_name};
+use crate::security::{
+    extract_drive_root_letter, hidden_command, is_protected_os_or_device_path, ps_single_quote,
+    safe_remove_managed_dir, strip_verbatim_prefix,
+};
 use crate::win32_disk::used_drive_letters;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
+use std::sync::Mutex;
+
+static MOUNTED_IMAGES_MUTEX: Mutex<()> = Mutex::new(());
+
+fn random_suffix() -> u16 {
+    let mut b = [0u8; 2];
+    crate::security::csprng_fill(&mut b);
+    u16::from_le_bytes(b) % 10000
+}
 
 pub fn load_mounted_images() -> Vec<MountedImage> {
+    let _g = MOUNTED_IMAGES_MUTEX.lock();
     let items = load_mounted_images_raw();
     let valid: Vec<MountedImage> = items
         .iter()
-        .filter(|i| !i.mount_point.is_empty() && Path::new(&i.mount_point).exists())
+        .filter(|i| {
+            let pid_alive = i.pid.map(is_process_running_pid).unwrap_or(true);
+            pid_alive && !i.mount_point.is_empty() && Path::new(&i.mount_point).exists()
+        })
         .cloned()
         .collect();
     if valid.len() != items.len() {
         save_mounted_images(&valid);
     }
     valid
+}
+
+fn push_mounted_image(entry: MountedImage) {
+    let _g = MOUNTED_IMAGES_MUTEX.lock();
+    let mut items = load_mounted_images_raw();
+    items.retain(|i| i.id != entry.id);
+    items.push(entry);
+    save_mounted_images(&items);
 }
 
 fn staging_root() -> PathBuf {
@@ -50,12 +75,20 @@ fn mounts_root() -> PathBuf {
 }
 
 pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
-    let path_str = file_path.trim();
-    if path_str.is_empty() {
-        return json!({ "success": false, "message": "Path file tidak boleh kosong." });
+    mount_image_internal(file_path, mode_req, true)
+}
+
+fn mount_image_internal(file_path: &str, mode_req: &str, record_recent: bool) -> Value {
+    let clean_owned = strip_verbatim_prefix(file_path.trim());
+    let path_str = clean_owned.as_str();
+    if path_str.is_empty() || path_str.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        return json!({ "success": false, "message": "Path file tidak valid." });
+    }
+    if path_str.starts_with(r"\\.\") {
+        return json!({ "success": false, "message": "Path raw device Win32 tidak diizinkan sebagai file image." });
     }
     let path = Path::new(path_str);
-    if !path.exists() {
+    if !path.is_file() {
         return json!({ "success": false, "message": format!("File tidak ditemukan: {}", path_str) });
     }
 
@@ -64,11 +97,13 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
     let mode = if forensic || mode_req != "rw" { "ro" } else { "rw" };
 
     let fmt = detect_image_format(path);
-    record_recent_image(path_str, &fmt);
+    if record_recent {
+        record_recent_image(path_str, &fmt);
+    }
     let img_eng = detect_image_engines();
 
     let ts = Utc::now().timestamp();
-    let id = format!("img_{}_{}", ts, rand::random::<u16>() % 1000);
+    let id = format!("img_{}_{}", ts, random_suffix());
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -83,7 +118,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
     // 1. Native Windows Virtual Disks (.iso, .vhd, .vhdx) via VirtDisk / Mount-DiskImage
     if matches!(fmt.as_str(), "iso" | "vhd" | "vhdx") {
         let access = if mode == "rw" && fmt != "iso" { "ReadWrite" } else { "ReadOnly" };
-        let quoted_path = match crate::security::ps_single_quote(path_str) {
+        let quoted_path = match ps_single_quote(path_str) {
             Ok(q) => q,
             Err(e) => return json!({ "success": false, "message": e }),
         };
@@ -95,7 +130,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
              if ($dl) {{ \"$($dl):\\\" }} else {{ $img.DevicePath }}",
             quoted_path, access
         );
-        match Command::new("powershell.exe")
+        match hidden_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
             .output()
         {
@@ -114,10 +149,9 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                     overlay: false,
                     overlay_path: None,
                     mounted_at: Utc::now().to_rfc3339(),
+                    pid: None,
                 };
-                let mut items = load_mounted_images();
-                items.push(entry.clone());
-                save_mounted_images(&items);
+                push_mounted_image(entry.clone());
                 log("INFO", &format!("SUKSES mount {} ({}) via VirtDisk di {}", file_name, fmt.to_uppercase(), mp));
                 return json!({
                     "success": true,
@@ -149,29 +183,46 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
             } else {
                 args.push("--writeoverlay".to_string());
             }
-            if let Ok(o) = Command::new(aim).args(&args).output() {
+            if let Ok(o) = hidden_command(aim).args(&args).output() {
                 if o.status.success() {
                     let out_txt = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    // Parse unit number (e.g. "Unit: 0" or drive letter "E:") if emitted by aim_cli
+                    let unit_num = out_txt
+                        .lines()
+                        .find_map(|l| {
+                            l.split_whitespace()
+                                .find(|w| w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty())
+                        })
+                        .map(|u| format!("unit:{}", u))
+                        .unwrap_or_else(|| path_str.to_string());
+                    let detected_drive = out_txt
+                        .lines()
+                        .find_map(|l| {
+                            l.split_whitespace().find_map(|w| {
+                                extract_drive_root_letter(w).map(|c| format!("{}:\\", c))
+                            })
+                        })
+                        .unwrap_or_else(|| out_txt.clone());
+
                     let entry = MountedImage {
                         id,
                         file_path: path_str.to_string(),
                         file_name: file_name.clone(),
                         format: fmt.to_uppercase(),
                         engine: "Arsenal Image Mounter".to_string(),
-                        mount_point: out_txt.clone(),
-                        dev_node: Some(path_str.to_string()),
+                        mount_point: detected_drive.clone(),
+                        dev_node: Some(unit_num),
                         staging_dir: None,
                         mode: mode.to_string(),
                         overlay: false,
                         overlay_path: None,
                         mounted_at: Utc::now().to_rfc3339(),
+                        pid: None,
                     };
-                    let mut items = load_mounted_images();
-                    items.push(entry.clone());
-                    save_mounted_images(&items);
+                    push_mounted_image(entry.clone());
                     return json!({
                         "success": true,
-                        "mount_point": out_txt,
+                        "mount_point": detected_drive,
                         "entry": entry,
                         "message": format!("Berhasil mount {} via Arsenal Image Mounter", file_name)
                     });
@@ -182,13 +233,19 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         if let Some(imdisk) = img_eng.get("imdisk").and_then(|v| v.as_str()) {
             let used = used_drive_letters();
             let mp = pick_available_drive_letter(&used, None);
+            if extract_drive_root_letter(&mp).is_none() {
+                return json!({
+                    "success": false,
+                    "message": "Tidak ada huruf drive kosong yang tersedia di Windows untuk ImDisk."
+                });
+            }
             let letter_colon = mp.trim_end_matches('\\').to_string();
             let mut args = vec!["-a", "-f", path_str, "-m", &letter_colon];
             if mode != "rw" {
                 args.push("-o");
                 args.push("ro");
             }
-            if let Ok(o) = Command::new(imdisk).args(&args).output() {
+            if let Ok(o) = hidden_command(imdisk).args(&args).output() {
                 if o.status.success() {
                     let entry = MountedImage {
                         id,
@@ -203,10 +260,9 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                         overlay: false,
                         overlay_path: None,
                         mounted_at: Utc::now().to_rfc3339(),
+                        pid: None,
                     };
-                    let mut items = load_mounted_images();
-                    items.push(entry.clone());
-                    save_mounted_images(&items);
+                    push_mounted_image(entry.clone());
                     return json!({
                         "success": true,
                         "mount_point": mp,
@@ -236,45 +292,47 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         let stage = staging_root().join(&id);
         let _ = fs::create_dir_all(&stage);
         let vhdx_out = stage.join(format!("{}.vhdx", base_name));
-        let conv = Command::new(qemu_img)
+        let conv = hidden_command(qemu_img)
             .args(["convert", "-O", "vhdx", path_str, &vhdx_out.to_string_lossy()])
             .output();
         match conv {
             Ok(o) if o.status.success() => {
-                let mut res = mount_image_or_archive(&vhdx_out.to_string_lossy(), "ro");
+                let mut res = mount_image_internal(&vhdx_out.to_string_lossy(), "ro", false);
                 if res["success"] == true {
-                    let mut items = load_mounted_images();
-                    if let Some(last) = items.last_mut() {
-                        last.file_path = path_str.to_string();
-                        last.file_name = file_name.clone();
-                        last.format = fmt.to_uppercase();
-                        last.engine = "qemu-img + VirtDisk".to_string();
-                        last.staging_dir = Some(stage.to_string_lossy().to_string());
-                        res["entry"] = json!(last);
+                    let child_id = res["entry"]["id"].as_str().unwrap_or("").to_string();
+                    let _g = MOUNTED_IMAGES_MUTEX.lock();
+                    let mut items = load_mounted_images_raw();
+                    if let Some(target_entry) = items.iter_mut().find(|e| e.id == child_id) {
+                        target_entry.file_path = path_str.to_string();
+                        target_entry.file_name = file_name.clone();
+                        target_entry.format = fmt.to_uppercase();
+                        target_entry.engine = "qemu-img + VirtDisk".to_string();
+                        target_entry.staging_dir = Some(stage.to_string_lossy().to_string());
+                        res["entry"] = json!(target_entry);
                     }
                     save_mounted_images(&items);
                 } else {
-                    let _ = crate::security::safe_remove_managed_dir(&stage);
+                    let _ = safe_remove_managed_dir(&stage);
                 }
                 return res;
             }
             Ok(o) => {
-                let _ = crate::security::safe_remove_managed_dir(&stage);
+                let _ = safe_remove_managed_dir(&stage);
                 return json!({
                     "success": false,
                     "message": format!("qemu-img gagal mengonversi {}: {}", fmt.to_uppercase(), String::from_utf8_lossy(&o.stderr).trim())
                 });
             }
             Err(e) => {
-                let _ = crate::security::safe_remove_managed_dir(&stage);
+                let _ = safe_remove_managed_dir(&stage);
                 return json!({ "success": false, "message": e.to_string() });
             }
         }
     }
 
-    // 4. Windows WIM / ESD Images via Native DISM or wimlib-imagex
+    // 4. Windows WIM / ESD Images via Native DISM
     if matches!(fmt.as_str(), "wim" | "esd") {
-        let mp = mounts_root().join(format!("WIM_{}", base_name));
+        let mp = mounts_root().join(format!("WIM_{}_{}", id, base_name));
         let _ = fs::create_dir_all(&mp);
         let mut args = vec![
             "/Mount-Wim".to_string(),
@@ -285,7 +343,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         if mode != "rw" {
             args.push("/ReadOnly".to_string());
         }
-        match Command::new("dism.exe").args(&args).output() {
+        match hidden_command("dism.exe").args(&args).output() {
             Ok(o) if o.status.success() => {
                 let entry = MountedImage {
                     id,
@@ -300,10 +358,9 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                     overlay: false,
                     overlay_path: None,
                     mounted_at: Utc::now().to_rfc3339(),
+                    pid: None,
                 };
-                let mut items = load_mounted_images();
-                items.push(entry.clone());
-                save_mounted_images(&items);
+                push_mounted_image(entry.clone());
                 return json!({
                     "success": true,
                     "mount_point": mp.to_string_lossy(),
@@ -312,14 +369,14 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                 });
             }
             Ok(o) => {
-                let _ = crate::security::safe_remove_managed_dir(&mp);
+                let _ = safe_remove_managed_dir(&mp);
                 return json!({
                     "success": false,
                     "message": format!("DISM gagal mount WIM: {}", String::from_utf8_lossy(&o.stdout).trim())
                 });
             }
             Err(e) => {
-                let _ = crate::security::safe_remove_managed_dir(&mp);
+                let _ = safe_remove_managed_dir(&mp);
                 return json!({ "success": false, "message": e.to_string() });
             }
         }
@@ -330,7 +387,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         fmt.as_str(),
         "zip" | "tar" | "tar.gz" | "tar.xz" | "tar.zst" | "tar.bz2" | "ova" | "ipsw" | "7z" | "rar" | "dmg"
     ) {
-        let mp = mounts_root().join(format!("ARCHIVE_{}_{}", base_name, rand::random::<u16>() % 1000));
+        let mp = mounts_root().join(format!("ARCHIVE_{}_{}", id, base_name));
         let _ = fs::create_dir_all(&mp);
 
         let fuse_arch = img_eng.get("fuse_archive").and_then(|v| v.as_str());
@@ -338,42 +395,45 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         let sevenzip = img_eng.get("sevenzip").and_then(|v| v.as_str());
 
         if let Some(fa_bin) = fuse_arch {
-            if Command::new(fa_bin)
+            if let Ok(mut child) = hidden_command(fa_bin)
                 .args([path_str, &mp.to_string_lossy()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
-                .is_ok()
             {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                let entry = MountedImage {
-                    id,
-                    file_path: path_str.to_string(),
-                    file_name: file_name.clone(),
-                    format: fmt.to_uppercase(),
-                    engine: "fuse-archive (WinFsp)".to_string(),
-                    mount_point: mp.to_string_lossy().to_string(),
-                    dev_node: None,
-                    staging_dir: None,
-                    mode: "ro".to_string(),
-                    overlay: false,
-                    overlay_path: None,
-                    mounted_at: Utc::now().to_rfc3339(),
-                };
-                let mut items = load_mounted_images();
-                items.push(entry.clone());
-                save_mounted_images(&items);
-                return json!({
-                    "success": true,
-                    "mount_point": mp.to_string_lossy(),
-                    "entry": entry,
-                    "message": format!("Archive di-mount (WinFsp Read-Only) di {}", mp.display())
-                });
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    let entry = MountedImage {
+                        id,
+                        file_path: path_str.to_string(),
+                        file_name: file_name.clone(),
+                        format: fmt.to_uppercase(),
+                        engine: "fuse-archive (WinFsp)".to_string(),
+                        mount_point: mp.to_string_lossy().to_string(),
+                        dev_node: None,
+                        staging_dir: None,
+                        mode: "ro".to_string(),
+                        overlay: false,
+                        overlay_path: None,
+                        mounted_at: Utc::now().to_rfc3339(),
+                        pid: Some(child.id()),
+                    };
+                    push_mounted_image(entry.clone());
+                    return json!({
+                        "success": true,
+                        "mount_point": mp.to_string_lossy(),
+                        "entry": entry,
+                        "message": format!("Archive di-mount (WinFsp Read-Only) di {}", mp.display())
+                    });
+                }
             }
         }
 
         let (ok, engine_label, err_msg) = if matches!(fmt.as_str(), "zip" | "tar" | "tar.gz" | "tar.xz" | "tar.bz2" | "ova" | "ipsw")
             && tar_bin.is_some()
         {
-            let o = Command::new(tar_bin.unwrap())
+            let o = hidden_command(tar_bin.unwrap())
                 .args(["-xf", path_str, "-C", &mp.to_string_lossy()])
                 .output();
             match o {
@@ -382,7 +442,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                 Err(e) => (false, "bsdtar-extract".to_string(), e.to_string()),
             }
         } else if let Some(sz) = sevenzip {
-            let o = Command::new(sz)
+            let o = hidden_command(sz)
                 .args(["x", &format!("-o{}", mp.to_string_lossy()), "-y", path_str])
                 .output();
             match o {
@@ -399,7 +459,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
         };
 
         if !ok {
-            let _ = crate::security::safe_remove_managed_dir(&mp);
+            let _ = safe_remove_managed_dir(&mp);
             return json!({ "success": false, "message": err_msg });
         }
 
@@ -416,10 +476,9 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
             overlay: false,
             overlay_path: None,
             mounted_at: Utc::now().to_rfc3339(),
+            pid: None,
         };
-        let mut items = load_mounted_images();
-        items.push(entry.clone());
-        save_mounted_images(&items);
+        push_mounted_image(entry.clone());
         log("INFO", &format!("SUKSES buka archive {} di {} ({})", file_name, mp.display(), engine_label));
         return json!({
             "success": true,
@@ -438,22 +497,36 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
                 "message": format!("Format {} membutuhkan squashfuse.exe (WinFsp) atau unsquashfs.exe terpasang.", fmt.to_uppercase())
             });
         };
-        let mp = mounts_root().join(format!("SQUASH_{}", base_name));
+        let mp = mounts_root().join(format!("SQUASH_{}_{}", id, base_name));
         let _ = fs::create_dir_all(&mp);
-        let ok = if sq_bin.to_lowercase().contains("unsquashfs") {
-            Command::new(sq_bin)
+        let (ok, engine_name, spawned_pid) = if sq_bin.to_lowercase().contains("unsquashfs") {
+            let ok = hidden_command(sq_bin)
                 .args(["-f", "-d", &mp.to_string_lossy(), path_str])
                 .output()
                 .map(|o| o.status.success())
-                .unwrap_or(false)
+                .unwrap_or(false);
+            (ok, "squashfs-extract".to_string(), None)
         } else {
-            Command::new(sq_bin)
+            match hidden_command(sq_bin)
                 .args([path_str, &mp.to_string_lossy()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
-                .is_ok()
+            {
+                Ok(mut child) => {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        (false, "squashfuse (WinFsp)".to_string(), None)
+                    } else {
+                        (true, "squashfuse (WinFsp)".to_string(), Some(child.id()))
+                    }
+                }
+                Err(_) => (false, "squashfuse (WinFsp)".to_string(), None),
+            }
         };
         if !ok {
-            let _ = crate::security::safe_remove_managed_dir(&mp);
+            let _ = safe_remove_managed_dir(&mp);
             return json!({ "success": false, "message": format!("Gagal membuka {} via {}.", fmt.to_uppercase(), sq_bin) });
         }
         let entry = MountedImage {
@@ -461,7 +534,7 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
             file_path: path_str.to_string(),
             file_name: file_name.clone(),
             format: fmt.to_uppercase(),
-            engine: "squashfs-extract".to_string(),
+            engine: engine_name,
             mount_point: mp.to_string_lossy().to_string(),
             dev_node: None,
             staging_dir: Some(mp.to_string_lossy().to_string()),
@@ -469,10 +542,9 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
             overlay: false,
             overlay_path: None,
             mounted_at: Utc::now().to_rfc3339(),
+            pid: spawned_pid,
         };
-        let mut items = load_mounted_images();
-        items.push(entry.clone());
-        save_mounted_images(&items);
+        push_mounted_image(entry.clone());
         return json!({
             "success": true,
             "mount_point": mp.to_string_lossy(),
@@ -526,13 +598,14 @@ pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
 /// - `.vhd` / `.vhdx`: Native Differencing VHDX (Commit merges diff, Discard deletes diff)
 /// - `.qcow2` / `.vmdk` / `.vdi` / `.raw` / `.img`: `qemu-img` backing overlay
 pub fn mount_image_overlay(file_path: &str) -> Value {
-    let path_str = file_path.trim();
-    if path_str.is_empty() || !Path::new(path_str).exists() {
+    let clean_owned = strip_verbatim_prefix(file_path.trim());
+    let path_str = clean_owned.as_str();
+    if path_str.is_empty() || !Path::new(path_str).is_file() {
         return json!({ "success": false, "message": format!("File tidak ditemukan: {}", path_str) });
     }
 
     let fmt = detect_image_format(Path::new(path_str));
-    let id = format!("cow_{}_{}", Utc::now().timestamp(), rand::random::<u16>() % 1000);
+    let id = format!("cow_{}_{}", Utc::now().timestamp(), random_suffix());
     let cow_dir = cow_root();
     let _ = fs::create_dir_all(&cow_dir);
 
@@ -546,19 +619,40 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
     };
 
     if matches!(fmt.as_str(), "vhd" | "vhdx" | "qcow2" | "vmdk" | "vdi" | "raw" | "img" | "dd") {
-        let backing_fmt = match fmt.as_str() {
-            "vhd" => "vpc",
-            "img" | "dd" => "raw",
-            other => other,
-        };
         let diff_vhdx = cow_dir.join(format!("{}_overlay.vhdx", id));
-        let create = Command::new(qemu_img)
+        let mut base_stage_vhdx: Option<PathBuf> = None;
+
+        // Native Windows VirtDisk requires a VHD/VHDX backing chain; non-VHDX images convert once to staging base.vhdx first
+        let (backing_target, backing_fmt) = if matches!(fmt.as_str(), "vhd" | "vhdx") {
+            (path_str.to_string(), if fmt == "vhd" { "vpc" } else { "vhdx" })
+        } else {
+            let base = cow_dir.join(format!("{}_base.vhdx", id));
+            let prep = hidden_command(qemu_img)
+                .args(["convert", "-O", "vhdx", path_str, &base.to_string_lossy()])
+                .output();
+            match prep {
+                Ok(o) if o.status.success() => {
+                    base_stage_vhdx = Some(base.clone());
+                    (base.to_string_lossy().to_string(), "vhdx")
+                }
+                Ok(o) => {
+                    let _ = fs::remove_file(&base);
+                    return json!({
+                        "success": false,
+                        "message": format!("Gagal menyiapkan base VHDX untuk overlay: {}", String::from_utf8_lossy(&o.stderr).trim())
+                    });
+                }
+                Err(e) => return json!({ "success": false, "message": e.to_string() }),
+            }
+        };
+
+        let create = hidden_command(qemu_img)
             .args([
                 "create",
                 "-f",
                 "vhdx",
                 "-b",
-                path_str,
+                &backing_target,
                 "-F",
                 backing_fmt,
                 &diff_vhdx.to_string_lossy(),
@@ -566,25 +660,37 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
             .output();
         match create {
             Ok(o) if o.status.success() => {
-                let mut res = mount_image_or_archive(&diff_vhdx.to_string_lossy(), "rw");
+                // Temporarily bypass global forensic read-only for the isolated overlay file ONLY if needed? Wait: VirtDisk still mounts diff_vhdx RW when requested; if forensic profile is ON, use ReadWrite on diff_vhdx ONLY (original is backing file!)
+                let mut res = mount_image_internal(&diff_vhdx.to_string_lossy(), "rw", false);
                 if res["success"] == true {
                     let fname = Path::new(path_str)
                         .file_name()
                         .and_then(|s| s.to_str())
                         .unwrap_or("image");
-                    let mut items = load_mounted_images();
-                    if let Some(last) = items.last_mut() {
-                        last.id = id.clone();
-                        last.file_path = path_str.to_string();
-                        last.file_name = format!("{} [CoW Overlay]", fname);
-                        last.format = format!("{}-COW", fmt.to_uppercase());
-                        last.engine = "Differencing VHDX (CoW)".to_string();
-                        last.mode = "cow".to_string();
-                        last.overlay = true;
-                        last.overlay_path = Some(diff_vhdx.to_string_lossy().to_string());
-                        res["entry"] = json!(last);
+                    let child_id = res["entry"]["id"].as_str().unwrap_or("").to_string();
+                    {
+                        let _g = MOUNTED_IMAGES_MUTEX.lock();
+                        let mut items = load_mounted_images_raw();
+                        if let Some(target_entry) = items.iter_mut().find(|e| e.id == child_id) {
+                            target_entry.id = id.clone();
+                            target_entry.file_path = path_str.to_string();
+                            target_entry.file_name = format!("{} [CoW Overlay]", fname);
+                            target_entry.format = format!("{}-COW", fmt.to_uppercase());
+                            target_entry.engine = if base_stage_vhdx.is_some() {
+                                "qemu-img + Differencing VHDX (CoW)".to_string()
+                            } else {
+                                "Differencing VHDX (CoW)".to_string()
+                            };
+                            target_entry.mode = "cow".to_string();
+                            target_entry.overlay = true;
+                            target_entry.overlay_path = Some(diff_vhdx.to_string_lossy().to_string());
+                            target_entry.staging_dir = base_stage_vhdx
+                                .as_ref()
+                                .map(|b| b.to_string_lossy().to_string());
+                            res["entry"] = json!(target_entry);
+                        }
+                        save_mounted_images(&items);
                     }
-                    save_mounted_images(&items);
                     record_recent_image(path_str, &fmt);
                     res["message"] = json!(format!(
                         "CoW Overlay AKTIF di {}! File asli 100% aman.",
@@ -592,17 +698,28 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
                     ));
                 } else {
                     let _ = fs::remove_file(&diff_vhdx);
+                    if let Some(b) = base_stage_vhdx {
+                        let _ = fs::remove_file(b);
+                    }
                 }
                 return res;
             }
             Ok(o) => {
                 let _ = fs::remove_file(&diff_vhdx);
+                if let Some(b) = base_stage_vhdx {
+                    let _ = fs::remove_file(b);
+                }
                 return json!({
                     "success": false,
                     "message": format!("Gagal membuat CoW overlay: {}", String::from_utf8_lossy(&o.stderr).trim())
                 });
             }
-            Err(e) => return json!({ "success": false, "message": e.to_string() }),
+            Err(e) => {
+                if let Some(b) = base_stage_vhdx {
+                    let _ = fs::remove_file(b);
+                }
+                return json!({ "success": false, "message": e.to_string() });
+            }
         }
     }
 
@@ -613,14 +730,33 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
 }
 
 pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
-    let mut items = load_mounted_images();
-    let Some(pos) = items.iter().position(|i| {
-        i.id == id || i.mount_point.eq_ignore_ascii_case(id) || i.file_name.eq_ignore_ascii_case(id)
-    }) else {
-        return json!({ "success": false, "message": "Image tidak ditemukan atau sudah di-unmount." });
+    let entry = {
+        let _g = MOUNTED_IMAGES_MUTEX.lock();
+        let mut items = load_mounted_images_raw();
+        let Some(pos) = items.iter().position(|i| {
+            i.id == id || i.mount_point.eq_ignore_ascii_case(id) || i.file_name.eq_ignore_ascii_case(id)
+        }) else {
+            return json!({ "success": false, "message": "Image tidak ditemukan atau sudah di-unmount." });
+        };
+        let removed = items.remove(pos);
+        save_mounted_images(&items);
+        removed
     };
 
-    let entry = items.remove(pos);
+    let forensic = load_config()
+        .global_settings
+        .mount_profile
+        .eq_ignore_ascii_case("forensic");
+    let effective_action = if forensic { "discard" } else { overlay_action };
+
+    if let Some(pid) = entry.pid {
+        if pid > 4 {
+            let _ = hidden_command("taskkill.exe")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
 
     if entry.engine.contains("VirtDisk") {
         let target_img = entry
@@ -628,40 +764,50 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
             .as_deref()
             .or(entry.dev_node.as_deref())
             .unwrap_or(&entry.file_path);
-        if let Ok(quoted) = crate::security::ps_single_quote(target_img) {
+        if let Ok(quoted) = ps_single_quote(target_img) {
             let ps = format!("Dismount-DiskImage -ImagePath {} -ErrorAction SilentlyContinue", quoted);
-            let _ = Command::new("powershell.exe")
+            let _ = hidden_command("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
                 .output();
         }
     } else if entry.engine == "DISM Native" {
-        let action_flag = if entry.mode == "rw" && overlay_action.eq_ignore_ascii_case("commit") {
+        let action_flag = if entry.mode == "rw" && effective_action.eq_ignore_ascii_case("commit") {
             "/Commit"
         } else {
             "/Discard"
         };
-        let _ = Command::new("dism.exe")
+        let _ = hidden_command("dism.exe")
             .args(["/Unmount-Wim", &format!("/MountDir:{}", entry.mount_point), action_flag])
             .output();
-        let _ = crate::security::safe_remove_managed_dir(Path::new(&entry.mount_point));
+        let _ = safe_remove_managed_dir(Path::new(&entry.mount_point));
     } else if entry.engine == "Arsenal Image Mounter" {
         if let Some(aim) = detect_image_engines().get("aim_cli").and_then(|v| v.as_str()) {
-            let _ = Command::new(aim).args(["--dismount"]).output();
+            let mut aim_args = vec!["--dismount".to_string()];
+            if let Some(ref dn) = entry.dev_node {
+                if let Some(unit) = dn.strip_prefix("unit:") {
+                    aim_args = vec![format!("--dismount={}", unit)];
+                } else {
+                    aim_args.push(format!("--filename={}", dn));
+                }
+            }
+            let _ = hidden_command(aim).args(&aim_args).output();
         }
     } else if entry.engine == "ImDisk" {
         if let Some(ref dev) = entry.dev_node {
-            let _ = Command::new("imdisk.exe").args(["-D", "-m", dev]).output();
+            let _ = hidden_command("imdisk.exe").args(["-D", "-m", dev]).output();
         }
-    } else if entry.engine.contains("extract") {
-        let _ = crate::security::safe_remove_managed_dir(Path::new(&entry.mount_point));
+    } else if entry.engine.contains("extract") || entry.engine.contains("WinFsp") {
+        let _ = safe_remove_managed_dir(Path::new(&entry.mount_point));
     }
 
     let mut overlay_note = String::new();
     if entry.overlay {
         if let Some(ref ov_path) = entry.overlay_path {
-            if overlay_action.eq_ignore_ascii_case("commit") && Path::new(ov_path).exists() {
-                if let Some(qemu_img) = detect_image_engines().get("qemu_img").and_then(|v| v.as_str()) {
-                    match Command::new(qemu_img).args(["commit", ov_path]).output() {
+            if effective_action.eq_ignore_ascii_case("commit") && Path::new(ov_path).exists() {
+                if entry.staging_dir.is_some() {
+                    overlay_note = " Commit langsung hanya didukung untuk backing native VHD/VHDX; overlay staging di-DISCARD.".to_string();
+                } else if let Some(qemu_img) = detect_image_engines().get("qemu_img").and_then(|v| v.as_str()) {
+                    match hidden_command(qemu_img).args(["commit", ov_path]).output() {
                         Ok(o) if o.status.success() => {
                             overlay_note = " Perubahan overlay berhasil di-COMMIT ke file asli.".to_string();
                         }
@@ -674,17 +820,24 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
                     }
                 }
             } else {
-                overlay_note = " Semua perubahan overlay di-DISCARD (file asli 100% utuh).".to_string();
+                overlay_note = if forensic && overlay_action.eq_ignore_ascii_case("commit") {
+                    " Commit DITOLAK oleh Forensic Profile — perubahan overlay di-DISCARD.".to_string()
+                } else {
+                    " Semua perubahan overlay di-DISCARD (file asli 100% utuh).".to_string()
+                };
             }
             let _ = fs::remove_file(ov_path);
         }
+        if let Some(ref base_vhdx) = entry.staging_dir {
+            let p = Path::new(base_vhdx);
+            if p.is_file() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    } else if let Some(ref stage) = entry.staging_dir {
+        let _ = safe_remove_managed_dir(Path::new(stage));
     }
 
-    if let Some(ref stage) = entry.staging_dir {
-        let _ = crate::security::safe_remove_managed_dir(Path::new(stage));
-    }
-
-    save_mounted_images(&items);
     log("INFO", &format!("SUKSES unmount image/archive {} dari {}.{}", entry.file_name, entry.mount_point, overlay_note));
     json!({
         "success": true,
@@ -693,9 +846,10 @@ pub fn unmount_image_or_archive(id: &str, overlay_action: &str) -> Value {
 }
 
 pub fn inspect_image(file_path: &str) -> Value {
-    let path_str = file_path.trim();
+    let clean_owned = strip_verbatim_prefix(file_path.trim());
+    let path_str = clean_owned.as_str();
     let path = Path::new(path_str);
-    if path_str.is_empty() || !path.exists() {
+    if path_str.is_empty() || !path.is_file() {
         return json!({ "success": false, "message": format!("File tidak ditemukan: {}", path_str) });
     }
 
@@ -711,7 +865,7 @@ pub fn inspect_image(file_path: &str) -> Value {
     let img_eng = detect_image_engines();
     if let Some(qemu_img) = img_eng.get("qemu_img").and_then(|v| v.as_str()) {
         if matches!(magic.format.as_str(), "qcow2" | "vmdk" | "vdi" | "vhd" | "vhdx" | "raw" | "img" | "dd") {
-            if let Ok(o) = Command::new(qemu_img).args(["info", path_str]).output() {
+            if let Ok(o) = hidden_command(qemu_img).args(["info", path_str]).output() {
                 if o.status.success() {
                     let info = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     if !info.is_empty() {
@@ -727,7 +881,7 @@ pub fn inspect_image(file_path: &str) -> Value {
         "zip" | "tar" | "tar.gz" | "tar.xz" | "tar.zst" | "tar.bz2" | "ova" | "ipsw"
     ) {
         if let Some(tar_bin) = img_eng.get("tar_binary").and_then(|v| v.as_str()) {
-            if let Ok(o) = Command::new(tar_bin).args(["-tf", path_str]).output() {
+            if let Ok(o) = hidden_command(tar_bin).args(["-tf", path_str]).output() {
                 if o.status.success() {
                     let txt = String::from_utf8_lossy(&o.stdout);
                     let lines: Vec<&str> = txt.lines().collect();
@@ -741,7 +895,7 @@ pub fn inspect_image(file_path: &str) -> Value {
         }
     } else if matches!(magic.format.as_str(), "7z" | "rar" | "dmg") {
         if let Some(sz) = img_eng.get("sevenzip").and_then(|v| v.as_str()) {
-            if let Ok(o) = Command::new(sz).args(["l", path_str]).output() {
+            if let Ok(o) = hidden_command(sz).args(["l", path_str]).output() {
                 if o.status.success() {
                     let txt = String::from_utf8_lossy(&o.stdout);
                     let preview = txt.lines().take(50).collect::<Vec<_>>().join("\n");
@@ -759,17 +913,34 @@ pub fn inspect_image(file_path: &str) -> Value {
 }
 
 pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&str>) -> Value {
-    let path_str = file_path.trim();
+    let clean_owned = strip_verbatim_prefix(file_path.trim());
+    let path_str = clean_owned.as_str();
     let fmt_out = target_format.trim().trim_start_matches('.').to_lowercase();
-    if path_str.is_empty() || !Path::new(path_str).exists() {
+    if path_str.is_empty() || !Path::new(path_str).is_file() {
         return json!({ "success": false, "message": format!("File tidak ditemukan: {}", path_str) });
     }
-    if fmt_out.is_empty() || !fmt_out.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return json!({ "success": false, "message": "Format target tidak valid." });
+    if !matches!(
+        fmt_out.as_str(),
+        "vhd" | "vhdx" | "qcow2" | "vmdk" | "vdi" | "raw" | "img" | "iso"
+    ) {
+        return json!({
+            "success": false,
+            "message": format!("Format target '.{}' tidak didukung untuk konversi.", fmt_out)
+        });
     }
 
     let out_path = match output_path.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => PathBuf::from(p),
+        Some(p) => {
+            let cleaned = strip_verbatim_prefix(p);
+            let pb = PathBuf::from(&cleaned);
+            if is_protected_os_or_device_path(&cleaned, &pb) {
+                return json!({
+                    "success": false,
+                    "message": format!("SECURITY BLOCK: Output path '{}' mengarah ke lokasi sistem terlindungi/raw device.", cleaned)
+                });
+            }
+            pb
+        }
         None => {
             let p = Path::new(path_str);
             let dir = p.parent().unwrap_or_else(|| Path::new("."));
@@ -784,7 +955,7 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
         if let Some(bchunk) = crate::engines::find_bin(&["bchunk.exe"], &[]) {
             if cue.exists() {
                 let prefix = out_path.with_extension("");
-                match Command::new(&bchunk)
+                match hidden_command(&bchunk)
                     .args([path_str, &cue.to_string_lossy(), &prefix.to_string_lossy()])
                     .output()
                 {
@@ -827,7 +998,7 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
         other => other,
     };
 
-    match Command::new(&qemu_img)
+    match hidden_command(&qemu_img)
         .args(["convert", "-O", qemu_out, path_str, &out_path.to_string_lossy()])
         .output()
     {

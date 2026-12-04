@@ -53,30 +53,37 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
         };
         let src_w = to_wide(&tmp_path);
         let dst_w = to_wide(path);
-        let ok = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok != 0 {
-            return Ok(());
+        for attempt in 0..4u32 {
+            let ok = unsafe {
+                MoveFileExW(
+                    src_w.as_ptr(),
+                    dst_w.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
         }
+        let err = std::io::Error::last_os_error();
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
-    if path.exists() {
-        let _ = fs::remove_file(path);
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        Ok(())
     }
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(e);
-    }
-    Ok(())
 }
 
-pub fn load_config() -> UniMountConfig {
-    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+fn load_config_unlocked() -> UniMountConfig {
     let sys = system_config_path();
     let usr = user_config_path();
 
@@ -97,8 +104,7 @@ pub fn load_config() -> UniMountConfig {
     }
 }
 
-pub fn save_config(cfg: &UniMountConfig) -> Result<(), String> {
-    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+fn save_config_unlocked(cfg: &UniMountConfig) -> Result<(), String> {
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     let sys = system_config_path();
     if atomic_write(&sys, &json).is_ok() {
@@ -109,6 +115,28 @@ pub fn save_config(cfg: &UniMountConfig) -> Result<(), String> {
     atomic_write(&user_config_path(), &json).map_err(|e| format!("Failed saving config: {}", e))?;
     log("INFO", "UniMount user configuration saved.");
     Ok(())
+}
+
+pub fn load_config() -> UniMountConfig {
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    load_config_unlocked()
+}
+
+pub fn save_config(cfg: &UniMountConfig) -> Result<(), String> {
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    save_config_unlocked(cfg)
+}
+
+/// Atomic Read-Modify-Write under `CONFIG_MUTEX` so concurrent API/CLI calls never lose updates.
+pub fn update_config<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce(&mut UniMountConfig) -> R,
+{
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = load_config_unlocked();
+    let res = f(&mut cfg);
+    save_config_unlocked(&cfg)?;
+    Ok(res)
 }
 
 pub fn load_mounted_images_raw() -> Vec<MountedImage> {
@@ -131,87 +159,85 @@ pub fn save_mounted_images(items: &[MountedImage]) {
 }
 
 pub fn record_recent_image(file_path: &str, format: &str) {
-    let mut cfg = load_config();
-    let existing_pinned = cfg
-        .recent_images
-        .iter()
-        .find(|i| i.file_path.eq_ignore_ascii_case(file_path))
-        .map(|i| i.pinned)
-        .unwrap_or(false);
+    let _ = update_config(|cfg| {
+        let existing_pinned = cfg
+            .recent_images
+            .iter()
+            .find(|i| i.file_path.eq_ignore_ascii_case(file_path))
+            .map(|i| i.pinned)
+            .unwrap_or(false);
 
-    cfg.recent_images
-        .retain(|i| !i.file_path.eq_ignore_ascii_case(file_path));
+        cfg.recent_images
+            .retain(|i| !i.file_path.eq_ignore_ascii_case(file_path));
 
-    let file_name = Path::new(file_path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file_path)
-        .to_string();
+        let file_name = Path::new(file_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(file_path)
+            .to_string();
 
-    cfg.recent_images.insert(
-        0,
-        RecentImage {
-            file_path: file_path.to_string(),
-            file_name,
-            format: format.to_uppercase(),
-            pinned: existing_pinned,
-            last_mounted_at: Utc::now().to_rfc3339(),
-        },
-    );
+        cfg.recent_images.insert(
+            0,
+            RecentImage {
+                file_path: file_path.to_string(),
+                file_name,
+                format: format.to_uppercase(),
+                pinned: existing_pinned,
+                last_mounted_at: Utc::now().to_rfc3339(),
+            },
+        );
 
-    let pinned: Vec<RecentImage> = cfg
-        .recent_images
-        .iter()
-        .filter(|i| i.pinned)
-        .cloned()
-        .collect();
-    let max_unpinned = 10usize.saturating_sub(pinned.len());
-    let unpinned: Vec<RecentImage> = cfg
-        .recent_images
-        .iter()
-        .filter(|i| !i.pinned)
-        .take(max_unpinned)
-        .cloned()
-        .collect();
+        let pinned: Vec<RecentImage> = cfg.recent_images.iter().filter(|i| i.pinned).cloned().collect();
+        let max_unpinned = 10usize.saturating_sub(pinned.len());
+        let unpinned: Vec<RecentImage> = cfg
+            .recent_images
+            .iter()
+            .filter(|i| !i.pinned)
+            .take(max_unpinned)
+            .cloned()
+            .collect();
 
-    cfg.recent_images = [pinned, unpinned].concat();
-    let _ = save_config(&cfg);
+        cfg.recent_images = [pinned, unpinned].concat();
+    });
 }
 
 pub fn toggle_pin_recent_image(file_path: &str) -> serde_json::Value {
-    let mut cfg = load_config();
-    let Some(item) = cfg
-        .recent_images
-        .iter_mut()
-        .find(|i| i.file_path.eq_ignore_ascii_case(file_path))
-    else {
-        return serde_json::json!({
-            "success": false,
-            "message": "Image tidak ditemukan di daftar Recent."
-        });
-    };
+    match update_config(|cfg| {
+        let Some(item) = cfg
+            .recent_images
+            .iter_mut()
+            .find(|i| i.file_path.eq_ignore_ascii_case(file_path))
+        else {
+            return Err(serde_json::json!({
+                "success": false,
+                "message": "Image tidak ditemukan di daftar Recent."
+            }));
+        };
 
-    item.pinned = !item.pinned;
-    let now_pinned = item.pinned;
-    let name = item.file_name.clone();
+        item.pinned = !item.pinned;
+        let now_pinned = item.pinned;
+        let name = item.file_name.clone();
 
-    let pinned: Vec<RecentImage> = cfg.recent_images.iter().filter(|i| i.pinned).cloned().collect();
-    let unpinned: Vec<RecentImage> = cfg.recent_images.iter().filter(|i| !i.pinned).cloned().collect();
-    cfg.recent_images = [pinned, unpinned].concat();
-    let _ = save_config(&cfg);
+        let pinned: Vec<RecentImage> = cfg.recent_images.iter().filter(|i| i.pinned).cloned().collect();
+        let unpinned: Vec<RecentImage> = cfg.recent_images.iter().filter(|i| !i.pinned).cloned().collect();
+        cfg.recent_images = [pinned, unpinned].concat();
 
-    serde_json::json!({
-        "success": true,
-        "pinned": now_pinned,
-        "message": if now_pinned { format!("{} di-pin!", name) } else { format!("{} di-unpin.", name) }
-    })
+        Ok(serde_json::json!({
+            "success": true,
+            "pinned": now_pinned,
+            "message": if now_pinned { format!("{} di-pin!", name) } else { format!("{} di-unpin.", name) }
+        }))
+    }) {
+        Ok(Ok(v)) | Ok(Err(v)) => v,
+        Err(e) => serde_json::json!({ "success": false, "message": e }),
+    }
 }
 
 pub fn remove_recent_image(file_path: &str) -> serde_json::Value {
-    let mut cfg = load_config();
-    cfg.recent_images
-        .retain(|i| !i.file_path.eq_ignore_ascii_case(file_path));
-    let _ = save_config(&cfg);
+    let _ = update_config(|cfg| {
+        cfg.recent_images
+            .retain(|i| !i.file_path.eq_ignore_ascii_case(file_path));
+    });
     serde_json::json!({
         "success": true,
         "message": "Item dihapus dari Recent Images."
@@ -219,9 +245,9 @@ pub fn remove_recent_image(file_path: &str) -> serde_json::Value {
 }
 
 pub fn clear_recent_images() -> serde_json::Value {
-    let mut cfg = load_config();
-    cfg.recent_images.retain(|i| i.pinned);
-    let _ = save_config(&cfg);
+    let _ = update_config(|cfg| {
+        cfg.recent_images.retain(|i| i.pinned);
+    });
     serde_json::json!({
         "success": true,
         "message": "Daftar Recent Images (unpinned) dibersihkan."
@@ -237,9 +263,11 @@ pub fn set_mount_profile(profile: &str) -> serde_json::Value {
         });
     }
 
-    let mut cfg = load_config();
-    cfg.global_settings.mount_profile = prof.clone();
-    let _ = save_config(&cfg);
+    if let Err(e) = update_config(|cfg| {
+        cfg.global_settings.mount_profile = prof.clone();
+    }) {
+        return serde_json::json!({ "success": false, "message": e });
+    }
     log("INFO", &format!("[PROFILE] Mount Profile diubah ke: {}", prof.to_uppercase()));
 
     let msg = match prof.as_str() {

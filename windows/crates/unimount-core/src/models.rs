@@ -155,6 +155,12 @@ fn default_icon() -> String {
     "auto".to_string()
 }
 
+impl Default for PartitionRule {
+    fn default() -> Self {
+        Self::default_for("", "")
+    }
+}
+
 impl PartitionRule {
     pub fn default_for(gpt_uuid: &str, filesystem: &str) -> Self {
         let is_linux_ext = matches!(filesystem, "ext4" | "ext3" | "ext2");
@@ -253,6 +259,8 @@ pub struct MountedImage {
     pub dev_node: Option<String>,
     #[serde(default)]
     pub staging_dir: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
     pub mode: String,
     #[serde(default)]
     pub overlay: bool,

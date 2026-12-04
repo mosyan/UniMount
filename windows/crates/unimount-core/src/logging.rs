@@ -10,6 +10,7 @@ const ROTATE_KEEP_BYTES: u64 = 65_536; // Keep last 64 KB on rotation
 const TAIL_CHUNK_BYTES: u64 = 32_768; // O(1) tail read buffer (last 32 KB)
 
 static LOG_MUTEX: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static CACHED_LOG_PATH: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
 
 pub fn system_data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("UNIMOUNT_DATA_DIR") {
@@ -45,17 +46,28 @@ pub fn user_log_path() -> PathBuf {
 }
 
 pub fn active_log_path() -> PathBuf {
+    if std::env::var_os("UNIMOUNT_DATA_DIR").is_none() {
+        if let Some(cached) = CACHED_LOG_PATH.get() {
+            return cached.clone();
+        }
+    }
     let sys = system_log_path();
     if let Some(parent) = sys.parent() {
-        if fs::create_dir_all(parent).is_ok() {
-            if OpenOptions::new().create(true).append(true).open(&sys).is_ok() {
-                return sys;
+        if fs::create_dir_all(parent).is_ok()
+            && OpenOptions::new().create(true).append(true).open(&sys).is_ok()
+        {
+            if std::env::var_os("UNIMOUNT_DATA_DIR").is_none() {
+                let _ = CACHED_LOG_PATH.set(sys.clone());
             }
+            return sys;
         }
     }
     let usr = user_log_path();
     if let Some(parent) = usr.parent() {
         let _ = fs::create_dir_all(parent);
+    }
+    if std::env::var_os("UNIMOUNT_DATA_DIR").is_none() {
+        let _ = CACHED_LOG_PATH.set(usr.clone());
     }
     usr
 }

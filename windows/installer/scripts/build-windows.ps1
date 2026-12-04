@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     UniMount Windows Native Build & WiX v4 Enterprise MSI Pipeline
@@ -116,7 +116,7 @@ if (-not $SkipMsi) {
     # Ensure WixToolset.UI.wixext is available
     wix extension add -g WixToolset.UI.wixext/5.0.0 2>$null | Out-Null
 
-    $MsiOut = Join-Path $DistDir "UniMount-$Version-$Arch.msi"
+    $MsiOut = Join-Path $DistDir "UniMount-$Version-win-$Arch.msi"
     $WixDir = Join-Path $WinDir "installer\wix"
     $WxsFile = Join-Path $WixDir "UniMount.wxs"
 
@@ -133,12 +133,35 @@ if (-not $SkipMsi) {
 
     if ($LASTEXITCODE -ne 0) { throw "WiX MSI build failed!" }
 
+    # Build UniMount-Setup.exe with verified compile-time SHA-256 MSI embedding
+    Write-Host "[5b/5] Building UniMount-Setup.exe (Tauri v2 Bootstrapper + Embedded Verified MSI)..." -ForegroundColor Yellow
+    $SetupManifest = Join-Path $WinDir "crates\unimount-setup\Cargo.toml"
+    $SetupExeOut = Join-Path $DistDir "UniMount-Setup.exe"
+    $env:UNIMOUNT_MSI_PATH = $MsiOut
+    cargo build --release --manifest-path $SetupManifest --target $RustTarget
+    if ($LASTEXITCODE -ne 0) { throw "UniMount-Setup build failed!" }
+    $BuiltSetupExe = Join-Path $WinDir "crates\unimount-setup\target\$RustTarget\release\UniMount-Setup.exe"
+    if (-not (Test-Path $BuiltSetupExe)) {
+        $BuiltSetupExe = Join-Path $WinDir "target\$RustTarget\release\UniMount-Setup.exe"
+    }
+    if (Test-Path $BuiltSetupExe) {
+        Copy-Item $BuiltSetupExe $SetupExeOut -Force
+    }
+
     $hash = (Get-FileHash -Algorithm SHA256 -Path $MsiOut).Hash.ToLower()
-    "$hash  $(Split-Path -Leaf $MsiOut)" | Set-Content (Join-Path $DistDir "SHA256SUMS-windows.txt") -Encoding UTF8
+    $lines = @("$hash  $(Split-Path -Leaf $MsiOut)")
+    if (Test-Path $SetupExeOut) {
+        $setupHash = (Get-FileHash -Algorithm SHA256 -Path $SetupExeOut).Hash.ToLower()
+        $lines += "$setupHash  $(Split-Path -Leaf $SetupExeOut)"
+    }
+    $lines | Set-Content (Join-Path $DistDir "SHA256SUMS-windows.txt") -Encoding UTF8
 
     Write-Host "=================================================================" -ForegroundColor Green
     Write-Host " SUCCESS! Enterprise MSI ready: $MsiOut" -ForegroundColor Green
-    Write-Host " SHA256: $hash" -ForegroundColor Green
+    if (Test-Path $SetupExeOut) {
+        Write-Host " SUCCESS! Modern Setup EXE ready: $SetupExeOut" -ForegroundColor Green
+    }
+    Write-Host " SHA256 (MSI): $hash" -ForegroundColor Green
     Write-Host "=================================================================" -ForegroundColor Green
 }
 

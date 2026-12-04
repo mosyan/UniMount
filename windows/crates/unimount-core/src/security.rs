@@ -8,26 +8,247 @@
 //!   `remove_dir_all` can NEVER delete outside `%ProgramData%\UniMount\{staging,mounts,cow}`.
 
 use crate::config::atomic_write;
-use crate::logging::system_data_dir;
+use crate::logging::{log, system_data_dir};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 pub fn api_token_path() -> PathBuf {
     system_data_dir().join("api.token")
 }
 
-/// Generate a fresh 256-bit random hex token and persist it to `%ProgramData%\UniMount\api.token`.
-pub fn generate_and_store_api_token() -> String {
-    let mut bytes = [0u8; 32];
-    for b in &mut bytes {
+/// Create a `std::process::Command` with `CREATE_NO_WINDOW` (`0x08000000`) on Windows
+/// so background utilities never flash console windows in GUI / Tray mode.
+pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+/// Scrub sensitive UTF-8 string bytes in memory before drop.
+pub fn zeroize_string(secret: &mut String) {
+    unsafe {
+        let bytes = secret.as_bytes_mut();
+        for b in bytes.iter_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+    secret.clear();
+}
+
+/// Fill a byte slice with cryptographically strong random bytes (`BCryptGenRandom` on Windows).
+pub fn csprng_fill(buf: &mut [u8]) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            return;
+        }
+    }
+    for b in buf.iter_mut() {
         *b = rand::random::<u8>();
     }
+}
+
+/// Harden NTFS DACL on `%ProgramData%\UniMount` (directory or `api.token`) so unprivileged
+/// non-admin users CANNOT write, tamper with `config.json` / `mounted_images.json`, or plant junctions,
+/// and only SYSTEM, Administrators, and interactive local desktop sessions can read `api.token`.
+pub fn apply_restrictive_system_dacl(target: &Path, is_secret_file: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{
+            GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            PROTECTED_DACL_SECURITY_INFORMATION,
+        };
+
+        // SY = SYSTEM, BA = Builtin Administrators, IU = Interactive User (Read/Execute only)
+        let sddl = if is_secret_file {
+            "D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;IU)"
+        } else {
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;IU)"
+        };
+
+        let to_wide = |s: &OsStr| -> Vec<u16> {
+            let mut v: Vec<u16> = s.encode_wide().collect();
+            v.push(0);
+            v
+        };
+        let sddl_w = to_wide(OsStr::new(sddl));
+        let path_w = to_wide(target.as_os_str());
+
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let mut sd_size: u32 = 0;
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                &mut sd_size,
+            ) == 0
+            {
+                return Err(format!(
+                    "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            let mut dacl_present = 0i32;
+            let mut dacl_defaulted = 0i32;
+            let mut p_dacl: *mut ACL = std::ptr::null_mut();
+            let got = GetSecurityDescriptorDacl(
+                sd,
+                &mut dacl_present,
+                &mut p_dacl,
+                &mut dacl_defaulted,
+            );
+            let res = if got != 0 && dacl_present != 0 {
+                SetNamedSecurityInfoW(
+                    path_w.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    p_dacl,
+                    std::ptr::null(),
+                )
+            } else {
+                1
+            };
+            LocalFree(sd);
+            if res != ERROR_SUCCESS {
+                return Err(format!("SetNamedSecurityInfoW failed with Win32 error {}", res));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, is_secret_file);
+    }
+    Ok(())
+}
+
+/// Generate a fresh 256-bit random hex token and persist it to `%ProgramData%\UniMount\api.token`.
+pub fn generate_and_store_api_token() -> String {
+    let data_dir = system_data_dir();
+    let _ = fs::create_dir_all(&data_dir);
+    if let Err(e) = apply_restrictive_system_dacl(&data_dir, false) {
+        log("WARN", &format!("[SECURITY] Failed hardening data dir ACL: {}", e));
+    }
+
+    let mut bytes = [0u8; 32];
+    csprng_fill(&mut bytes);
     let mut hex = String::with_capacity(64);
     for b in bytes {
         hex.push_str(&format!("{:02x}", b));
     }
-    let _ = atomic_write(&api_token_path(), &hex);
+    let tok_path = api_token_path();
+    if let Err(e) = atomic_write(&tok_path, &hex) {
+        log("ERROR", &format!("[SECURITY] Failed writing API token {}: {}", tok_path.display(), e));
+    } else if let Err(e) = apply_restrictive_system_dacl(&tok_path, true) {
+        log("WARN", &format!("[SECURITY] Failed hardening API token ACL: {}", e));
+    }
     hex
+}
+
+pub fn clear_api_token() {
+    let p = api_token_path();
+    if p.exists() {
+        let _ = fs::remove_file(p);
+    }
+}
+
+/// Extract an uppercase drive letter ONLY if `mp` is a genuine Windows drive root (`X:` or `X:\`),
+/// NEVER from a folder mount path like `C:\ProgramData\UniMount\mounts\disk1`!
+pub fn extract_drive_root_letter(mp: &str) -> Option<char> {
+    let trimmed = mp.trim().trim_end_matches(['\\', '/']);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some((bytes[0] as char).to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// Strip Windows verbatim `\\?\` prefix cleanly for external CLI tools while keeping UNC `\\server\share`.
+pub fn strip_verbatim_prefix(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        p.to_string()
+    }
+}
+
+/// Returns true if path targets raw Win32 devices (`\\.\`), UNC shares, OS folders, or drive roots.
+pub fn is_protected_os_or_device_path(raw: &str, p: &Path) -> bool {
+    let t = raw.trim();
+    if t.starts_with(r"\\.\") || t.starts_with(r"\\?\PhysicalDrive") || t.starts_with(r"\\") {
+        return true;
+    }
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return true;
+    }
+    if extract_drive_root_letter(t).is_some() {
+        return true;
+    }
+    let low = strip_verbatim_prefix(&p.to_string_lossy()).to_lowercase();
+    let protected_envs = ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"];
+    for var in protected_envs {
+        if let Ok(val) = std::env::var(var) {
+            let v_low = val.trim().trim_end_matches('\\').to_lowercase();
+            if !v_low.is_empty() && (low == v_low || low.starts_with(&format!("{}\\", v_low))) {
+                return true;
+            }
+        }
+    }
+    low.contains(r":\windows\") || low.ends_with(r":\windows") || low.contains(r":\program files")
+}
+
+/// Validate user-supplied NTFS Symlink / Junction Pin target path.
+pub fn validate_symlink_pin_path(raw: &str, expanded: &Path) -> Result<(), String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(());
+    }
+    if t.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        return Err("Symlink path contains disallowed control characters.".to_string());
+    }
+    if Path::new(t).components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Symlink path tidak boleh mengandung '..' traversal.".to_string());
+    }
+    if is_protected_os_or_device_path(t, expanded)
+        || is_protected_os_or_device_path(&expanded.to_string_lossy(), expanded)
+    {
+        return Err(format!(
+            "SECURITY BLOCK: Symlink pin tidak boleh mengarah ke folder sistem Windows, Program Files, ProgramData, UNC, atau drive root ({}).",
+            expanded.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Read the active daemon API token for authorized local CLI / Desktop App IPC.
@@ -169,6 +390,19 @@ mod tests {
         assert!(constant_time_eq("abcdef", "abcdef"));
         assert!(!constant_time_eq("abcdef", "abcdeg"));
         assert!(!constant_time_eq("abc", "abcd"));
+    }
+
+    #[test]
+    fn test_drive_root_letter_and_symlink_guard() {
+        assert_eq!(extract_drive_root_letter("C:\\"), Some('C'));
+        assert_eq!(extract_drive_root_letter("e:"), Some('E'));
+        assert_eq!(extract_drive_root_letter(r"C:\ProgramData\UniMount\mounts\disk1"), None);
+        assert_eq!(extract_drive_root_letter(r"\\server\share"), None);
+
+        assert!(validate_symlink_pin_path(r"C:\Windows\System32\evil", Path::new(r"C:\Windows\System32\evil")).is_err());
+        assert!(validate_symlink_pin_path(r"C:\Users\alice\..\Windows", Path::new(r"C:\Users\alice\..\Windows")).is_err());
+        assert!(validate_symlink_pin_path(r"\\attacker\share\pin", Path::new(r"\\attacker\share\pin")).is_err());
+        assert!(validate_symlink_pin_path(r"C:\Users\alice\mnt\linux", Path::new(r"C:\Users\alice\mnt\linux")).is_ok());
     }
 }
 

@@ -24,10 +24,17 @@ pub fn benchmark_partition(identifier: &str) -> Value {
         .global_settings
         .mount_profile
         .eq_ignore_ascii_case("forensic");
-    let writable = part.read_write && !part.rule.write_blocker && !forensic_profile;
+    let writable = part.read_write
+        && !part.is_host_os_drive
+        && !part.is_system_partition
+        && !part.rule.write_blocker
+        && !forensic_profile;
     let size_mb: usize = 64;
     let chunk: Vec<u8> = [0x55u8, 0xAA, 0x5A, 0xA5].repeat(256 * 1024); // 1 MB deterministic pattern
-    let bench_file = Path::new(&part.mount_point).join(format!(".unimount_bench_{}.tmp", std::process::id()));
+    let mut rnd = [0u8; 8];
+    crate::security::csprng_fill(&mut rnd);
+    let rand_hex: String = rnd.iter().map(|b| format!("{:02x}", b)).collect();
+    let bench_file = Path::new(&part.mount_point).join(format!(".unimount_bench_{}.tmp", rand_hex));
 
     let mut seq_write_mbps: Option<f64> = None;
     let seq_read_mbps: f64;
@@ -35,7 +42,11 @@ pub fn benchmark_partition(identifier: &str) -> Value {
     if writable {
         let t0 = Instant::now();
         let write_res = (|| -> std::io::Result<()> {
-            let mut f = File::create(&bench_file)?;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .open(&bench_file)?;
             for _ in 0..size_mb {
                 f.write_all(&chunk)?;
             }
@@ -63,12 +74,17 @@ pub fn benchmark_partition(identifier: &str) -> Value {
         let dt_r = t1.elapsed().as_secs_f64().max(0.001);
         seq_read_mbps = ((size_mb as f64 / dt_r) * 10.0).round() / 10.0;
     } else {
-        // Read-Only safe 16 MB raw sample
+        // Read-Only safe 16 MB raw sample directly from partition object (never PhysicalDrive sector 0!)
         let t1 = Instant::now();
         let mut buf = vec![0u8; 1_048_576];
         let mut total_bytes: u64 = 0;
+        let raw_target = if !part.volume_guid_path.trim().is_empty() {
+            part.volume_guid_path.trim().trim_end_matches('\\').to_string()
+        } else {
+            format!(r"\\.\Harddisk{}Partition{}", part.disk_number, part.partition_number)
+        };
         let sample_res = (|| -> std::io::Result<()> {
-            let mut f = File::open(&part.device_node)?;
+            let mut f = File::open(&raw_target)?;
             for _ in 0..16 {
                 let n = f.read(&mut buf)?;
                 if n == 0 {

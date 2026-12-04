@@ -54,8 +54,9 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
     // 2. Linux LUKS / LUKS2 ("LUKS\xBA\xBE" at offset 0)
     if buf0.len() >= 256 && &buf0[0..6] == b"LUKS\xBA\xBE" {
         let ver = u16::from_be_bytes([buf0[6], buf0[7]]);
-        let label = if ver == 1 && buf0.len() >= 200 {
-            cstr_from_slice(&buf0[168..200])
+        // LUKS1 stores UUID (not label) at 168..208; LUKS2 stores optional label at 24..72
+        let label = if ver == 2 && buf0.len() >= 72 {
+            cstr_from_slice(&buf0[24..72])
         } else {
             None
         };
@@ -83,10 +84,20 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         });
     }
 
-    // 4. NTFS ("NTFS    " at offset 3)
+    // 4. NTFS ("NTFS    " at offset 3) & ReFS ("ReFS\0" at offset 3)
     if buf0.len() >= 64 && &buf0[3..11] == b"NTFS    " {
         return Some(SuperblockInfo {
             fs: "ntfs".to_string(),
+            label: None,
+            state: "clean".to_string(),
+            family: "native_windows".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
+    if buf0.len() >= 64 && &buf0[3..8] == b"ReFS\0" {
+        return Some(SuperblockInfo {
+            fs: "refs".to_string(),
             label: None,
             state: "clean".to_string(),
             family: "native_windows".to_string(),
@@ -198,7 +209,7 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         }
     }
 
-    // 11. FAT32 / FAT16
+    // 11. FAT32 / FAT16 / FAT12
     if buf0.len() >= 90 && &buf0[82..90] == b"FAT32   " {
         let label = cstr_from_slice(&buf0[71..82]);
         return Some(SuperblockInfo {
@@ -210,10 +221,44 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
             encryption_type: None,
         });
     }
+    if buf0.len() >= 62 && (&buf0[54..62] == b"FAT16   " || &buf0[54..62] == b"FAT12   ") {
+        let fs_tag = if &buf0[54..62] == b"FAT16   " { "fat16" } else { "fat32" };
+        let label = cstr_from_slice(&buf0[43..54]);
+        return Some(SuperblockInfo {
+            fs: fs_tag.to_string(),
+            label,
+            state: "clean".to_string(),
+            family: "native_windows".to_string(),
+            encrypted: false,
+            encryption_type: None,
+        });
+    }
 
-    // 12. Btrfs ("_BHRfS_M" at offset 0x10040 = 65600)
+    // 11b. FreeBSD UFS1 (offset 8192 + 1372 = 9564, magic 0x00011954)
+    if reader.seek(SeekFrom::Start(8192)).is_ok() {
+        let mut buf8 = vec![0u8; 4096];
+        if let Some(n8) = read_some(reader, &mut buf8) {
+            buf8.truncate(n8);
+            if buf8.len() >= 1376 {
+                let ufs1_le = u32::from_le_bytes([buf8[1372], buf8[1373], buf8[1374], buf8[1375]]);
+                let ufs1_be = u32::from_be_bytes([buf8[1372], buf8[1373], buf8[1374], buf8[1375]]);
+                if ufs1_le == 0x0001_1954 || ufs1_be == 0x0001_1954 {
+                    return Some(SuperblockInfo {
+                        fs: "ufs".to_string(),
+                        label: None,
+                        state: "clean".to_string(),
+                        family: "winfsp_ufs".to_string(),
+                        encrypted: false,
+                        encryption_type: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 12. Btrfs ("_BHRfS_M" at offset 0x10040 = 65600) & UFS2 (4096B aligned read for 4Kn drives!)
     if reader.seek(SeekFrom::Start(65_536)).is_ok() {
-        let mut buf64 = vec![0u8; 2048];
+        let mut buf64 = vec![0u8; 4096];
         if let Some(n64) = read_some(reader, &mut buf64) {
             buf64.truncate(n64);
             if buf64.len() >= 556 && &buf64[64..72] == b"_BHRfS_M" {
@@ -231,12 +276,36 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
             if buf64.len() >= 1376 {
                 let ufs_magic =
                     u32::from_le_bytes([buf64[1372], buf64[1373], buf64[1374], buf64[1375]]);
-                if ufs_magic == 0x1954_0119 {
+                let ufs_magic_be =
+                    u32::from_be_bytes([buf64[1372], buf64[1373], buf64[1374], buf64[1375]]);
+                if ufs_magic == 0x1954_0119 || ufs_magic_be == 0x1954_0119 {
                     return Some(SuperblockInfo {
                         fs: "ufs".to_string(),
                         label: None,
                         state: "clean".to_string(),
                         family: "winfsp_ufs".to_string(),
+                        encrypted: false,
+                        encryption_type: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 14. OpenZFS Uberblock (0x00bab10c magic in vdev label 0 at 128 KB .. 132 KB)
+    if reader.seek(SeekFrom::Start(131_072)).is_ok() {
+        let mut buf_zfs = vec![0u8; 4096];
+        if let Some(nz) = read_some(reader, &mut buf_zfs) {
+            buf_zfs.truncate(nz);
+            if buf_zfs.len() >= 8 {
+                let le = u64::from_le_bytes(buf_zfs[0..8].try_into().unwrap_or([0; 8]));
+                let be = u64::from_be_bytes(buf_zfs[0..8].try_into().unwrap_or([0; 8]));
+                if le == 0x0000_0000_00ba_b10c || be == 0x0000_0000_00ba_b10c {
+                    return Some(SuperblockInfo {
+                        fs: "zfs".to_string(),
+                        label: None,
+                        state: "clean".to_string(),
+                        family: "zfs".to_string(),
                         encrypted: false,
                         encryption_type: None,
                     });
@@ -315,6 +384,27 @@ mod tests {
         ufs[65_536 + 1372..65_536 + 1376].copy_from_slice(&0x1954_0119u32.to_le_bytes());
         let sb2 = inspect_superblock_reader(&mut Cursor::new(ufs)).unwrap();
         assert_eq!(sb2.fs, "ufs");
+    }
+
+    #[test]
+    fn test_superblock_refs_fat16_and_luks2_label() {
+        let mut refs = vec![0u8; 4096];
+        refs[3..8].copy_from_slice(b"ReFS\0");
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(refs)).unwrap().fs, "refs");
+
+        let mut fat16 = vec![0u8; 4096];
+        fat16[43..54].copy_from_slice(b"BOOT_FAT16 ");
+        fat16[54..62].copy_from_slice(b"FAT16   ");
+        let sb_fat = inspect_superblock_reader(&mut Cursor::new(fat16)).unwrap();
+        assert_eq!(sb_fat.fs, "fat16");
+        assert_eq!(sb_fat.label.as_deref(), Some("BOOT_FAT16"));
+
+        let mut luks2 = vec![0u8; 4096];
+        luks2[0..6].copy_from_slice(b"LUKS\xBA\xBE");
+        luks2[6..8].copy_from_slice(&2u16.to_be_bytes());
+        luks2[24..34].copy_from_slice(b"VAULT_ROOT");
+        let sb_luks = inspect_superblock_reader(&mut Cursor::new(luks2)).unwrap();
+        assert_eq!(sb_luks.label.as_deref(), Some("VAULT_ROOT"));
     }
 }
 

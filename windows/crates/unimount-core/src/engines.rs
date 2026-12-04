@@ -9,21 +9,221 @@ use crate::config::daemon_pid_path;
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 static ENGINES_CACHE: Lazy<Mutex<Option<(Instant, Value)>>> = Lazy::new(|| Mutex::new(None));
 static IMG_ENGINES_CACHE: Lazy<Mutex<Option<(Instant, Value)>>> = Lazy::new(|| Mutex::new(None));
+static SERVICE_STATUS_CACHE: Lazy<Mutex<Option<(Instant, (bool, bool))>>> =
+    Lazy::new(|| Mutex::new(None));
+
+pub fn system_root_dir() -> PathBuf {
+    std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("windir"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Windows"))
+}
+
+pub fn program_files_dir() -> PathBuf {
+    std::env::var("ProgramW6432")
+        .or_else(|_| std::env::var("ProgramFiles"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Program Files"))
+}
+
+pub fn program_files_x86_dir() -> PathBuf {
+    std::env::var("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Program Files (x86)"))
+}
+
+pub fn system32_dir() -> PathBuf {
+    let sysroot = system_root_dir();
+    let sysnative = sysroot.join("Sysnative");
+    if sysnative.is_dir() {
+        sysnative
+    } else {
+        sysroot.join("System32")
+    }
+}
+
+pub fn sys_driver_path(driver_file: &str) -> PathBuf {
+    system32_dir().join("drivers").join(driver_file)
+}
+
+pub fn read_hklm_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
+        };
+        let to_w = |s: &str| -> Vec<u16> {
+            let mut v: Vec<u16> = OsStr::new(s).encode_wide().collect();
+            v.push(0);
+            v
+        };
+        let key_w = to_w(subkey);
+        let val_w = to_w(value_name);
+        let mut data: u32 = 0;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key_w.as_ptr(),
+                val_w.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                &mut data as *mut _ as *mut _,
+                &mut size,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            return Some(data);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (subkey, value_name);
+    }
+    None
+}
+
+pub fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+        let to_w = |s: &str| -> Vec<u16> {
+            let mut v: Vec<u16> = OsStr::new(s).encode_wide().collect();
+            v.push(0);
+            v
+        };
+        let key_w = to_w(subkey);
+        let val_w = to_w(value_name);
+        let mut buf = vec![0u16; 1024];
+        let mut size: u32 = (buf.len() * 2) as u32;
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key_w.as_ptr(),
+                val_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut _,
+                &mut size,
+            )
+        };
+        if rc == ERROR_SUCCESS && size >= 2 {
+            let chars = (size as usize / 2).saturating_sub(1);
+            let s = String::from_utf16_lossy(&buf[..chars.min(buf.len())])
+                .trim_end_matches('\0')
+                .to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (subkey, value_name);
+    }
+    None
+}
+
+pub fn is_process_running_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(h, &mut code);
+            CloseHandle(h);
+            ok != 0 && code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(&format!("/proc/{}", pid)).exists()
+    }
+}
+
+pub fn process_session_id(pid: u32) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn ProcessIdToSessionId(dwprocessid: u32, psessionid: *mut u32) -> i32;
+        }
+        let mut session_id: u32 = 0;
+        let ok = unsafe { ProcessIdToSessionId(pid, &mut session_id) };
+        if ok != 0 {
+            return Some(session_id);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+    None
+}
+
+pub fn running_in_session_zero() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        let pid = unsafe { GetCurrentProcessId() };
+        return process_session_id(pid) == Some(0);
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 pub fn project_root() -> PathBuf {
-    if let Ok(root) = std::env::var("UNIMOUNT_ROOT") {
-        if !root.trim().is_empty() {
-            return PathBuf::from(root);
+    if !running_in_session_zero() {
+        if let Ok(root) = std::env::var("UNIMOUNT_ROOT") {
+            if !root.trim().is_empty() && Path::new(root.trim()).is_dir() {
+                return PathBuf::from(root.trim());
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // CLI lives in `<INSTALLFOLDER>\bin\unimount.exe` while scripts/icons sit in `<INSTALLFOLDER>\`
+            if dir.file_name().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("bin")).unwrap_or(false) {
+                if let Some(parent) = dir.parent() {
+                    if parent.join("scripts").is_dir() || parent.join("UniMount.exe").is_file() {
+                        return parent.to_path_buf();
+                    }
+                }
+            }
+            if dir.join("scripts").is_dir() || dir.join("icons").is_dir() {
+                return dir.to_path_buf();
+            }
+            if let Some(reg_path) = read_hklm_string(r"SOFTWARE\Mosyans\UniMount", "InstallPath") {
+                let rp = PathBuf::from(reg_path.trim().trim_end_matches('\\'));
+                if rp.is_dir() {
+                    return rp;
+                }
+            }
             return dir.to_path_buf();
         }
     }
@@ -32,31 +232,52 @@ pub fn project_root() -> PathBuf {
 
 pub fn find_bin(names: &[&str], extra_dirs: &[&str]) -> Option<String> {
     let root = project_root();
-    let mut dirs: Vec<PathBuf> = extra_dirs.iter().map(PathBuf::from).collect();
+    let pf = program_files_dir();
+    let pf86 = program_files_x86_dir();
+    let sys32 = system32_dir();
+    let as_system = running_in_session_zero();
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in extra_dirs {
+        dirs.push(PathBuf::from(d));
+    }
 
     dirs.extend([
         root.join("vendor").join("bin"),
         root.join("bin"),
-        PathBuf::from(r"C:\Program Files\UniMount\vendor\bin"),
-        PathBuf::from(r"C:\Program Files\UniMount\bin"),
-        PathBuf::from(r"C:\Program Files (x86)\WinFsp\bin"),
-        PathBuf::from(r"C:\Program Files\WinFsp\bin"),
-        PathBuf::from(r"C:\Program Files\qemu"),
-        PathBuf::from(r"C:\Program Files\7-Zip"),
-        PathBuf::from(r"C:\Program Files (x86)\7-Zip"),
-        PathBuf::from(r"C:\Program Files\VeraCrypt"),
-        PathBuf::from(r"C:\Program Files\OpenZFS On Windows"),
-        PathBuf::from(r"C:\Program Files\Arsenal-Image-Mounter-CLI"),
-        PathBuf::from(r"C:\Program Files\ImDisk"),
-        PathBuf::from(r"C:\Program Files\smartmontools\bin"),
-        PathBuf::from(r"C:\Program Files\wimlib"),
-        PathBuf::from(r"C:\Program Files\e2fsprogs\sbin"),
-        PathBuf::from(r"C:\Program Files\e2fsprogs\bin"),
-        PathBuf::from(r"C:\Windows\System32"),
+        pf.join("UniMount").join("vendor").join("bin"),
+        pf.join("UniMount").join("bin"),
+        pf86.join("WinFsp").join("bin"),
+        pf.join("WinFsp").join("bin"),
+        pf.join("qemu"),
+        pf.join("7-Zip"),
+        pf86.join("7-Zip"),
+        pf.join("VeraCrypt"),
+        pf.join("OpenZFS On Windows"),
+        pf.join("Arsenal-Image-Mounter-CLI"),
+        pf.join("ImDisk"),
+        pf.join("smartmontools").join("bin"),
+        pf.join("wimlib"),
+        pf.join("e2fsprogs").join("sbin"),
+        pf.join("e2fsprogs").join("bin"),
+        sys32.clone(),
     ]);
 
     if let Ok(path_var) = std::env::var("PATH") {
+        let sys_low = system_root_dir().to_string_lossy().to_lowercase();
+        let pf_low = pf.to_string_lossy().to_lowercase();
+        let pf86_low = pf86.to_string_lossy().to_lowercase();
         for p in std::env::split_paths(&path_var) {
+            if as_system {
+                let p_low = p.to_string_lossy().to_lowercase();
+                // Running as LocalSystem: only search PATH entries under trusted root-owned dirs
+                let trusted = p_low.starts_with(&sys_low)
+                    || p_low.starts_with(&pf_low)
+                    || p_low.starts_with(&pf86_low);
+                if !trusted {
+                    continue;
+                }
+            }
             dirs.push(p);
         }
     }
@@ -112,19 +333,49 @@ pub fn is_elevated() -> bool {
 }
 
 pub fn check_windows_service_installed_and_running() -> (bool, bool) {
-    #[cfg(windows)]
-    {
-        let out = Command::new("sc.exe")
-            .args(["query", crate::SERVICE_NAME])
-            .output();
-        if let Ok(o) = out {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            let installed = o.status.success() && txt.contains(crate::SERVICE_NAME);
-            let running = installed && txt.contains("RUNNING");
-            return (installed, running);
+    if let Ok(guard) = SERVICE_STATUS_CACHE.lock() {
+        if let Some((at, res)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_secs(5) {
+                return *res;
+            }
         }
     }
-    (false, false)
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Services::{
+            CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+            SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS,
+        };
+        let mut res = (false, false);
+        let svc_w: Vec<u16> = OsStr::new(crate::SERVICE_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+            if !scm.is_null() {
+                let svc = OpenServiceW(scm, svc_w.as_ptr(), SERVICE_QUERY_STATUS);
+                if !svc.is_null() {
+                    let mut status: SERVICE_STATUS = std::mem::zeroed();
+                    let running = QueryServiceStatus(svc, &mut status) != 0
+                        && status.dwCurrentState == SERVICE_RUNNING;
+                    res = (true, running);
+                    CloseServiceHandle(svc);
+                }
+                CloseServiceHandle(scm);
+            }
+        }
+        if let Ok(mut guard) = SERVICE_STATUS_CACHE.lock() {
+            *guard = Some((Instant::now(), res));
+        }
+        return res;
+    }
+    #[cfg(not(windows))]
+    {
+        (false, false)
+    }
 }
 
 pub fn detect_daemon_status() -> Value {
@@ -138,7 +389,9 @@ pub fn detect_daemon_status() -> Value {
         let mut lines = raw.lines();
         if let Some(p_str) = lines.next() {
             if let Ok(parsed) = p_str.trim().parse::<u32>() {
-                pid = Some(parsed);
+                if is_process_running_pid(parsed) {
+                    pid = Some(parsed);
+                }
             }
         }
         if let Some(role) = lines.next() {
@@ -158,25 +411,48 @@ pub fn detect_daemon_status() -> Value {
     })
 }
 
+/// Fast <1ms WHPX detection via WinHvPlatform.dll `WHvGetCapability(WHvCapabilityCodeHypervisorPresent)`
+/// (replaces 2,000-4,000ms PowerShell DISM call!).
 pub fn check_whpx_available() -> bool {
     #[cfg(windows)]
     {
-        let out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "(Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -ErrorAction SilentlyContinue).State -eq 'Enabled'",
-            ])
-            .output();
-        if let Ok(o) = out {
-            let txt = String::from_utf8_lossy(&o.stdout).trim().to_lowercase();
-            if txt == "true" {
-                return true;
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+
+        type WhvGetCapabilityFn = unsafe extern "system" fn(
+            capability_code: i32,
+            capability_buffer: *mut u32,
+            capability_buffer_size_in_bytes: u32,
+            written_size_in_bytes: *mut u32,
+        ) -> i32;
+
+        let dll_w: Vec<u16> = OsStr::new("WinHvPlatform.dll")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let hmod = LoadLibraryExW(dll_w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if hmod.is_null() {
+                return false;
             }
+            let proc = GetProcAddress(hmod, b"WHvGetCapability\0".as_ptr());
+            let mut present: u32 = 0;
+            if let Some(func_ptr) = proc {
+                let func: WhvGetCapabilityFn = std::mem::transmute(func_ptr);
+                let mut written: u32 = 0;
+                // WHvCapabilityCodeHypervisorPresent = 0
+                let hr = func(0, &mut present, std::mem::size_of::<u32>() as u32, &mut written);
+                if hr < 0 {
+                    present = 0;
+                }
+            }
+            FreeLibrary(hmod);
+            return present != 0;
         }
-        // Fallback: check WinHvPlatform.dll presence
-        return Path::new(r"C:\Windows\System32\WinHvPlatform.dll").exists();
     }
     #[cfg(not(windows))]
     {
@@ -185,22 +461,10 @@ pub fn check_whpx_available() -> bool {
 }
 
 pub fn check_fast_startup_enabled() -> bool {
-    #[cfg(windows)]
-    {
-        let out = Command::new("reg.exe")
-            .args([
-                "query",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
-                "/v",
-                "HiberbootEnabled",
-            ])
-            .output();
-        if let Ok(o) = out {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            return txt.contains("0x1");
-        }
-    }
-    false
+    read_hklm_dword(
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+        "HiberbootEnabled",
+    ) == Some(1)
 }
 
 pub fn invalidate_engine_caches() {
@@ -208,6 +472,9 @@ pub fn invalidate_engine_caches() {
         *c = None;
     }
     if let Ok(mut c) = IMG_ENGINES_CACHE.lock() {
+        *c = None;
+    }
+    if let Ok(mut c) = SERVICE_STATUS_CACHE.lock() {
         *c = None;
     }
 }
@@ -223,56 +490,72 @@ pub fn detect_engines(force_refresh: bool) -> Value {
         }
     }
 
-    let winfsp_dll = Path::new(r"C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll").exists()
-        || Path::new(r"C:\Program Files\WinFsp\bin\winfsp-x64.dll").exists()
-        || Path::new(r"C:\Program Files (x86)\WinFsp\bin\winfsp-a64.dll").exists();
-    let winfsp_path = if Path::new(r"C:\Program Files (x86)\WinFsp").exists() {
-        Some(r"C:\Program Files (x86)\WinFsp".to_string())
-    } else if Path::new(r"C:\Program Files\WinFsp").exists() {
-        Some(r"C:\Program Files\WinFsp".to_string())
-    } else {
-        None
-    };
+    let pf = program_files_dir();
+    let pf86 = program_files_x86_dir();
+    let winfsp_candidates = [
+        pf86.join("WinFsp").join("bin").join("winfsp-x64.dll"),
+        pf.join("WinFsp").join("bin").join("winfsp-x64.dll"),
+        pf86.join("WinFsp").join("bin").join("winfsp-x86.dll"),
+        pf.join("WinFsp").join("bin").join("winfsp-x86.dll"),
+        pf86.join("WinFsp").join("bin").join("winfsp-a64.dll"),
+    ];
+    let winfsp_dll = winfsp_candidates.iter().any(|p| p.exists());
+    let winfsp_path = [pf86.join("WinFsp"), pf.join("WinFsp")]
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string());
 
-    let ext2fsd_sys = Path::new(r"C:\Windows\System32\drivers\ext2fsd.sys").exists();
+    let ext2fsd_p = sys_driver_path("ext2fsd.sys");
+    let ext2fsd_sys = ext2fsd_p.exists();
     let fuse2fs = find_bin(&["fuse2fs.exe", "ext4fuse.exe"], &[]);
     let e2fsck = find_bin(&["e2fsck.exe", "fsck.ext4.exe"], &[]);
-    let ext4_installed = ext2fsd_sys || fuse2fs.is_some();
+    let ext4_installed = ext2fsd_sys || (fuse2fs.is_some() && winfsp_dll);
 
-    let winbtrfs_sys = Path::new(r"C:\Windows\System32\drivers\btrfs.sys").exists();
+    let winbtrfs_p = sys_driver_path("btrfs.sys");
+    let winbtrfs_sys = winbtrfs_p.exists();
     let ufs_fuse = find_bin(&["fuse-ufs.exe"], &[]);
     let ufs_probe = find_bin(&["fuse-ufs.probe.exe"], &[]);
 
-    let zpool = find_bin(&["zpool.exe"], &[r"C:\Program Files\OpenZFS On Windows"]);
-    let zfs_bin = find_bin(&["zfs.exe"], &[r"C:\Program Files\OpenZFS On Windows"]);
-    let zfs_sys = Path::new(r"C:\Windows\System32\drivers\OpenZFS.sys").exists();
+    let zfs_dir = pf.join("OpenZFS On Windows").to_string_lossy().to_string();
+    let zpool = find_bin(&["zpool.exe"], &[&zfs_dir]);
+    let zfs_bin = find_bin(&["zfs.exe"], &[&zfs_dir]);
+    let zfs_sys = sys_driver_path("OpenZFS.sys").exists();
     let zfs_installed = zpool.is_some() || zfs_sys;
 
     // First-class Apple macOS Filesystems on Windows (Strict Non-WSL): APFS & HFS+/HFSX
-    let paragon_apfs_sys = Path::new(r"C:\Windows\System32\drivers\apfs.sys").exists()
-        || Path::new(r"C:\Program Files\Paragon Software\APFS for Windows").exists();
-    let macdrive_apfs = Path::new(r"C:\Windows\System32\drivers\MDAPFS.sys").exists()
-        || Path::new(r"C:\Program Files\Mediafour\MacDrive 11").exists()
-        || Path::new(r"C:\Program Files\Mediafour\MacDrive 10").exists();
+    let paragon_apfs_p = sys_driver_path("apfs.sys");
+    let paragon_apfs_sys = paragon_apfs_p.exists()
+        || pf.join("Paragon Software").join("APFS for Windows").exists();
+    let mdapfs_p = sys_driver_path("MDAPFS.sys");
+    let macdrive_apfs = mdapfs_p.exists()
+        || pf.join("Mediafour").join("MacDrive 11").exists()
+        || pf.join("Mediafour").join("MacDrive 10").exists();
     let apfs_fuse = find_bin(&["apfs-fuse.exe"], &[]);
     let apfs_rw = paragon_apfs_sys || macdrive_apfs;
     let apfs_installed = apfs_rw || (apfs_fuse.is_some() && winfsp_dll);
 
-    let apple_hfs_sys = Path::new(r"C:\Windows\System32\drivers\AppleHFS.sys").exists();
-    let paragon_hfs_sys = Path::new(r"C:\Windows\System32\drivers\hfsplus.sys").exists()
-        || Path::new(r"C:\Program Files\Paragon Software\HFS+ for Windows").exists();
-    let macdrive_hfs = Path::new(r"C:\Windows\System32\drivers\MDHFS.sys").exists() || macdrive_apfs;
+    let apple_hfs_p = sys_driver_path("AppleHFS.sys");
+    let apple_hfs_sys = apple_hfs_p.exists();
+    let paragon_hfs_p = sys_driver_path("hfsplus.sys");
+    let paragon_hfs_sys = paragon_hfs_p.exists()
+        || pf.join("Paragon Software").join("HFS+ for Windows").exists();
+    let mdhfs_p = sys_driver_path("MDHFS.sys");
+    let macdrive_hfs = mdhfs_p.exists() || macdrive_apfs;
     let hfs_fsck = find_bin(&["fsck.hfsplus.exe", "fsck_hfs.exe"], &[]);
     let hfs_rw = paragon_hfs_sys || macdrive_hfs;
     let hfs_installed = hfs_rw || apple_hfs_sys;
 
-    let qemu = find_bin(&["qemu-system-x86_64.exe"], &[r"C:\Program Files\qemu"]);
+    let qemu_dir = pf.join("qemu").to_string_lossy().to_string();
+    let qemu = find_bin(&["qemu-system-x86_64.exe"], &[&qemu_dir]);
     let whpx_ready = check_whpx_available();
     let vm_dir = crate::logging::system_data_dir().join("whpx-vm");
-    let whpx_vm_assets = vm_dir.join("vmlinuz").is_file() && vm_dir.join("initramfs.cpio.gz").is_file();
+    let whpx_vm_assets = vm_dir.join("vmlinuz").is_file()
+        && (vm_dir.join("initramfs.cpio.gz").is_file() || vm_dir.join("initramfs.cpio.zst").is_file());
     let whpx_bridge_ready = qemu.is_some() && whpx_vm_assets;
-    let veracrypt = find_bin(&["VeraCrypt.exe"], &[r"C:\Program Files\VeraCrypt"]);
-    let manage_bde = find_bin(&["manage-bde.exe"], &[r"C:\Windows\System32"]);
+    let vc_dir = pf.join("VeraCrypt").to_string_lossy().to_string();
+    let veracrypt = find_bin(&["VeraCrypt.exe"], &[&vc_dir]);
+    let sys32_str = system32_dir().to_string_lossy().to_string();
+    let manage_bde = find_bin(&["manage-bde.exe"], &[&sys32_str]);
     let fast_startup = check_fast_startup_enabled();
     let daemon_status = detect_daemon_status();
 
@@ -304,23 +587,24 @@ pub fn detect_engines(force_refresh: bool) -> Value {
         "ntfs_engine": {
             "installed": true,
             "rw_capable": true,
-            "binary": r"C:\Windows\System32\drivers\ntfs.sys",
-            "probe_binary": find_bin(&["fsutil.exe"], &[r"C:\Windows\System32"]),
-            "fix_binary": find_bin(&["chkdsk.exe"], &[r"C:\Windows\System32"]),
+            "binary": sys_driver_path("ntfs.sys").to_string_lossy().to_string(),
+            "probe_binary": find_bin(&["fsutil.exe"], &[&sys32_str]),
+            "fix_binary": find_bin(&["chkdsk.exe"], &[&sys32_str]),
             "description": "Windows Native Kernel NTFS / exFAT / FAT32 / ReFS Engine (Full R/W)"
         },
         "apfs_engine": {
             "installed": apfs_installed || whpx_bridge_ready,
             "rw_capable": apfs_rw,
+            "native_rw_capable": apfs_rw,
             "ro_only": (apfs_installed || whpx_bridge_ready) && !apfs_rw,
             "paragon_driver": paragon_apfs_sys,
             "macdrive_driver": macdrive_apfs,
             "apfs_fuse_binary": apfs_fuse,
             "whpx_bridge_ready": whpx_bridge_ready,
             "binary": if paragon_apfs_sys {
-                Some(r"C:\Windows\System32\drivers\apfs.sys".to_string())
+                Some(paragon_apfs_p.to_string_lossy().to_string())
             } else if macdrive_apfs {
-                Some(r"C:\Windows\System32\drivers\MDAPFS.sys".to_string())
+                Some(mdapfs_p.to_string_lossy().to_string())
             } else if apfs_fuse.is_some() {
                 apfs_fuse.clone()
             } else if whpx_bridge_ready {
@@ -343,6 +627,7 @@ pub fn detect_engines(force_refresh: bool) -> Value {
         "hfs_engine": {
             "installed": hfs_installed || whpx_bridge_ready,
             "rw_capable": hfs_rw || whpx_bridge_ready,
+            "native_rw_capable": hfs_rw,
             "ro_only": apple_hfs_sys && !hfs_rw && !whpx_bridge_ready,
             "apple_bootcamp_driver": apple_hfs_sys,
             "paragon_driver": paragon_hfs_sys,
@@ -350,11 +635,11 @@ pub fn detect_engines(force_refresh: bool) -> Value {
             "whpx_bridge_ready": whpx_bridge_ready,
             "fsck_binary": hfs_fsck,
             "binary": if paragon_hfs_sys {
-                Some(r"C:\Windows\System32\drivers\hfsplus.sys".to_string())
+                Some(paragon_hfs_p.to_string_lossy().to_string())
             } else if macdrive_hfs {
-                Some(r"C:\Windows\System32\drivers\MDHFS.sys".to_string())
+                Some(mdhfs_p.to_string_lossy().to_string())
             } else if apple_hfs_sys {
-                Some(r"C:\Windows\System32\drivers\AppleHFS.sys".to_string())
+                Some(apple_hfs_p.to_string_lossy().to_string())
             } else if whpx_bridge_ready {
                 Some(vm_dir.to_string_lossy().to_string())
             } else {
@@ -377,7 +662,7 @@ pub fn detect_engines(force_refresh: bool) -> Value {
             "rw_capable": ext2fsd_sys || (fuse2fs.is_some() && winfsp_dll),
             "ro_only": false,
             "binary": if ext2fsd_sys {
-                Some(r"C:\Windows\System32\drivers\ext2fsd.sys".to_string())
+                Some(ext2fsd_p.to_string_lossy().to_string())
             } else {
                 fuse2fs.clone()
             },
@@ -395,7 +680,7 @@ pub fn detect_engines(force_refresh: bool) -> Value {
         "btrfs_engine": {
             "installed": winbtrfs_sys,
             "rw_capable": winbtrfs_sys,
-            "binary": if winbtrfs_sys { Some(r"C:\Windows\System32\drivers\btrfs.sys".to_string()) } else { None },
+            "binary": if winbtrfs_sys { Some(winbtrfs_p.to_string_lossy().to_string()) } else { None },
             "description": if winbtrfs_sys {
                 "WinBtrfs Signed Kernel Driver Aktif (Full Native Btrfs R/W di Explorer)"
             } else {
@@ -459,13 +744,23 @@ pub fn detect_image_engines() -> Value {
         }
     }
 
-    let tar_exe = find_bin(&["tar.exe"], &[r"C:\Windows\System32"]);
-    let dism_exe = find_bin(&["dism.exe"], &[r"C:\Windows\System32"]);
-    let qemu_img = find_bin(&["qemu-img.exe"], &[r"C:\Program Files\qemu"]);
-    let sevenzip = find_bin(&["7z.exe"], &[r"C:\Program Files\7-Zip", r"C:\Program Files (x86)\7-Zip"]);
-    let imdisk = find_bin(&["imdisk.exe"], &[r"C:\Windows\System32", r"C:\Program Files\ImDisk"]);
-    let aim_cli = find_bin(&["aim_cli.exe"], &[r"C:\Program Files\Arsenal-Image-Mounter-CLI"]);
-    let wimlib = find_bin(&["wimlib-imagex.exe"], &[r"C:\Program Files\wimlib"]);
+    let sys32_str = system32_dir().to_string_lossy().to_string();
+    let pf = program_files_dir();
+    let pf86 = program_files_x86_dir();
+    let qemu_dir = pf.join("qemu").to_string_lossy().to_string();
+    let sz_dir = pf.join("7-Zip").to_string_lossy().to_string();
+    let sz86_dir = pf86.join("7-Zip").to_string_lossy().to_string();
+    let imdisk_dir = pf.join("ImDisk").to_string_lossy().to_string();
+    let aim_dir = pf.join("Arsenal-Image-Mounter-CLI").to_string_lossy().to_string();
+    let wimlib_dir = pf.join("wimlib").to_string_lossy().to_string();
+
+    let tar_exe = find_bin(&["tar.exe"], &[&sys32_str]);
+    let dism_exe = find_bin(&["dism.exe"], &[&sys32_str]);
+    let qemu_img = find_bin(&["qemu-img.exe"], &[&qemu_dir]);
+    let sevenzip = find_bin(&["7z.exe"], &[&sz_dir, &sz86_dir]);
+    let imdisk = find_bin(&["imdisk.exe"], &[&sys32_str, &imdisk_dir]);
+    let aim_cli = find_bin(&["aim_cli.exe"], &[&aim_dir]);
+    let wimlib = find_bin(&["wimlib-imagex.exe"], &[&wimlib_dir]);
     let ewfmount = find_bin(&["ewfmount.exe"], &[]);
     let affuse = find_bin(&["affuse.exe"], &[]);
     let chdman = find_bin(&["chdman.exe"], &[]);

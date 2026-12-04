@@ -16,3 +16,6 @@ serde_json.workspace = true
 ureq.workspace = true
 rpassword.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+

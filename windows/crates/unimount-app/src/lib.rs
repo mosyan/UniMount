@@ -3,16 +3,23 @@
 mod tray;
 
 use serde_json::{json, Value};
+use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{AppHandle, Manager, WindowEvent, Wry};
+use tauri::{AppHandle, Manager, State, WindowEvent, Wry};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use unimount_core::dispatcher::handle_action;
 use unimount_core::{API_HOST, API_PORT, VERSION};
 
+struct InitialFileArg(Mutex<Option<String>>);
+
 pub fn call_daemon_api(action: &str, mut payload: Value, timeout_secs: u64) -> Value {
+    if !payload.is_object() {
+        payload = json!({});
+    }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("action".to_string(), json!(action));
     }
@@ -29,16 +36,39 @@ pub fn call_daemon_api(action: &str, mut payload: Value, timeout_secs: u64) -> V
         req = req.set("X-UniMount-Token", &tok);
     }
 
-    if let Ok(resp) = req.send_string(&payload.to_string()) {
-        if let Ok(text) = resp.into_string() {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+    match req.send_string(&payload.to_string()) {
+        Ok(resp) => {
+            if let Ok(text) = resp.into_string() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    return parsed;
+                }
+            }
+            json!({ "success": false, "message": "Invalid JSON response from UniMount service." })
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(&text) {
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.entry("http_status").or_insert(json!(code));
+                }
                 return parsed;
             }
+            json!({
+                "success": false,
+                "http_status": code,
+                "message": format!("UniMount daemon rejected request (HTTP {}): {}", code, text.trim())
+            })
+        }
+        Err(ureq::Error::Transport(_)) => {
+            // Daemon is offline/unreachable -> safe fallback to in-process core dispatcher
+            handle_action(action, &payload)
         }
     }
+}
 
-    // Seamless fallback to in-process core engine when Windows Service isn't running
-    handle_action(action, &payload)
+#[tauri::command]
+fn take_initial_file_arg(state: State<'_, InitialFileArg>) -> Option<String> {
+    state.0.lock().ok().and_then(|mut guard| guard.take())
 }
 
 #[tauri::command]
@@ -47,6 +77,14 @@ async fn api_call(app: AppHandle<Wry>, action: String, payload: Value) -> Result
     let res = tauri::async_runtime::spawn_blocking(move || call_daemon_api(&act_clone, payload, 90))
         .await
         .map_err(|e| e.to_string())?;
+
+    if (action == "open_explorer" || action == "open_finder")
+        && res.get("delegated_to_client").and_then(|v| v.as_bool()) == Some(true)
+    {
+        if let Some(mp) = res.get("mount_point").and_then(|v| v.as_str()) {
+            let _ = open_in_explorer(mp.to_string());
+        }
+    }
 
     if matches!(
         action.as_str(),
@@ -57,7 +95,8 @@ async fn api_call(app: AppHandle<Wry>, action: String, payload: Value) -> Result
             | "remove_recent_image"
             | "clear_recent_images"
     ) {
-        tray::refresh_tray(&app);
+        let app_clone = app.clone();
+        std::thread::spawn(move || tray::refresh_tray(&app_clone));
     }
 
     Ok(res)
@@ -100,8 +139,8 @@ fn open_external_url(app: AppHandle<Wry>, url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> {
-    if !std::path::Path::new(&path).is_dir() {
-        return Err("Target path is not an existing mounted directory/drive.".to_string());
+    if path.starts_with("\\\\") || !Path::new(&path).is_dir() {
+        return Err("Target path is not a safe existing local directory or drive.".to_string());
     }
     #[cfg(windows)]
     {
@@ -200,6 +239,7 @@ pub fn run() {
     let initial_file_arg = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
 
     tauri::Builder::default()
+        .manage(InitialFileArg(Mutex::new(initial_file_arg)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -207,7 +247,8 @@ pub fn run() {
             pick_image_file,
             open_external_url,
             open_in_explorer,
-            get_platform_info
+            get_platform_info,
+            take_initial_file_arg
         ])
         .setup(move |app| {
             let handle = app.handle();
@@ -217,25 +258,12 @@ pub fn run() {
                 let _ = app.set_menu(menu);
             }
 
-            // Setup Native Windows System Tray
+            // Setup Native Windows System Tray synchronously with instant menu, then hydrate async
             let _ = tray::setup_tray(handle);
-
-            // Handle Explorer "Open With / Mount with UniMount" file argument
-            if let Some(file_path) = initial_file_arg.clone() {
-                let h = handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(900));
-                    if let Some(win) = h.get_webview_window("main") {
-                        let json_path = serde_json::to_string(&file_path).unwrap_or_default();
-                        let js = format!(
-                            "if (typeof switchTab === 'function') switchTab('images'); \
-                             if (typeof onImageFileSelected === 'function') {{ onImageFileSelected({}); mountSelectedImage(); }}",
-                            json_path
-                        );
-                        let _ = win.eval(&js);
-                    }
-                });
-            }
+            let tray_handle = handle.clone();
+            std::thread::spawn(move || {
+                tray::refresh_tray(&tray_handle);
+            });
 
             Ok(())
         })

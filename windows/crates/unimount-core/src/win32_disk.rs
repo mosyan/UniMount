@@ -6,20 +6,21 @@
 //! Fallback: PowerShell Storage CIM when running unprivileged (non-Admin).
 
 use crate::config::load_config;
-use crate::engines::{detect_engines, find_bin, is_elevated};
-use crate::logging::log;
+use crate::engines::{detect_engines, find_bin, is_elevated, is_process_running_pid};
+use crate::logging::{log, system_data_dir};
 use crate::models::{PartitionInfo, PartitionRule};
 use crate::naming::{
     classify_gpt_type_guid, is_ignored_gpt_kind, is_system_partition, pick_available_drive_letter,
     resolve_engine_badge, resolve_volume_name, GptPartitionKind, MIN_LISTABLE_SIZE_BYTES,
 };
+use crate::security::{extract_drive_root_letter, hidden_command};
 use crate::superblock::{inspect_superblock_reader, SuperblockInfo};
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,9 @@ pub struct SmartTelemetry {
 pub fn invalidate_status_cache() {
     if let Ok(mut c) = PARTITIONS_CACHE.lock() {
         *c = None;
+    }
+    if let Ok(mut c) = RAW_SB_CACHE.lock() {
+        c.clear();
     }
 }
 
@@ -108,7 +112,7 @@ struct PsSmartRow {
 fn run_powershell_json(script: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let out = Command::new("powershell.exe")
+        let out = hidden_command("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -136,7 +140,7 @@ fn run_powershell_json(script: &str) -> Option<String> {
     }
 }
 
-/// Fast Native Win32 IOCTL Scanner (GPT + MBR, 32-bit & 64-bit, zero PowerShell spawn!)
+/// Fast Native Win32 IOCTL Scanner (GPT + MBR, Multi-Extent Dynamic Disks, BusType, 32-bit & 64-bit)
 #[cfg(windows)]
 fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
     use std::ffi::OsStr;
@@ -147,9 +151,12 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
         GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, FILE_SHARE_READ, FILE_SHARE_WRITE,
         OPEN_EXISTING,
     };
+    use windows_sys::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
     use windows_sys::Win32::System::Ioctl::{
-        DRIVE_LAYOUT_INFORMATION_EX, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, PARTITION_INFORMATION_EX,
-        PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, VOLUME_DISK_EXTENTS,
+        DRIVE_LAYOUT_INFORMATION_EX, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+        IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT,
+        PARTITION_STYLE_MBR, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+        VOLUME_DISK_EXTENTS,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
@@ -172,9 +179,12 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
         read_only: bool,
     }
 
-    // 1. Enumerate all Windows Volumes and map (DiskNumber, StartingOffset) -> VolMeta
+    // 1. Enumerate all Windows Volumes and map every extent (DiskNumber, StartingOffset) -> VolMeta
     let mut vol_by_extent: HashMap<(u32, u64), VolMeta> = HashMap::new();
     unsafe {
+        let mut old_err_mode: u32 = 0;
+        let _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old_err_mode);
+
         let mut vol_buf = [0u16; 512];
         let h_find = FindFirstVolumeW(vol_buf.as_mut_ptr(), vol_buf.len() as u32);
         if h_find != INVALID_HANDLE_VALUE {
@@ -195,97 +205,93 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                     std::ptr::null_mut(),
                 );
                 if h_vol != INVALID_HANDLE_VALUE {
-                    let mut extents: VOLUME_DISK_EXTENTS = std::mem::zeroed();
+                    // 8-byte aligned buffer supporting up to 32 extents (Dynamic Disks / Storage Spaces)
+                    let mut ext_buf = vec![0u64; 128];
                     let mut returned: u32 = 0;
                     let ok_ext = DeviceIoControl(
                         h_vol,
                         IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
                         std::ptr::null(),
                         0,
-                        &mut extents as *mut _ as *mut _,
-                        std::mem::size_of::<VOLUME_DISK_EXTENTS>() as u32,
+                        ext_buf.as_mut_ptr() as *mut _,
+                        (ext_buf.len() * std::mem::size_of::<u64>()) as u32,
                         &mut returned,
                         std::ptr::null_mut(),
                     );
                     CloseHandle(h_vol);
 
-                    if ok_ext != 0 && extents.NumberOfDiskExtents >= 1 {
-                        let ext0 = extents.Extents[0];
-                        let disk_num = ext0.DiskNumber;
-                        let start_off = ext0.StartingOffset as u64;
-
-                        // Query mount paths (Drive Letters / Folder mounts)
-                        let mut paths_buf = vec![0u16; 1024];
-                        let mut paths_len: u32 = 0;
-                        let mut mount_paths = Vec::new();
-                        let mut drive_letter = None;
-                        if GetVolumePathNamesForVolumeNameW(
-                            vol_buf.as_ptr(),
-                            paths_buf.as_mut_ptr(),
-                            paths_buf.len() as u32,
-                            &mut paths_len,
-                        ) != 0
-                        {
-                            let mut idx = 0;
-                            while idx < paths_buf.len() && paths_buf[idx] != 0 {
-                                let end = paths_buf[idx..]
-                                    .iter()
-                                    .position(|&c| c == 0)
-                                    .map(|p| idx + p)
-                                    .unwrap_or(paths_buf.len());
-                                let mp = String::from_utf16_lossy(&paths_buf[idx..end]);
-                                if mp.len() == 3 && mp.ends_with(":\\") {
-                                    drive_letter = Some(mp[0..1].to_uppercase());
+                    if ok_ext != 0 && (returned as usize) >= std::mem::size_of::<VOLUME_DISK_EXTENTS>() {
+                        let extents = &*(ext_buf.as_ptr() as *const VOLUME_DISK_EXTENTS);
+                        let ext_count = (extents.NumberOfDiskExtents as usize).min(32);
+                        if ext_count >= 1 {
+                            let mut paths_buf = vec![0u16; 1024];
+                            let mut paths_len: u32 = 0;
+                            let mut mount_paths = Vec::new();
+                            let mut drive_letter = None;
+                            if GetVolumePathNamesForVolumeNameW(
+                                vol_buf.as_ptr(),
+                                paths_buf.as_mut_ptr(),
+                                paths_buf.len() as u32,
+                                &mut paths_len,
+                            ) != 0
+                            {
+                                let mut idx = 0;
+                                while idx < paths_buf.len() && paths_buf[idx] != 0 {
+                                    let end = paths_buf[idx..]
+                                        .iter()
+                                        .position(|&c| c == 0)
+                                        .map(|p| idx + p)
+                                        .unwrap_or(paths_buf.len());
+                                    let mp = String::from_utf16_lossy(&paths_buf[idx..end]);
+                                    if let Some(ch) = extract_drive_root_letter(&mp) {
+                                        drive_letter = Some(ch.to_string());
+                                    }
+                                    mount_paths.push(mp);
+                                    idx = end + 1;
                                 }
-                                mount_paths.push(mp);
-                                idx = end + 1;
                             }
-                        }
 
-                        // Query Volume Label, Filesystem, RO flag & Free Space
-                        let mut label_buf = [0u16; 256];
-                        let mut fs_buf = [0u16; 64];
-                        let mut fs_flags: u32 = 0;
-                        let mut fs_name = None;
-                        let mut label = None;
-                        let mut read_only = false;
-                        if GetVolumeInformationW(
-                            vol_buf.as_ptr(),
-                            label_buf.as_mut_ptr(),
-                            label_buf.len() as u32,
-                            std::ptr::null_mut(),
-                            std::ptr::null_mut(),
-                            &mut fs_flags,
-                            fs_buf.as_mut_ptr(),
-                            fs_buf.len() as u32,
-                        ) != 0
-                        {
-                            let l_end = label_buf.iter().position(|&c| c == 0).unwrap_or(0);
-                            let f_end = fs_buf.iter().position(|&c| c == 0).unwrap_or(0);
-                            let l_s = String::from_utf16_lossy(&label_buf[..l_end]);
-                            let f_s = String::from_utf16_lossy(&fs_buf[..f_end]);
-                            if !l_s.is_empty() {
-                                label = Some(l_s);
+                            let mut label_buf = [0u16; 256];
+                            let mut fs_buf = [0u16; 64];
+                            let mut fs_flags: u32 = 0;
+                            let mut fs_name = None;
+                            let mut label = None;
+                            let mut read_only = false;
+                            if GetVolumeInformationW(
+                                vol_buf.as_ptr(),
+                                label_buf.as_mut_ptr(),
+                                label_buf.len() as u32,
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                &mut fs_flags,
+                                fs_buf.as_mut_ptr(),
+                                fs_buf.len() as u32,
+                            ) != 0
+                            {
+                                let l_end = label_buf.iter().position(|&c| c == 0).unwrap_or(0);
+                                let f_end = fs_buf.iter().position(|&c| c == 0).unwrap_or(0);
+                                let l_s = String::from_utf16_lossy(&label_buf[..l_end]);
+                                let f_s = String::from_utf16_lossy(&fs_buf[..f_end]);
+                                if !l_s.is_empty() {
+                                    label = Some(l_s);
+                                }
+                                if !f_s.is_empty() {
+                                    fs_name = Some(f_s);
+                                }
+                                read_only = (fs_flags & FILE_READ_ONLY_VOLUME) != 0;
                             }
-                            if !f_s.is_empty() {
-                                fs_name = Some(f_s);
-                            }
-                            read_only = (fs_flags & FILE_READ_ONLY_VOLUME) != 0;
-                        }
 
-                        let mut free_avail: u64 = 0;
-                        let mut total_bytes: u64 = 0;
-                        let mut total_free: u64 = 0;
-                        let _ = GetDiskFreeSpaceExW(
-                            vol_buf.as_ptr(),
-                            &mut free_avail,
-                            &mut total_bytes,
-                            &mut total_free,
-                        );
+                            let mut free_avail: u64 = 0;
+                            let mut total_bytes: u64 = 0;
+                            let mut total_free: u64 = 0;
+                            let _ = GetDiskFreeSpaceExW(
+                                vol_buf.as_ptr(),
+                                &mut free_avail,
+                                &mut total_bytes,
+                                &mut total_free,
+                            );
 
-                        vol_by_extent.insert(
-                            (disk_num, start_off),
-                            VolMeta {
+                            let meta = VolMeta {
                                 volume_guid: vol_guid,
                                 mount_paths,
                                 drive_letter,
@@ -293,8 +299,15 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                                 label,
                                 free_bytes: total_free,
                                 read_only,
-                            },
-                        );
+                            };
+
+                            let ext_ptr = extents.Extents.as_ptr();
+                            for ei in 0..ext_count {
+                                let ext = &*ext_ptr.add(ei);
+                                vol_by_extent
+                                    .insert((ext.DiskNumber, ext.StartingOffset as u64), meta.clone());
+                            }
+                        }
                     }
                 }
 
@@ -304,9 +317,11 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
             }
             FindVolumeClose(h_find);
         }
+
+        let _ = SetThreadErrorMode(old_err_mode, std::ptr::null_mut());
     }
 
-    // 2. Scan PhysicalDrive0..PhysicalDrive31 using IOCTL_DISK_GET_DRIVE_LAYOUT_EX
+    // 2. Scan PhysicalDrive0..PhysicalDrive31 using IOCTL_DISK_GET_DRIVE_LAYOUT_EX + BusType
     let mut rows = Vec::new();
     let mut found_any_disk = false;
 
@@ -329,6 +344,40 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                 continue;
             }
             found_any_disk = true;
+
+            // Detect real Storage BusType (USB, SD, NVMe, SATA, etc.)
+            let mut bus_type_str = "Internal".to_string();
+            let query = STORAGE_PROPERTY_QUERY {
+                PropertyId: 0, // StorageDeviceProperty
+                QueryType: 0,  // PropertyStandardQuery
+                AdditionalParameters: [0],
+            };
+            let mut desc_buf = [0u8; 512];
+            let mut desc_ret: u32 = 0;
+            if DeviceIoControl(
+                h_disk,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &query as *const _ as *const _,
+                std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                desc_buf.as_mut_ptr() as *mut _,
+                desc_buf.len() as u32,
+                &mut desc_ret,
+                std::ptr::null_mut(),
+            ) != 0
+                && (desc_ret as usize) >= std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>()
+            {
+                let desc = &*(desc_buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR);
+                bus_type_str = match desc.BusType {
+                    7 => "USB".to_string(),
+                    12 | 13 => "SD".to_string(),
+                    17 => "NVMe".to_string(),
+                    11 => "SATA".to_string(),
+                    10 => "SAS".to_string(),
+                    9 => "iSCSI".to_string(),
+                    8 => "RAID".to_string(),
+                    _ => "Internal".to_string(),
+                };
+            }
 
             // 8-byte aligned buffer large enough for 128 GPT partitions (32 KB, safe on x86/x64/ARM64!)
             let mut raw_buf = vec![0u64; 4096];
@@ -377,7 +426,8 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                     if matches!(mbr.PartitionType, 0x00 | 0x05 | 0x0F | 0x82 | 0x85) {
                         continue;
                     }
-                    let synthetic_id = format!("MBR-D{:02}-P{:02}-{:08X}", disk_num, pe.PartitionNumber, start_off as u32);
+                    let synthetic_id =
+                        format!("MBR-D{:02}-P{:02}-{:012X}", disk_num, pe.PartitionNumber, start_off);
                     (Some(synthetic_id), None, format!("MBR_0x{:02X}", mbr.PartitionType), false)
                 } else {
                     continue;
@@ -397,7 +447,7 @@ fn scan_rows_via_win32_ioctl() -> Option<Vec<RawPartitionRow>> {
                     file_system: vol.fs_name,
                     fs_label: vol.label,
                     size_remaining: vol.free_bytes,
-                    bus_type: "Internal".to_string(),
+                    bus_type: bus_type_str.clone(),
                     volume_guid: vol.volume_guid,
                 });
             }
@@ -568,8 +618,8 @@ impl<F: Seek> Seek for OffsetReader<F> {
     }
 }
 
-/// Native Windows S.M.A.R.T. temperature & health probe via `MSFT_StorageReliabilityCounter`
-/// with optional `smartctl.exe` fallback.
+/// Fast (<2ms) Native Win32 S.M.A.R.T. temperature probe via `IOCTL_STORAGE_QUERY_PROPERTY`
+/// (`StorageDeviceTemperatureProperty`, ID 14) with non-blocking optional `smartctl.exe` cache.
 pub fn fetch_smart_telemetry() -> HashMap<u32, SmartTelemetry> {
     if let Ok(guard) = SMART_CACHE.lock() {
         if let Some((at, map)) = guard.as_ref() {
@@ -581,7 +631,73 @@ pub fn fetch_smart_telemetry() -> HashMap<u32, SmartTelemetry> {
 
     let mut map: HashMap<u32, SmartTelemetry> = HashMap::new();
 
-    let ps = r#"
+    #[cfg(windows)]
+    if is_elevated() {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::Ioctl::{
+            IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY, STORAGE_TEMPERATURE_DATA_DESCRIPTOR,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        for disk_num in 0..16u32 {
+            let dev_str = format!(r"\\.\PhysicalDrive{}", disk_num);
+            let dev_w: Vec<u16> = OsStr::new(&dev_str).encode_wide().chain(std::iter::once(0)).collect();
+            unsafe {
+                let h = CreateFileW(
+                    dev_w.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                );
+                if h == INVALID_HANDLE_VALUE {
+                    continue;
+                }
+                let query = STORAGE_PROPERTY_QUERY {
+                    PropertyId: 14, // StorageDeviceTemperatureProperty
+                    QueryType: 0,   // PropertyStandardQuery
+                    AdditionalParameters: [0],
+                };
+                let mut temp_buf = [0u8; 256];
+                let mut ret: u32 = 0;
+                if DeviceIoControl(
+                    h,
+                    IOCTL_STORAGE_QUERY_PROPERTY,
+                    &query as *const _ as *const _,
+                    std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                    temp_buf.as_mut_ptr() as *mut _,
+                    temp_buf.len() as u32,
+                    &mut ret,
+                    std::ptr::null_mut(),
+                ) != 0
+                    && (ret as usize) >= std::mem::size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>()
+                {
+                    let desc = &*(temp_buf.as_ptr() as *const STORAGE_TEMPERATURE_DATA_DESCRIPTOR);
+                    let temp = desc.TemperatureInfo[0].Temperature as i32;
+                    let crit = desc.CriticalTemperature as i32;
+                    if temp > 0 && temp < 120 {
+                        let health = if crit > 0 && temp >= crit {
+                            Some("Warning".to_string())
+                        } else {
+                            Some("Healthy".to_string())
+                        };
+                        map.insert(disk_num, SmartTelemetry { temp_c: Some(temp), health });
+                    }
+                }
+                CloseHandle(h);
+            }
+        }
+    }
+
+    if map.is_empty() && !is_elevated() {
+        let ps = r#"
 $res = @()
 Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
   $rel = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
@@ -593,29 +709,29 @@ Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
 }
 if ($res.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($res) -Compress }
 "#;
-
-    if let Some(json_str) = run_powershell_json(ps) {
-        if let Ok(rows) = serde_json::from_str::<Vec<PsSmartRow>>(&json_str) {
-            for r in rows {
-                if let Some(id_str) = r.device_id {
-                    if let Ok(disk_num) = id_str.trim().parse::<u32>() {
-                        map.insert(
-                            disk_num,
-                            SmartTelemetry {
-                                temp_c: r.temperature,
-                                health: r.health_status.filter(|s| !s.is_empty()),
-                            },
-                        );
+        if let Some(json_str) = run_powershell_json(ps) {
+            if let Ok(rows) = serde_json::from_str::<Vec<PsSmartRow>>(&json_str) {
+                for r in rows {
+                    if let Some(id_str) = r.device_id {
+                        if let Ok(disk_num) = id_str.trim().parse::<u32>() {
+                            map.insert(
+                                disk_num,
+                                SmartTelemetry {
+                                    temp_c: r.temperature,
+                                    health: r.health_status.filter(|s| !s.is_empty()),
+                                },
+                            );
+                        }
                     }
                 }
             }
         }
     }
 
-    if let Some(smartctl) = find_bin(&["smartctl.exe"], &[r"C:\Program Files\smartmontools\bin"]) {
+    if let Some(smartctl) = find_bin(&["smartctl.exe"], &[]) {
         for (disk_num, entry) in map.iter_mut() {
             if entry.temp_c.is_none() {
-                if let Ok(out) = Command::new(&smartctl)
+                if let Ok(out) = hidden_command(&smartctl)
                     .args(["-A", "-H", "-j", &format!("/dev/pd{}", disk_num)])
                     .output()
                 {
@@ -648,9 +764,17 @@ if ($res.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($res) -Compr
 pub fn host_system_drive_prefix() -> String {
     std::env::var("SystemDrive")
         .ok()
-        .map(|s| s.trim().to_uppercase())
+        .map(|s| s.trim().trim_end_matches('\\').to_uppercase())
         .filter(|s| s.len() >= 2 && s.as_bytes()[1] == b':')
         .unwrap_or_else(|| "C:".to_string())
+}
+
+pub fn host_system_drive_letter() -> char {
+    host_system_drive_prefix()
+        .chars()
+        .next()
+        .unwrap_or('C')
+        .to_ascii_uppercase()
 }
 
 pub fn used_drive_letters() -> Vec<char> {
@@ -796,11 +920,25 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
             .unwrap_or("")
             .trim()
             .to_lowercase();
+        let win_recognizes_native = matches!(
+            fs_from_win.as_str(),
+            "ntfs" | "refs" | "exfat" | "fat32" | "fat16" | "fat" | "cdfs" | "udf"
+        );
 
         let detected_fs = if let Some(ref sb) = raw_sb {
-            sb.fs.clone()
+            // If Windows already unlocked & mounted BitLocker (e.g. Win11 C:\ Device Encryption),
+            // preserve the real filesystem ("ntfs") instead of misclassifying as locked "bitlocker"!
+            if sb.fs == "bitlocker" && win_recognizes_native {
+                if fs_from_win == "fat" {
+                    "fat16".to_string()
+                } else {
+                    fs_from_win.clone()
+                }
+            } else {
+                sb.fs.clone()
+            }
         } else if !fs_from_win.is_empty() && fs_from_win != "unknown" && fs_from_win != "raw" {
-            fs_from_win
+            fs_from_win.clone()
         } else {
             match gpt_kind {
                 GptPartitionKind::LinuxFs
@@ -882,23 +1020,26 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
         };
 
         let smart = smart_map.get(&row.disk_number).cloned().unwrap_or_default();
-        let encrypted = raw_sb.as_ref().map(|s| s.encrypted).unwrap_or(false)
-            || matches!(detected_fs.as_str(), "bitlocker" | "luks" | "luks2" | "veracrypt");
-        let encryption_type = raw_sb
-            .as_ref()
-            .and_then(|s| s.encryption_type.clone())
-            .or_else(|| {
-                if encrypted {
-                    Some(detected_fs.clone())
-                } else {
-                    None
-                }
-            });
+        let still_locked_crypto = matches!(
+            detected_fs.as_str(),
+            "bitlocker" | "luks" | "luks2" | "veracrypt" | "filevault"
+        );
+        let encrypted = still_locked_crypto;
+        let encryption_type = if still_locked_crypto {
+            raw_sb
+                .as_ref()
+                .and_then(|s| s.encryption_type.clone())
+                .or_else(|| Some(detected_fs.clone()))
+        } else {
+            raw_sb.as_ref().and_then(|s| s.encryption_type.clone())
+        };
 
         let bus = row.bus_type.to_lowercase();
         let internal = !matches!(bus.as_str(), "usb" | "sd" | "mmc");
         let sys_drive = host_system_drive_prefix();
-        let is_host_os = is_mounted && mount_point.to_uppercase().starts_with(&sys_drive);
+        let sys_letter = host_system_drive_letter();
+        // Exact drive-root match so folder-mounted partitions under C:\ProgramData\... are NEVER treated as C:\!
+        let is_host_os = is_mounted && extract_drive_root_letter(&mount_point) == Some(sys_letter);
         let display_name = if is_host_os && fs_label.is_empty() && rule.custom_name.is_empty() {
             format!("Windows_OS ({})", sys_drive)
         } else {
@@ -948,10 +1089,92 @@ pub fn scan_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
         });
     }
 
+    // Merge active WinFsp user-mode & WHPX Micro-Linux Bridge tracked mounts so they report
+    // `mounted = true`, accurate `mount_point`, and can be cleanly unmounted via UI/CLI!
+    merge_user_mode_and_whpx_mounts(&mut partitions);
+
     if let Ok(mut guard) = PARTITIONS_CACHE.lock() {
         *guard = Some((Instant::now(), partitions.clone()));
     }
     partitions
+}
+
+fn merge_user_mode_and_whpx_mounts(partitions: &mut [PartitionInfo]) {
+    #[derive(Deserialize)]
+    struct WinFspRec {
+        gpt_uuid: String,
+        bsd_name: String,
+        drive_letter: String,
+        pid: u32,
+        engine: String,
+        #[serde(default)]
+        mode: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct WhpxRec {
+        #[serde(default)]
+        device: String,
+        #[serde(default)]
+        partition: u32,
+        #[serde(default)]
+        mount_point: String,
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        qemu_pid: u32,
+    }
+
+    let winfsp_path = system_data_dir().join("winfsp_mounts.json");
+    if let Ok(raw) = std::fs::read_to_string(&winfsp_path) {
+        if let Ok(recs) = serde_json::from_str::<Vec<WinFspRec>>(&raw) {
+            for r in recs {
+                if r.pid > 0 && !is_process_running_pid(r.pid) {
+                    continue;
+                }
+                if let Some(p) = partitions.iter_mut().find(|p| {
+                    !p.is_host_os_drive
+                        && (p.gpt_uuid.eq_ignore_ascii_case(&r.gpt_uuid)
+                            || p.bsd_name.eq_ignore_ascii_case(&r.bsd_name))
+                }) {
+                    let is_ro = r.mode.as_deref() != Some("rw") || p.rule.write_blocker;
+                    p.mounted = true;
+                    p.mount_point = r.drive_letter.clone();
+                    p.read_only = is_ro;
+                    p.read_write = !is_ro;
+                    p.driver = Some(r.engine.clone());
+                    p.engine_label = resolve_engine_badge(&p.filesystem, Some(&r.engine), false);
+                }
+            }
+        }
+    }
+
+    let whpx_path = system_data_dir().join("whpx_mounts.json");
+    if let Ok(raw) = std::fs::read_to_string(&whpx_path) {
+        if let Ok(recs) = serde_json::from_str::<Vec<WhpxRec>>(&raw) {
+            for r in recs {
+                if r.qemu_pid > 0 && !is_process_running_pid(r.qemu_pid) {
+                    continue;
+                }
+                if r.mount_point.trim().is_empty() {
+                    continue;
+                }
+                if let Some(p) = partitions.iter_mut().find(|p| {
+                    !p.is_host_os_drive
+                        && p.device_node.eq_ignore_ascii_case(&r.device)
+                        && (r.partition == 0 || p.partition_number == r.partition)
+                }) {
+                    let is_ro = !r.mode.eq_ignore_ascii_case("rw") || p.rule.write_blocker;
+                    p.mounted = true;
+                    p.mount_point = r.mount_point.clone();
+                    p.read_only = is_ro;
+                    p.read_write = !is_ro;
+                    p.driver = Some("whpx_bridge".to_string());
+                    p.engine_label = "WHPX-VM".to_string();
+                }
+            }
+        }
+    }
 }
 
 pub fn find_partition(query: &str, force_refresh: bool) -> Option<PartitionInfo> {
@@ -977,12 +1200,17 @@ pub fn set_partition_readonly_attr(part: &PartitionInfo, readonly: bool) -> Resu
     if !cfg!(windows) {
         return Ok(());
     }
+    if part.is_host_os_drive
+        || extract_drive_root_letter(&part.mount_point) == Some(host_system_drive_letter())
+    {
+        return Err("DILINDUNGI: Atribut Read-Only tidak boleh diubah pada drive sistem Windows.".to_string());
+    }
     let attr_val = if readonly { "$true" } else { "$false" };
     let ps = format!(
         "Set-Partition -DiskNumber {} -PartitionNumber {} -IsReadOnly {} -ErrorAction Stop",
         part.disk_number, part.partition_number, attr_val
     );
-    if let Ok(out) = Command::new("powershell.exe")
+    if let Ok(out) = hidden_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
         .output()
     {
@@ -998,12 +1226,22 @@ pub fn set_partition_readonly_attr(part: &PartitionInfo, readonly: bool) -> Resu
         }
     }
 
-    // Fallback for MBR partitions / volumes via diskpart attributes volume
-    if !part.mount_point.is_empty() {
-        let letter = part.mount_point.chars().next().unwrap_or('Z');
+    // Fallback for MBR partitions / volumes via diskpart attributes volume (ONLY root drive letter or Volume GUID!)
+    let dp_target = if let Some(letter) = extract_drive_root_letter(&part.mount_point) {
+        Some(letter.to_string())
+    } else if !part.volume_guid_path.trim().is_empty() {
+        Some(part.volume_guid_path.trim().to_string())
+    } else {
+        None
+    };
+
+    if let Some(target_vol) = dp_target {
         let verb = if readonly { "set" } else { "clear" };
-        let script = format!("select volume {}\nattributes volume {} readonly\nexit\n", letter, verb);
-        if let Ok(mut child) = Command::new("diskpart.exe")
+        let script = format!(
+            "select volume {}\nattributes volume {} readonly\nexit\n",
+            target_vol, verb
+        );
+        if let Ok(mut child) = hidden_command("diskpart.exe")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

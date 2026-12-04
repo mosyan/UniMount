@@ -1,28 +1,39 @@
 //! One-Click Export Debug Bundle (`.zip`) for Windows Diagnostics & GitHub Issues
 
 use crate::config::load_config;
-use crate::engines::{detect_engines, detect_image_engines, is_elevated};
+use crate::engines::{
+    detect_engines, detect_image_engines, is_elevated, read_hklm_string, running_in_session_zero,
+};
 use crate::images::load_mounted_images;
-use crate::logging::{log, system_log_path, user_log_path};
+use crate::logging::{log, system_data_dir, system_log_path, user_log_path};
 use crate::win32_disk::scan_partitions;
 use chrono::Local;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 pub fn export_debug_bundle() -> Value {
     let ts = Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let desktop = std::env::var("USERPROFILE")
-        .map(|h| PathBuf::from(h).join("Desktop"))
-        .ok()
-        .filter(|d| d.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
+    let export_dir = if running_in_session_zero() {
+        let dir = system_data_dir().join("exports");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    } else {
+        std::env::var("USERPROFILE")
+            .map(|h| PathBuf::from(h).join("Desktop"))
+            .ok()
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| {
+                let dir = system_data_dir().join("exports");
+                let _ = fs::create_dir_all(&dir);
+                dir
+            })
+    };
 
-    let zip_path = desktop.join(format!("UniMount-Win-Debug-{}.zip", ts));
+    let zip_path = export_dir.join(format!("UniMount-Win-Debug-{}.zip", ts));
     let engines = detect_engines(true);
     let img_engines = detect_image_engines();
     let parts = scan_partitions(true);
@@ -30,11 +41,11 @@ pub fn export_debug_bundle() -> Value {
     let cfg = load_config();
 
     let win_ver = if cfg!(windows) {
-        Command::new("cmd.exe")
-            .args(["/C", "ver"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_else(|_| "Windows".to_string())
+        let sub = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let prod = read_hklm_string(sub, "ProductName").unwrap_or_else(|| "Windows".to_string());
+        let disp = read_hklm_string(sub, "DisplayVersion").unwrap_or_default();
+        let bld = read_hklm_string(sub, "CurrentBuildNumber").unwrap_or_default();
+        format!("{} {} (Build {})", prod, disp, bld).trim().to_string()
     } else {
         std::env::consts::OS.to_string()
     };

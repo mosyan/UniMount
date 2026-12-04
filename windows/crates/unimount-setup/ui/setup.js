@@ -61,6 +61,11 @@ async function loadPreflight() {
     if (!pf) return;
 
     state.freeDiskGb = Number(pf.free_disk_gb || 0);
+    if (pf.default_install_dir) {
+      state.installDir = pf.default_install_dir;
+      const dirInput = document.getElementById('installDirInput');
+      if (dirInput) dirInput.value = pf.default_install_dir;
+    }
     document.getElementById('headerBadgeText').textContent =
       (pf.already_installed ? 'Upgrade ' : '') + 'v' + pf.version + ' ' + pf.arch;
 
@@ -70,8 +75,8 @@ async function loadPreflight() {
 
     document.getElementById('pfMsiDetail').textContent = pf.msi_embedded
       ? `Embedded MSI (${pf.msi_size_mb} MB) verified`
-      : 'Adjacent Enterprise MSI mode';
-    document.getElementById('pfMsiStatus').textContent = pf.msi_embedded ? 'VALID' : 'READY';
+      : (pf.msi_sha256 === 'unavailable' ? 'Embedded MSI missing or SHA-256 invalid!' : 'Adjacent dev MSI ready');
+    document.getElementById('pfMsiStatus').textContent = pf.msi_embedded ? 'VALID' : (pf.msi_sha256 === 'unavailable' ? 'MISSING' : 'DEV');
 
     document.getElementById('pfWinfspDetail').textContent = pf.winfsp_installed
       ? 'WinFsp detected · Non-WSL FUSE active'
@@ -79,12 +84,13 @@ async function loadPreflight() {
     document.getElementById('pfWinfspStatus').textContent = pf.winfsp_installed ? 'ACTIVE' : 'READY';
 
     document.getElementById('pfDiskDetail').textContent =
-      `${state.freeDiskGb.toFixed(1)} GB available on C:\\`;
+      `${state.freeDiskGb.toFixed(1)} GB available on ${state.installDir.slice(0, 2)}\\`;
     document.getElementById('pfDiskStatus').textContent =
       `${state.freeDiskGb.toFixed(1)}G`;
 
-    document.getElementById('pfSha256').textContent = pf.msi_sha256_short || 'verified';
-    document.getElementById('preflightBadgeText').textContent = '4/4 Passed';
+    document.getElementById('pfSha256').textContent = pf.msi_sha256_short || 'unavailable';
+    document.getElementById('preflightBadgeText').textContent =
+      pf.msi_sha256 === 'unavailable' ? 'Package Error' : '4/4 Passed';
 
     updateFootprint();
   } catch (err) {
@@ -125,6 +131,17 @@ function setModuleState(key, checked) {
   state.modules[key] = Boolean(checked);
   const sw = document.getElementById('sw-' + key);
   if (sw) sw.setAttribute('aria-checked', String(Boolean(checked)));
+
+  if (key === 'gui') {
+    const chkCtx = document.getElementById('chkContextMenu');
+    if (chkCtx) {
+      chkCtx.disabled = !state.modules.gui;
+      if (!state.modules.gui) chkCtx.checked = false;
+    }
+    state.postActions.launchGui = Boolean(state.modules.gui);
+    const swLaunch = document.getElementById('sw-launchGui');
+    if (swLaunch) swLaunch.setAttribute('aria-checked', String(state.postActions.launchGui));
+  }
 }
 
 function toggleModule(key) {
@@ -132,21 +149,14 @@ function toggleModule(key) {
   updateFootprint();
 }
 
-function updateFootprint() {
-  let total = 8; // Required core + service
-  document.querySelectorAll('.module-row[data-mod]').forEach(row => {
-    const key = row.dataset.mod;
-    if (state.modules[key]) {
-      total += parseInt(row.dataset.size || '0', 10);
+async function refreshTargetDriveSpace(pathStr) {
+  try {
+    const info = await invokeCmd('get_drive_free_gb', { path: pathStr });
+    if (info && typeof info.free_disk_gb === 'number') {
+      state.freeDiskGb = info.free_disk_gb;
+      updateFootprint();
     }
-  });
-  const elTotal = document.getElementById('totalFootprint');
-  const elSum = document.getElementById('summaryFootprint');
-  if (elTotal) elTotal.textContent = total + ' MB';
-  if (elSum) {
-    const freeStr = state.freeDiskGb > 0 ? `${state.freeDiskGb.toFixed(1)} GB free` : 'ready';
-    elSum.textContent = `${total} MB / ${freeStr}`;
-  }
+  } catch (_) {}
 }
 
 async function browseInstallDir() {
@@ -159,6 +169,7 @@ async function browseInstallDir() {
       }
       state.installDir = clean;
       document.getElementById('installDirInput').value = clean;
+      await refreshTargetDriveSpace(clean);
     }
   } catch (e) {
     // User cancelled
@@ -238,9 +249,10 @@ function renderFooter(stepNum) {
     left.innerHTML = `
       <button type="button" class="btn btn-tertiary" onclick="viewInstallLog()">View Install Log</button>
     `;
+    const btnLbl = state.modules.gui ? 'Launch UniMount' : 'Finish Setup';
     right.innerHTML = `
       <button type="button" class="btn btn-primary" id="btnFinishLaunch" onclick="finishSetup()">
-        <span>Launch UniMount</span>
+        <span>${btnLbl}</span>
         ${ICON_ROCKET}
       </button>
     `;
@@ -357,6 +369,25 @@ async function startInstallation() {
       document.getElementById('rtInstallPath').textContent = state.installDir;
       document.getElementById('rtProfile').textContent = forensic ? 'FORENSIC (0-BIT)' : 'NORMAL (R/W)';
 
+      const rbBadge = document.getElementById('rtRebootBadge');
+      const subStep4 = document.getElementById('step4Subtext');
+      if (rbBadge) {
+        if (res.reboot_required) {
+          rbBadge.className = 'mono tag-warn';
+          rbBadge.textContent = 'REBOOT NEEDED';
+          if (subStep4) subStep4.textContent = 'Core binaries and UniMountService installed. A Windows restart is recommended to finalize driver state.';
+        } else {
+          rbBadge.className = 'mono tag-ok';
+          rbBadge.textContent = 'NO REBOOT';
+        }
+      }
+
+      const rowGui = document.getElementById('rowLaunchGui');
+      if (rowGui) {
+        rowGui.style.opacity = state.modules.gui ? '1' : '0.5';
+        rowGui.style.pointerEvents = state.modules.gui ? 'auto' : 'none';
+      }
+
       goToStep(4);
     } else {
       const msg = (res && res.message) || 'Installation was cancelled or failed.';
@@ -391,6 +422,7 @@ function showInstallFailure(msg) {
 // ============================================================================
 
 function togglePost(key) {
+  if (key === 'launchGui' && !state.modules.gui) return;
   state.postActions[key] = !state.postActions[key];
   const sw = document.getElementById('sw-' + key);
   if (sw) sw.setAttribute('aria-checked', String(state.postActions[key]));
@@ -411,7 +443,7 @@ function viewInstallLog() {
 }
 
 async function finishSetup() {
-  if (state.postActions.launchGui) {
+  if (state.modules.gui && state.postActions.launchGui) {
     await invokeCmd('launch_unimount', { installDir: state.installDir }).catch(() => {});
   }
   closeWindow();
@@ -425,6 +457,19 @@ window.addEventListener('DOMContentLoaded', () => {
   loadPreflight();
   updateFootprint();
   goToStep(1);
+
+  document.querySelectorAll('.preset-card, .module-row[data-mod]').forEach(el => {
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        el.click();
+      }
+    });
+  });
+  const dirInput = document.getElementById('installDirInput');
+  if (dirInput) {
+    dirInput.addEventListener('change', () => refreshTargetDriveSpace(dirInput.value));
+  }
 
   if (IS_TAURI && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
     window.__TAURI__.event.listen('setup-progress', (ev) => {
