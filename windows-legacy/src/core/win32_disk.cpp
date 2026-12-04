@@ -58,7 +58,7 @@ static bool read_raw_superblock_win32(uint32_t disk_num, uint64_t offset, Superb
     bool ok0 = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) &&
                ReadFile(h, head, sizeof(head), &read0, nullptr) && read0 > 0;
 
-    uint8_t sec64[2048] = {0};
+    uint8_t sec64[4096] = {0};
     DWORD read64 = 0;
     li.QuadPart = static_cast<LONGLONG>(offset + 65536ULL);
     bool ok64 = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) &&
@@ -86,6 +86,32 @@ bool is_process_elevated() {
 #else
     return false;
 #endif
+}
+
+bool is_nt5_xp() {
+#ifdef _WIN32
+    typedef LONG(WINAPI* RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
+    HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
+    if (hNt) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(hNt, "RtlGetVersion"));
+        if (fn) {
+            RTL_OSVERSIONINFOW vi{};
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (fn(&vi) == 0) return vi.dwMajorVersion < 6;
+        }
+    }
+#endif
+    return false;
+}
+
+char get_host_os_drive_letter() {
+#ifdef _WIN32
+    char sys_dir[MAX_PATH] = {0};
+    if (GetSystemDirectoryA(sys_dir, MAX_PATH) >= 2 && sys_dir[1] == ':') {
+        return static_cast<char>(std::toupper(static_cast<unsigned char>(sys_dir[0])));
+    }
+#endif
+    return 'C';
 }
 
 std::string get_windows_version_label() {
@@ -156,11 +182,19 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                                       FILE_SHARE_READ | FILE_SHARE_WRITE,
                                       nullptr, OPEN_EXISTING, 0, nullptr);
             if (hVol != INVALID_HANDLE_VALUE) {
-                VOLUME_DISK_EXTENTS ext{};
+                std::vector<uint8_t> ext_buf(sizeof(VOLUME_DISK_EXTENTS) + 16 * sizeof(DISK_EXTENT), 0);
                 DWORD ret = 0;
-                if (DeviceIoControl(hVol, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
-                                    nullptr, 0, &ext, sizeof(ext), &ret, nullptr) &&
-                    ext.NumberOfDiskExtents >= 1) {
+                BOOL ext_ok = DeviceIoControl(hVol, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                                              nullptr, 0, ext_buf.data(),
+                                              static_cast<DWORD>(ext_buf.size()), &ret, nullptr);
+                if (!ext_ok && GetLastError() == ERROR_MORE_DATA) {
+                    ext_buf.assign(sizeof(VOLUME_DISK_EXTENTS) + 128 * sizeof(DISK_EXTENT), 0);
+                    ext_ok = DeviceIoControl(hVol, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                                             nullptr, 0, ext_buf.data(),
+                                             static_cast<DWORD>(ext_buf.size()), &ret, nullptr);
+                }
+                auto* ext = reinterpret_cast<VOLUME_DISK_EXTENTS*>(ext_buf.data());
+                if (ext_ok && ext->NumberOfDiskExtents >= 1) {
                     VolMeta vm;
                     vm.volume_guid = wide_to_utf8(vol_name);
 
@@ -185,8 +219,8 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                         vm.free_bytes = total_free.QuadPart;
                     }
 
-                    uint32_t dnum = ext.Extents[0].DiskNumber;
-                    uint64_t off = static_cast<uint64_t>(ext.Extents[0].StartingOffset.QuadPart);
+                    uint32_t dnum = ext->Extents[0].DiskNumber;
+                    uint64_t off = static_cast<uint64_t>(ext->Extents[0].StartingOffset.QuadPart);
                     vol_map[{dnum, off}] = vm;
                 }
                 CloseHandle(hVol);
@@ -270,13 +304,17 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
                 return static_cast<char>(std::tolower(c));
             });
 
-            if (has_sb && !sb.fs.empty()) {
+            // Fix: Unlocked BitLocker volumes return real NTFS/exFAT/ReFS via GetVolumeInformationW even though raw superblock has "-FVE-FS-"
+            if (!fs_win.empty() && fs_win != "raw" && fs_win != "unknown") {
+                p.filesystem = fs_win;
+                p.superblock_state = (has_sb && !sb.state.empty()) ? sb.state : "clean";
+                p.encrypted = false;
+                p.encryption_type = "";
+            } else if (has_sb && !sb.fs.empty()) {
                 p.filesystem = sb.fs;
                 p.superblock_state = sb.state;
                 p.encrypted = sb.encrypted;
                 p.encryption_type = sb.encryption_type;
-            } else if (!fs_win.empty() && fs_win != "raw" && fs_win != "unknown") {
-                p.filesystem = fs_win;
             } else if (gpt_kind == "linux_fs" || gpt_kind == "linux_root_x86" ||
                        gpt_kind == "linux_root_x86_64" || gpt_kind == "linux_home") {
                 p.filesystem = "ext4";
@@ -309,11 +347,15 @@ std::vector<PartitionInfo> scan_partitions(bool /*force_refresh*/) {
 
             p.mounted = mounted;
             p.mount_point = vm.mount_point;
-            p.read_only = mounted && (vm.read_only || gpt_ro || p.rule.write_blocker);
+            char os_dl = get_host_os_drive_letter();
+            p.is_host_os_drive = mounted && vm.mount_point.size() >= 2 && vm.mount_point[1] == ':' &&
+                                 static_cast<char>(std::toupper(static_cast<unsigned char>(vm.mount_point[0]))) == os_dl;
+            p.read_only = mounted && !p.is_host_os_drive && (vm.read_only || gpt_ro || p.rule.write_blocker);
             p.read_write = mounted && !p.read_only;
             p.target_mount_point = mounted ? vm.mount_point
                                            : pick_available_drive_letter(used_letters, p.rule.drive_letter);
-            p.is_system_partition = is_system_partition_kind(gpt_kind, p.content_type, p.gpt_name, p.fs_label);
+            p.is_system_partition = p.is_host_os_drive ||
+                                    is_system_partition_kind(gpt_kind, p.content_type, p.gpt_name, p.fs_label);
             p.engine_label = (p.filesystem == "ntfs" || p.filesystem == "fat32" || p.filesystem == "exfat")
                                  ? "Native"
                                  : (p.filesystem == "ext4" || p.filesystem == "ext3" || p.filesystem == "ext2"
@@ -352,9 +394,10 @@ bool find_partition(const std::string& query, PartitionInfo& out, bool force_ref
 
 bool set_partition_readonly(const PartitionInfo& part, bool readonly) {
 #ifdef _WIN32
-    if (part.mount_point.empty()) return false;
+    if (part.is_host_os_drive) return false;
+    if (part.mount_point.size() < 2 || part.mount_point.size() > 3 || part.mount_point[1] != ':') return false;
     char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(part.mount_point[0])));
-    if (letter < 'D' || letter > 'Z') return false;
+    if (letter < 'D' || letter > 'Z' || letter == get_host_os_drive_letter()) return false;
     std::string tmp_script = get_data_dir() + "\\wb_diskpart.txt";
     {
         std::ofstream f(tmp_script, std::ios::trunc);

@@ -1,9 +1,10 @@
 #pragma once
 // =============================================================================
-// Minimal Zero-Dependency JSON Escape & Field Extraction Helpers (C++17)
+// Zero-Dependency JSON Escape, Quote-Aware Delimiter & Field Helpers (C++17)
 // Keeps Windows XP SP3 binaries tiny (<400 KB) with zero third-party deps.
 // =============================================================================
 
+#include <cctype>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -44,18 +45,76 @@ inline std::string bool_str(bool v) {
     return v ? "true" : "false";
 }
 
-/// Extract a top-level or first matching string value for `"key":"value"`
-inline std::string get_string(const std::string& raw, const std::string& key,
-                              const std::string& def_val = "") {
-    std::string needle = "\"" + key + "\"";
-    size_t pos = raw.find(needle);
-    if (pos == std::string::npos) return def_val;
-    pos = raw.find(':', pos + needle.size());
-    if (pos == std::string::npos) return def_val;
-    ++pos;
-    while (pos < raw.size() && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n')) {
+/// Find matching closing delimiter (`}` for `{`, `]` for `[`) skipping JSON strings/escapes.
+inline size_t find_matching_delim(const std::string& s, size_t open_pos,
+                                  char open_ch, char close_ch) {
+    if (open_pos >= s.size() || s[open_pos] != open_ch) return std::string::npos;
+    int depth = 0;
+    bool in_str = false;
+    bool escaped = false;
+    for (size_t i = open_pos; i < s.size(); ++i) {
+        char c = s[i];
+        if (in_str) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                in_str = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_str = true;
+        } else if (c == open_ch) {
+            ++depth;
+        } else if (c == close_ch) {
+            --depth;
+            if (depth == 0) return i;
+        }
+    }
+    return std::string::npos;
+}
+
+/// Skip whitespace starting from `pos`.
+inline size_t skip_ws(const std::string& s, size_t pos) {
+    while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
         ++pos;
     }
+    return pos;
+}
+
+/// Find `"key":` outside of JSON string values (only matches key tokens at object property positions).
+inline size_t find_key_colon(const std::string& raw, const std::string& key, size_t start = 0) {
+    std::string needle = "\"" + key + "\"";
+    bool in_str = false;
+    bool escaped = false;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        char c = raw[i];
+        if (in_str) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') in_str = false;
+            continue;
+        }
+        if (c == '"') {
+            if (i >= start && raw.compare(i, needle.size(), needle) == 0) {
+                size_t after = skip_ws(raw, i + needle.size());
+                if (after < raw.size() && raw[after] == ':') {
+                    return after;
+                }
+            }
+            in_str = true;
+        }
+    }
+    return std::string::npos;
+}
+
+inline std::string get_string(const std::string& raw, const std::string& key,
+                              const std::string& def_val = "") {
+    size_t colon = find_key_colon(raw, key);
+    if (colon == std::string::npos) return def_val;
+    size_t pos = skip_ws(raw, colon + 1);
     if (pos >= raw.size() || raw[pos] != '"') return def_val;
     ++pos;
     std::string out;
@@ -81,15 +140,9 @@ inline std::string get_string(const std::string& raw, const std::string& key,
 }
 
 inline bool get_bool(const std::string& raw, const std::string& key, bool def_val = false) {
-    std::string needle = "\"" + key + "\"";
-    size_t pos = raw.find(needle);
-    if (pos == std::string::npos) return def_val;
-    pos = raw.find(':', pos + needle.size());
-    if (pos == std::string::npos) return def_val;
-    ++pos;
-    while (pos < raw.size() && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n')) {
-        ++pos;
-    }
+    size_t colon = find_key_colon(raw, key);
+    if (colon == std::string::npos) return def_val;
+    size_t pos = skip_ws(raw, colon + 1);
     if (raw.compare(pos, 4, "true") == 0) return true;
     if (raw.compare(pos, 5, "false") == 0) return false;
     return def_val;
@@ -107,4 +160,3 @@ inline std::string result(bool success, const std::string& message,
 
 } // namespace json
 } // namespace unimount
-

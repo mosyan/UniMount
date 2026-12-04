@@ -8,6 +8,7 @@
 #define _WIN32_WINNT 0x0501
 #endif
 
+#include "../core/ipc_client.h"
 #include "../core/json_util.h"
 #include "../core/unimount_core.h"
 
@@ -18,9 +19,7 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <winsock2.h>
 #include <windows.h>
-#pragma comment(lib, "ws2_32.lib")
 #endif
 
 constexpr int EXIT_OK = 0;
@@ -31,49 +30,7 @@ constexpr int EXIT_WRITE_BLOCKED = 4;
 constexpr int EXIT_MISSING_ENG = 5;
 
 static std::string call_api(const std::string& action, const std::string& payload) {
-#ifdef _WIN32
-    WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
-        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (s != INVALID_SOCKET) {
-            DWORD timeout = 5000;
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-            sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            addr.sin_port = htons(static_cast<u_short>(unimount::API_PORT));
-            if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-                std::string body = payload.empty() || payload == "{}"
-                                       ? ("{\"action\":" + unimount::json::quote(action) + "}")
-                                       : ("{\"action\":" + unimount::json::quote(action) + "," + payload.substr(1));
-                std::string tok = unimount::read_api_token();
-                std::string tok_hdr = tok.empty() ? "" : ("X-UniMount-Token: " + tok + "\r\n");
-                std::string req =
-                    "POST /api HTTP/1.1\r\n"
-                    "Host: 127.0.0.1\r\n"
-                    "Content-Type: application/json\r\n" +
-                    tok_hdr +
-                    "Content-Length: " + std::to_string(body.size()) + "\r\n"
-                    "Connection: close\r\n\r\n" + body;
-                send(s, req.c_str(), static_cast<int>(req.size()), 0);
-                std::string resp;
-                char buf[4096];
-                int n;
-                while ((n = recv(s, buf, sizeof(buf), 0)) > 0) {
-                    resp.append(buf, static_cast<size_t>(n));
-                }
-                closesocket(s);
-                WSACleanup();
-                size_t bp = resp.find("\r\n\r\n");
-                if (bp != std::string::npos) return resp.substr(bp + 4);
-            } else {
-                closesocket(s);
-            }
-        }
-        WSACleanup();
-    }
-#endif
-    return unimount::handle_action_json(action, payload);
+    return unimount::ipc::call_daemon_or_local(action, payload);
 }
 
 static int emit(const std::string& res, bool json_mode, bool quiet) {
@@ -111,6 +68,10 @@ static void print_help() {
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+#endif
     bool json_mode = false;
     bool quiet = false;
     std::vector<std::string> args;
@@ -143,7 +104,7 @@ int main(int argc, char** argv) {
                       << ",\"author\":\"Mochamad Syaiful Anwar\",\"edition\":\"legacy_classic\"}\n";
         } else {
             std::cout << "UniMount Classic v" << unimount::VERSION
-                      << " — Windows XP SP3 -> Windows 11 (x86/x64, Strict Non-WSL)\n"
+                      << " - Windows XP SP3 -> Windows 11 (x86/x64, Strict Non-WSL)\n"
                       << "Created by Mochamad Syaiful Anwar (https://mosyans.web.id)\n";
         }
         return EXIT_OK;
@@ -185,7 +146,11 @@ int main(int argc, char** argv) {
     if (cmd == "unmount-all") return emit(call_api("unmount_all", "{}"), json_mode, quiet);
     if (cmd == "write-blocker") {
         if (args.size() < 3) { std::cerr << "Usage: unimount write-blocker <id> <on|off>\n"; return EXIT_INVALID_ARGS; }
-        bool en = (args[2] == "on" || args[2] == "true");
+        std::string v = args[2];
+        bool en = false;
+        if (v == "on" || v == "true" || v == "1") en = true;
+        else if (v == "off" || v == "false" || v == "0") en = false;
+        else { std::cerr << "Invalid flag '" << v << "'. Use: on | off\n"; return EXIT_INVALID_ARGS; }
         return emit(call_api("toggle_write_blocker", "{\"id\":" + unimount::json::quote(args[1]) + ",\"enabled\":" + unimount::json::bool_str(en) + "}"), json_mode, quiet);
     }
     if (cmd == "doctor" || cmd == "health") {

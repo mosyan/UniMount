@@ -107,21 +107,34 @@ bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
             out = {"f2fs", "", "clean", "legacy_bridge", false, ""};
             return true;
         }
-        // 11. FAT32
+        // 11. FAT32 & FAT16/12
         if (head_len >= 90 && std::memcmp(head + 82, "FAT32   ", 8) == 0) {
             out = {"fat32", read_cstr(head + 71, 11), "clean", "native_windows", false, ""};
             return true;
         }
+        if (head_len >= 62 && (std::memcmp(head + 54, "FAT16   ", 8) == 0 ||
+                               std::memcmp(head + 54, "FAT12   ", 8) == 0)) {
+            out = {"fat16", read_cstr(head + 43, 11), "clean", "native_windows", false, ""};
+            return true;
+        }
+        // 12. ReFS ("ReFS\0" at offset 3)
+        if (std::memcmp(head + 3, "ReFS\0", 5) == 0) {
+            out = {"refs", "", "clean", "native_windows", false, ""};
+            return true;
+        }
     }
 
-    // 12. Btrfs ("_BHRfS_M" at 65536 + 64) & 13. FreeBSD UFS2 (0x19540119 at 65536 + 1372)
+    // 13. Btrfs ("_BHRfS_M" at 65536 + 64) & 14. FreeBSD UFS2 / UFS1 (0x19540119 / 0x00011954 at 65536 + 1372)
     if (sec64 && sec64_len >= 556 && std::memcmp(sec64 + 64, "_BHRfS_M", 8) == 0) {
         out = {"btrfs", read_cstr(sec64 + 299, 256), "clean", "winbtrfs", false, ""};
         return true;
     }
-    if (sec64 && sec64_len >= 1376 && rd_le32(sec64 + 1372) == 0x19540119U) {
-        out = {"ufs", "", "clean", "ufs_driver", false, ""};
-        return true;
+    if (sec64 && sec64_len >= 1376) {
+        uint32_t ufs_m = rd_le32(sec64 + 1372);
+        if (ufs_m == 0x19540119U || ufs_m == 0x00011954U) {
+            out = {"ufs", "", "clean", "ufs_driver", false, ""};
+            return true;
+        }
     }
 
     return false;
