@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "UniMount Setup",
+  "version": "1.0.0",
+  "identifier": "com.mosyans.unimount.setup",
+  "build": {
+    "frontendDist": "./ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "UniMount Setup",
+        "width": 1020,
+        "height": 710,
+        "minWidth": 960,
+        "minHeight": 660,
+        "center": true,
+        "resizable": false,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost",
+      "dangerousDisableAssetCspModification": ["script-src", "style-src"]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "../unimount-app/icons/32x32.png",
+      "../unimount-app/icons/128x128.png",
+      "../unimount-app/icons/128x128@2x.png",
+      "../unimount-app/icons/icon.ico"
+    ]
+  }
+}

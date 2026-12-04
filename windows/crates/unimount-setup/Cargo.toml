@@ -1,0 +1,38 @@
+[package]
+name = "unimount-setup"
+version = "1.0.0"
+edition = "2021"
+authors = ["Mochamad Syaiful Anwar <mosyans@mosyans.web.id>"]
+license = "MIT"
+description = "UniMount Modern 4-Step Windows Setup Installer (Tauri v2 + Embedded Enterprise MSI)"
+
+[[bin]]
+name = "UniMount-Setup"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
