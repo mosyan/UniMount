@@ -632,13 +632,20 @@ function renderPartitions(data) {
       : `<span><strong>${formatBytes(totalBytes)}</strong></span><span>${p.mounted ? (p.read_write ? 'R/W' : 'R/O') : t('unmounted')}</span>`;
 
     const isHostOs = Boolean(p.is_host_os_drive);
+    const apfsRwCapable = Boolean(data.engines && data.engines.apfs_engine && data.engines.apfs_engine.rw_capable);
     const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
+    const isApfsLocked = isLinuxPlatform(data) && p.filesystem === 'apfs' && !apfsRwCapable;
+    const isBfsLocked = isLinuxPlatform(data) && p.filesystem === 'bfs';
+    const isRoOnlyDriver = isUfsLocked || isApfsLocked || isBfsLocked;
+    const roOnlyTip = isApfsLocked
+      ? 'apfs-fuse is Read-Only (safe for macOS APFS containers)'
+      : (isBfsLocked ? 'Linux kernel BeFS driver is Read-Only' : 'Install fuse-ufs for UFS R/W');
     const isWriteBlocked = rule.write_blocker === true;
     const rwBtnText = (p.mounted && p.apple_ro_trap) ? t('btn_remount_rw') : t('btn_mount_rw');
     const rwBtn = isWriteBlocked
       ? `<button class="btn btn-secondary" disabled title="Strict Write-Blocker Active (0-bit Read-Only)">🛡 ${t('wb_active_badge')}</button>`
-      : (isUfsLocked
-        ? `<button class="btn btn-secondary" disabled title="Install fuse-ufs for UFS R/W">${t('btn_ro_only')}</button>`
+      : (isRoOnlyDriver
+        ? `<button class="btn btn-secondary" disabled title="${roOnlyTip}">${t('btn_ro_only')}</button>`
         : `<button class="btn btn-success" onclick="mountPart('${escapeJsAttr(p.gpt_uuid)}', 'rw')">${rwBtnText}</button>`);
 
     let primaryRowHtml = '';
@@ -822,11 +829,13 @@ function renderRules(data) {
   }
   const parts = (data.partitions || []).filter(p => !p.is_host_os_drive);
   const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
+  const apfsRwCapable = Boolean(data.engines && data.engines.apfs_engine && data.engines.apfs_engine.rw_capable);
   const isWin = isWindowsPlatform(data);
   const isLin = isLinuxPlatform(data);
   if (!hasStateChanged('rules', {
     parts: parts.map(p => ({ u: p.gpt_uuid, n: p.resolved_name, fs: p.filesystem, r: p.rule })),
     ufsRwCapable,
+    apfsRwCapable,
     isWin,
     isLin
   })) {
@@ -857,7 +866,9 @@ function renderRules(data) {
     const isLinux = isLin
       ? ['ntfs', 'exfat', 'fat32', 'fat16', 'hfs+', 'ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem)
       : ['ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem);
-    const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
+    const isUfsLocked = (p.filesystem === 'ufs' && !ufsRwCapable)
+      || (isLin && p.filesystem === 'apfs' && !apfsRwCapable)
+      || (isLin && p.filesystem === 'bfs');
     const namingMode = r.naming_mode || 'auto_gparted';
 
     return `

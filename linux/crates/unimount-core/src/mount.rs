@@ -585,9 +585,12 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
 
     let mount_res = execute_linux_mount(&part, &mount_point, is_ro, write_blocked, uid, gid);
     match mount_res {
-        Ok(driver_used) => {
+        Ok((driver_used, actual_ro)) => {
+            if actual_ro && effective_mode != "ro" {
+                effective_mode = "ro".to_string();
+            }
             record_mount_sentinel(&part, &mount_point, &effective_mode);
-            if !is_ro {
+            if !actual_ro {
                 apply_post_mount_hygiene(&mount_point, &part.rule, cfg.global_settings.anti_macos_junk);
             }
             apply_symlink_pin(&part.rule, &mount_point);
@@ -638,12 +641,17 @@ fn execute_linux_mount(
     write_blocked: bool,
     uid: u32,
     gid: u32,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let fs = part.filesystem.as_str();
     let dev = part.device_node.as_str();
 
-    // 1. Apple APFS -> `apfs-fuse` (R/O) or kernel `apfs`
+    // 1. Apple APFS -> prefer kernel `apfs` when RW is requested & installed, else `apfs-fuse` (strict R/O)
     if fs == "apfs" {
+        if !is_ro && !write_blocked && kernel_fs_available("apfs") {
+            if run_mount_cmd("apfs", "rw", dev, mount_point).is_ok() {
+                return Ok(("kernel:apfs".to_string(), false));
+            }
+        }
         if let Some(apfs_fuse) = find_binary("apfs-fuse") {
             let mut args = vec!["-o".to_string(), format!("allow_other,uid={},gid={}", uid, gid)];
             args.push(dev.to_string());
@@ -653,23 +661,23 @@ fn execute_linux_mount(
                 .output()
                 .map_err(|e| e.to_string())?;
             if out.status.success() {
-                return Ok("apfs-fuse (R/O)".to_string());
+                return Ok(("apfs-fuse (R/O)".to_string(), true));
             }
             return Err(format!(
                 "apfs-fuse failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         } else if kernel_fs_available("apfs") {
-            let opts = if is_ro { "ro,noatime" } else { "rw" };
+            let opts = if is_ro || write_blocked { "ro,noatime" } else { "rw" };
             run_mount_cmd("apfs", opts, dev, mount_point)?;
-            return Ok("kernel:apfs".to_string());
+            return Ok(("kernel:apfs".to_string(), is_ro || write_blocked));
         }
         return Err("missing engine: Install `apfs-fuse` or `linux-apfs-rw` to mount Apple APFS volumes.".to_string());
     }
 
-    // 2. FreeBSD UFS2 -> `fuse-ufs` (RW) or kernel `ufs` (RO)
+    // 2. FreeBSD UFS2 -> `fuse-ufs` (RW) or kernel `ufs` (strict R/O)
     if fs == "ufs" {
-        if !is_ro {
+        if !is_ro && !write_blocked {
             if let Some(fuse_ufs) = find_binary("fuse-ufs") {
                 let opts = format!(
                     "rw,allow_other,fsname=ufs://{}",
@@ -680,13 +688,13 @@ fn execute_linux_mount(
                     .output()
                     .map_err(|e| e.to_string())?;
                 if out.status.success() {
-                    return Ok("fuse-ufs".to_string());
+                    return Ok(("fuse-ufs".to_string(), false));
                 }
             }
         }
         if kernel_fs_available("ufs") {
             run_mount_cmd("ufs", "ro,ufstype=ufs2,noatime", dev, mount_point)?;
-            return Ok("kernel:ufs (R/O)".to_string());
+            return Ok(("kernel:ufs (R/O)".to_string(), true));
         }
         return Err("missing engine: Kernel `ufs` module or `fuse-ufs` is not installed.".to_string());
     }
@@ -706,7 +714,7 @@ fn execute_linux_mount(
                 opts.push("windows_names".to_string());
             }
             if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
-                return Ok("kernel:ntfs3".to_string());
+                return Ok(("kernel:ntfs3".to_string(), is_ro || write_blocked));
             }
         }
         if let Some(ntfs3g) = find_binary("ntfs-3g") {
@@ -727,7 +735,7 @@ fn execute_linux_mount(
                 .output()
                 .map_err(|e| e.to_string())?;
             if out.status.success() {
-                return Ok("ntfs-3g".to_string());
+                return Ok(("ntfs-3g".to_string(), is_ro || write_blocked));
             }
             return Err(format!(
                 "ntfs-3g failed: {}",
@@ -745,8 +753,9 @@ fn execute_linux_mount(
         other => other,
     };
 
+    let forced_ro = is_ro || write_blocked || kernel_type == "befs";
     let mut opts = Vec::new();
-    if is_ro || write_blocked || kernel_type == "befs" {
+    if forced_ro {
         opts.push("ro".to_string());
         opts.push("noatime".to_string());
         if matches!(kernel_type, "ext3" | "ext4" | "xfs") {
@@ -764,7 +773,7 @@ fn execute_linux_mount(
     }
 
     run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point)?;
-    Ok(format!("kernel:{}", kernel_type))
+    Ok((format!("kernel:{}", kernel_type), forced_ro))
 }
 
 fn run_mount_cmd(fs_type: &str, opts: &str, dev: &str, mount_point: &str) -> Result<(), String> {
