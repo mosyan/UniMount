@@ -1,0 +1,88 @@
+//! Shell Completion Scripts (Bash, Zsh, Fish, PowerShell) for `unimount` Linux CLI
+
+pub fn get_completion_script(shell: &str) -> Option<&'static str> {
+    match shell.trim().to_lowercase().as_str() {
+        "bash" => Some(BASH_COMPLETION),
+        "zsh" => Some(ZSH_COMPLETION),
+        "fish" => Some(FISH_COMPLETION),
+        "powershell" | "pwsh" | "ps1" => Some(PWSH_COMPLETION),
+        _ => None,
+    }
+}
+
+const BASH_COMPLETION: &str = r#"_unimount_completions() {
+  local cur prev cmds
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  cmds="ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock image bench benchmark profile debug-bundle rule guard logs engines setup completions about version help"
+  if [[ ${COMP_CWORD} -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "${cmds} --json --quiet --no-color" -- "${cur}") )
+    return 0
+  fi
+  case "${prev}" in
+    image) COMPREPLY=( $(compgen -W "mount unmount detach inspect convert ls list engines" -- "${cur}") ) ;;
+    rule) COMPREPLY=( $(compgen -W "ls list set" -- "${cur}") ) ;;
+    profile) COMPREPLY=( $(compgen -W "normal forensic minimalist" -- "${cur}") ) ;;
+    completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
+    *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
+  esac
+}
+complete -F _unimount_completions unimount
+"#;
+
+const ZSH_COMPLETION: &str = r#"#compdef unimount
+_unimount() {
+  local -a commands
+  commands=(
+    'ls:List discovered partitions'
+    'status:Show full daemon, engine, and partition status'
+    'info:Show detailed metadata for a partition'
+    'mount:Mount a partition (--rw or --ro)'
+    'unmount:Safely unmount a partition (--force)'
+    'eject:Alias for unmount'
+    'mount-all:Mount all enabled auto-mount partitions'
+    'unmount-all:Safely unmount all managed partitions and images'
+    'open:Open mounted partition in file manager'
+    'write-blocker:Toggle 0-bit kernel BLKROSET write-blocker'
+    'doctor:Run global environment doctor or partition health check'
+    'health:Inspect partition dirty/hibernation state'
+    'repair:Run safe filesystem repair (e2fsck/ntfsfix)'
+    'locks:List processes holding open files on a partition'
+    'kill-eject:Safely terminate non-system locking processes and eject'
+    'unlock:Unlock LUKS2, BitLocker, VeraCrypt, or FileVault volume'
+    'image:Mount, CoW overlay, inspect, convert, or unmount disk images'
+    'bench:Run 64MB RW or 16MB zero-write raw RO I/O benchmark'
+    'profile:Switch Mount Profile (normal | forensic | minimalist)'
+    'debug-bundle:Export diagnostic .zip bundle'
+    'rule:List or configure per-UUID partition rules'
+    'guard:Configure global Safety Guard toggles'
+    'logs:View or follow daemon audit logs'
+    'engines:Show detected kernel, FUSE3, and filesystem engines'
+    'setup:Install filesystem dependencies and enable unimountd service'
+    'completions:Print shell completion script (bash|zsh|fish|powershell)'
+    'about:Show UniMount information'
+    'version:Show version'
+  )
+  _describe -t commands 'unimount commands' commands
+}
+_unimount "$@"
+"#;
+
+const FISH_COMPLETION: &str = r#"complete -c unimount -f
+for cmd in ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock image bench benchmark profile debug-bundle rule guard logs engines setup completions about version help
+  complete -c unimount -n "__fish_use_subcommand" -a "$cmd"
+end
+complete -c unimount -n "__fish_seen_subcommand_from image" -a "mount unmount detach inspect convert ls list engines"
+complete -c unimount -n "__fish_seen_subcommand_from rule" -a "ls list set"
+complete -c unimount -n "__fish_seen_subcommand_from profile" -a "normal forensic minimalist"
+complete -c unimount -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
+"#;
+
+const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName unimount -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $cmds = @('ls','list','status','info','mount','unmount','eject','mount-all','unmount-all','open','write-blocker','doctor','health','repair','locks','kill-eject','unlock','image','bench','benchmark','profile','debug-bundle','rule','guard','logs','engines','setup','completions','about','version','help')
+    $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+    }
+}
+"#;

@@ -1,0 +1,911 @@
+//! UniMount Official Linux Native CLI (`unimount`)
+//!
+//! 100% command, flag, JSON output, and POSIX exit-code parity (`0`..`5`)
+//! with macOS `bin/unimount` and Windows `unimount-cli`.
+
+mod completions;
+
+use serde_json::{json, Value};
+use std::io::{self, IsTerminal, Read};
+use std::process::{exit, Command};
+use std::time::Duration;
+use unimount_core::dispatcher::handle_action;
+use unimount_core::engines::find_binary;
+use unimount_core::logging::active_log_path;
+use unimount_core::security::read_api_token;
+
+const EXIT_OK: i32 = 0;
+const EXIT_ERROR: i32 = 1;
+const EXIT_INVALID_ARGS: i32 = 2;
+const EXIT_LOCKED: i32 = 3;
+const EXIT_WRITE_BLOCKED: i32 = 4;
+const EXIT_MISSING_ENG: i32 = 5;
+
+struct GlobalOpts {
+    json_out: bool,
+    quiet: bool,
+    no_color: bool,
+}
+
+fn c(opts: &GlobalOpts, code: &str, text: &str) -> String {
+    if opts.no_color {
+        text.to_string()
+    } else {
+        format!("\x1b[{}m{}\x1b[0m", code, text)
+    }
+}
+
+/// Call local `unimountd` HTTP API (`127.0.0.1:19845/api`) with `X-UniMount-Token`.
+/// Never silently swallows HTTP 401/403/405/413/500 rejections; falls back to in-process
+/// `handle_action()` ONLY when the daemon transport is unreachable.
+fn call_api(action: &str, mut payload: Value) -> Value {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("action".to_string(), json!(action));
+    } else {
+        payload = json!({ "action": action });
+    }
+
+    let url = format!("http://{}:{}/api", unimount_core::API_HOST, unimount_core::API_PORT);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(2))
+        .timeout(Duration::from_secs(60))
+        .build();
+
+    let mut req = agent
+        .post(&url)
+        .set("Content-Type", "application/json");
+    if let Some(tok) = read_api_token() {
+        req = req.set("X-UniMount-Token", &tok);
+    }
+
+    match req.send_json(payload.clone()) {
+        Ok(resp) => resp
+            .into_json::<Value>()
+            .unwrap_or_else(|e| json!({ "success": false, "message": format!("Invalid daemon JSON: {}", e) })),
+        Err(ureq::Error::Status(code, resp)) => {
+            resp.into_json::<Value>().unwrap_or_else(|_| {
+                json!({
+                    "success": false,
+                    "http_status": code,
+                    "message": format!("Daemon rejected request with HTTP {}", code)
+                })
+            })
+        }
+        Err(ureq::Error::Transport(_)) => {
+            // Daemon offline: execute directly in-process
+            handle_action(action, &payload)
+        }
+    }
+}
+
+fn exit_code_for_response(res: &Value) -> i32 {
+    if res["success"].as_bool() == Some(true) {
+        return EXIT_OK;
+    }
+    if res["write_blocked"].as_bool() == Some(true) {
+        return EXIT_WRITE_BLOCKED;
+    }
+    if res["locked"].as_bool() == Some(true)
+        || res["locked_by"].as_array().map(|a| !a.is_empty()).unwrap_or(false)
+    {
+        return EXIT_LOCKED;
+    }
+    if res["missing_engine"].as_bool() == Some(true) {
+        return EXIT_MISSING_ENG;
+    }
+    EXIT_ERROR
+}
+
+fn print_result(opts: &GlobalOpts, res: &Value) -> i32 {
+    let code = exit_code_for_response(res);
+    if opts.json_out {
+        println!("{}", serde_json::to_string_pretty(res).unwrap_or_default());
+        return code;
+    }
+    if opts.quiet {
+        if let Some(mp) = res["mount_point"].as_str().filter(|s| !s.is_empty()) {
+            println!("{}", mp);
+        } else if code != EXIT_OK {
+            eprintln!("{}", res["message"].as_str().unwrap_or("Error"));
+        }
+        return code;
+    }
+    let msg = res["message"].as_str().unwrap_or(if code == EXIT_OK { "OK" } else { "Failed" });
+    if code == EXIT_OK {
+        println!("{} {}", c(opts, "32;1", "✓"), msg);
+    } else {
+        eprintln!("{} {}", c(opts, "31;1", "✗"), msg);
+    }
+    if let Some(out) = res["output"].as_str().filter(|s| !s.trim().is_empty()) {
+        println!("{}", out);
+    }
+    code
+}
+
+fn format_gb(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 GB".to_string();
+    }
+    let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gb >= 1.0 {
+        format!("{:.1} GB", gb)
+    } else {
+        format!("{:.0} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn print_help() {
+    println!(
+        "UniMount {} (Linux Native) — Universal Partition Mounter, Forensic Write-Blocker & Image Engine
+by Mochamad Syaiful Anwar (@mosyans) — https://mosyans.web.id
+
+USAGE:
+  unimount [GLOBAL FLAGS] <COMMAND> [ARGS...]
+
+GLOBAL FLAGS:
+  --json                 Machine-readable JSON output
+  -q, --quiet            Minimal output (mount point or error only)
+  --no-color             Disable ANSI terminal colors
+
+COMMANDS:
+  ls | list [--all]                      List discovered partitions (--all includes ignored)
+  status                                 Show daemon, profile, engine, and partition summary
+  info <id>                              Inspect detailed metadata for one partition
+  mount <id> [--rw | --ro]               Mount partition (respects Write-Blocker & Dirty Guard)
+  unmount | eject <id> [--force]         Safely flush and unmount partition
+  mount-all                              Mount all enabled auto-mount partitions
+  unmount-all [--shutdown]               Safely unmount all managed partitions & images
+  open <id>                              Open mounted partition in File Manager (xdg-open)
+  write-blocker <id> <on|off|status>     Toggle 0-bit kernel BLKROSET write-blocker
+  doctor [id] | health <id>              Run global system doctor or partition health check
+  repair <id>                            Run safe filesystem repair (e2fsck / ntfsfix)
+  locks <id>                             Show processes locking a mounted partition
+  kill-eject <id>                        Terminate non-system lockers and force eject
+  unlock <target> [--rw|--ro] [--type bitlocker|luks2|veracrypt|filevault]
+                  [--password PW | --key 48-DIGIT | --stdin]
+  image mount <file> [--rw|--ro|--overlay|--cow]
+  image unmount | detach <id|mp|name> [--discard|--commit]
+  image inspect <file>                   Inspect 64KB+512B magic signature & disk metadata
+  image convert <file> --to <fmt> [-o <out>]
+  image ls | list                        List active mounted images & CoW overlays
+  image engines                          Show available Linux image/archive engines
+  bench | benchmark <id>                 64MB seq RW or 16MB zero-write raw RO I/O test
+  profile [normal|forensic|minimalist]   Get or switch global Mount Profile
+  debug-bundle                           Export diagnostic .zip bundle to Desktop
+  rule ls | list                         List configured per-UUID partition rules
+  rule set <id> [--boot on|off] [--mode|--policy rw|ro|ask|ignore]
+                [--naming custom|auto_gparted] [--label NAME] [--icon ICON]
+                [--symlink PATH] [--ignore on|off] [--junk on|off] [--fsck on|off]
+  guard [--boot on|off] [--shutdown on|off] [--junk on|off]
+  logs [--tail N] [-f | --follow]        Show or follow daemon audit logs
+  engines                                Show kernel modules, FUSE3 & userspace drivers
+  setup [--optional]                     Install Linux filesystem tools & enable unimountd
+  completions <bash|zsh|fish|powershell> Print shell completion script
+  about | version | help                 Show metadata, version, or help
+
+EXIT CODES:
+  0 OK | 1 Error | 2 Invalid Args | 3 Locked | 4 Write-Blocked | 5 Missing Engine",
+        unimount_core::VERSION
+    );
+}
+
+fn parse_on_off(v: &str) -> Option<bool> {
+    match v.trim().to_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Some(true),
+        "off" | "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut opts = GlobalOpts {
+        json_out: false,
+        quiet: false,
+        no_color: !io::stdout().is_terminal() || std::env::var_os("NO_COLOR").is_some(),
+    };
+    let mut args = Vec::new();
+    for a in raw_args {
+        match a.as_str() {
+            "--json" => opts.json_out = true,
+            "-q" | "--quiet" => opts.quiet = true,
+            "--no-color" => opts.no_color = true,
+            _ => args.push(a),
+        }
+    }
+
+    if args.is_empty() {
+        print_help();
+        exit(EXIT_OK);
+    }
+
+    let cmd = args[0].as_str();
+    let rest = &args[1..];
+
+    let code = match cmd {
+        "help" | "-h" | "--help" => {
+            print_help();
+            EXIT_OK
+        }
+        "version" | "-v" | "--version" => {
+            if opts.json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "app": "UniMount",
+                        "version": unimount_core::VERSION,
+                        "platform": "linux",
+                        "arch": std::env::consts::ARCH
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "UniMount {} (Linux Native, {})",
+                    unimount_core::VERSION,
+                    std::env::consts::ARCH
+                );
+            }
+            EXIT_OK
+        }
+        "about" => {
+            let info = json!({
+                "app": "UniMount by Mosyans",
+                "version": unimount_core::VERSION,
+                "platform": "linux",
+                "arch": std::env::consts::ARCH,
+                "author": "Mochamad Syaiful Anwar (@mosyans)",
+                "website": "https://mosyans.web.id",
+                "repository": "https://github.com/mosyans/UniMount",
+                "license": "MIT"
+            });
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&info).unwrap_or_default());
+            } else {
+                println!(
+                    "{} v{} — Linux Native Edition (Rust + Kernel/FUSE3 + systemd/OpenRC/runit)",
+                    c(&opts, "36;1", "UniMount"),
+                    unimount_core::VERSION
+                );
+                println!("Author : Mochamad Syaiful Anwar (@mosyans)");
+                println!("Web    : https://mosyans.web.id");
+                println!("Repo   : https://github.com/mosyans/UniMount");
+                println!("License: MIT");
+            }
+            EXIT_OK
+        }
+        "completions" => {
+            let Some(shell) = rest.first() else {
+                eprintln!("Usage: unimount completions <bash|zsh|fish|powershell>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            if let Some(script) = completions::get_completion_script(shell) {
+                print!("{}", script);
+                EXIT_OK
+            } else {
+                eprintln!("Unknown shell '{}'. Supported: bash, zsh, fish, powershell.", shell);
+                EXIT_INVALID_ARGS
+            }
+        }
+        "status" => {
+            let res = call_api("status", json!({}));
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                let running = res["engines"]["system_daemon"]["running"].as_bool().unwrap_or(false);
+                let init = res["engines"]["system_daemon"]["init_system"].as_str().unwrap_or("unknown");
+                let prof = res["mount_profile"].as_str().unwrap_or("normal");
+                let parts = res["partitions"].as_array().map(|a| a.len()).unwrap_or(0);
+                let imgs = res["mounted_images"].as_array().map(|a| a.len()).unwrap_or(0);
+                println!("{} v{} (Linux Native)", c(&opts, "36;1", "UniMount"), unimount_core::VERSION);
+                println!("Daemon  : {} (init={})", if running { c(&opts, "32;1", "ACTIVE") } else { c(&opts, "33;1", "STOPPED / USER MODE") }, init);
+                println!("Profile : {}", prof.to_uppercase());
+                println!("Volumes : {} partition(s), {} mounted image(s)", parts, imgs);
+            }
+            EXIT_OK
+        }
+        "ls" | "list" => {
+            let show_all = rest.iter().any(|a| a == "--all" || a == "-a");
+            let res = call_api("status", json!({}));
+            let parts = res["partitions"].as_array().cloned().unwrap_or_default();
+            let filtered: Vec<Value> = parts
+                .into_iter()
+                .filter(|p| show_all || !p["rule"]["ignored"].as_bool().unwrap_or(false))
+                .collect();
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&filtered).unwrap_or_default());
+            } else if filtered.is_empty() {
+                println!("No eligible partitions discovered.");
+            } else {
+                println!(
+                    "{:<14} {:<18} {:<10} {:<10} {:<12} {}",
+                    "DEVICE", "NAME", "FS", "SIZE", "STATE", "MOUNT POINT"
+                );
+                for p in &filtered {
+                    let dev = p["bsd_name"].as_str().unwrap_or("-");
+                    let name = p["resolved_name"].as_str().unwrap_or("-");
+                    let fs = p["filesystem"].as_str().unwrap_or("-");
+                    let sz = format_gb(p["size_bytes"].as_u64().unwrap_or(0));
+                    let mounted = p["mounted"].as_bool().unwrap_or(false);
+                    let rw = p["read_write"].as_bool().unwrap_or(false);
+                    let state = if p["is_host_os_drive"].as_bool().unwrap_or(false) {
+                        "HOST-OS"
+                    } else if p["encrypted"].as_bool().unwrap_or(false) && !mounted {
+                        "LOCKED"
+                    } else if mounted {
+                        if rw { "RW" } else { "RO" }
+                    } else {
+                        "UNMOUNTED"
+                    };
+                    let mp = p["mount_point"].as_str().unwrap_or("-");
+                    println!("{:<14} {:<18} {:<10} {:<10} {:<12} {}", dev, name, fs, sz, state, mp);
+                }
+            }
+            EXIT_OK
+        }
+        "info" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount info <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("status", json!({}));
+            let needle = id.trim().strip_prefix("/dev/").unwrap_or(id.trim());
+            let found = res["partitions"].as_array().and_then(|arr| {
+                arr.iter().find(|p| {
+                    p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                        || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(needle)).unwrap_or(false)
+                        || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                        || p["mount_point"].as_str() == Some(id.as_str())
+                })
+            });
+            match found {
+                Some(p) => {
+                    println!("{}", serde_json::to_string_pretty(p).unwrap_or_default());
+                    EXIT_OK
+                }
+                None => {
+                    eprintln!("Partition '{}' not found.", id);
+                    EXIT_ERROR
+                }
+            }
+        }
+        "mount" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount mount <id> [--rw | --ro]");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let mode = if rest.iter().any(|a| a == "--ro") {
+                Some("ro")
+            } else if rest.iter().any(|a| a == "--rw") {
+                Some("rw")
+            } else {
+                None
+            };
+            let mut payload = json!({ "id": id });
+            if let Some(m) = mode {
+                payload["mode"] = json!(m);
+            }
+            let res = call_api("mount", payload);
+            print_result(&opts, &res)
+        }
+        "unmount" | "eject" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount unmount <id> [--force]");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let force = rest.iter().any(|a| a == "--force" || a == "-f");
+            let res = call_api("unmount", json!({ "id": id, "force": force }));
+            print_result(&opts, &res)
+        }
+        "mount-all" => {
+            let res = call_api("mount_all", json!({}));
+            print_result(&opts, &res)
+        }
+        "unmount-all" => {
+            let shutdown = rest.iter().any(|a| a == "--shutdown");
+            let res = call_api("unmount_all", json!({ "shutdown": shutdown }));
+            print_result(&opts, &res)
+        }
+        "open" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount open <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let status = call_api("status", json!({}));
+            let needle = id.trim().strip_prefix("/dev/").unwrap_or(id.trim());
+            let mp = status["partitions"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter().find(|p| {
+                        p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                            || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(needle)).unwrap_or(false)
+                            || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                    })
+                })
+                .and_then(|p| p["mount_point"].as_str())
+                .filter(|s| !s.is_empty());
+            match mp {
+                Some(path) => {
+                    if let Some(xdg) = find_binary("xdg-open") {
+                        let _ = Command::new(xdg).arg(path).spawn();
+                        println!("Opened {}", path);
+                        EXIT_OK
+                    } else {
+                        eprintln!("xdg-open not found. Mount point: {}", path);
+                        EXIT_MISSING_ENG
+                    }
+                }
+                None => {
+                    eprintln!("Partition '{}' is not mounted or not found.", id);
+                    EXIT_ERROR
+                }
+            }
+        }
+        "write-blocker" => {
+            if rest.len() < 2 {
+                eprintln!("Usage: unimount write-blocker <id> <on|off|status>");
+                exit(EXIT_INVALID_ARGS);
+            }
+            let id = &rest[0];
+            let sub = rest[1].to_lowercase();
+            if sub == "status" {
+                let res = call_api("status", json!({}));
+                let needle = id.trim().strip_prefix("/dev/").unwrap_or(id.trim());
+                let found = res["partitions"].as_array().and_then(|arr| {
+                    arr.iter().find(|p| {
+                        p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                            || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(needle)).unwrap_or(false)
+                            || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                    })
+                });
+                if let Some(p) = found {
+                    let wb = p["rule"]["write_blocker"].as_bool().unwrap_or(false);
+                    if opts.json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({ "success": true, "write_blocker": wb })).unwrap_or_default());
+                    } else {
+                        println!("Write-Blocker ({}): {}", id, if wb { "ON" } else { "OFF" });
+                    }
+                    EXIT_OK
+                } else {
+                    eprintln!("Partition '{}' not found.", id);
+                    EXIT_ERROR
+                }
+            } else if let Some(enabled) = parse_on_off(&sub) {
+                let res = call_api("toggle_write_blocker", json!({ "id": id, "enabled": enabled }));
+                print_result(&opts, &res)
+            } else {
+                eprintln!("Invalid state '{}'. Use: on | off | status.", rest[1]);
+                EXIT_INVALID_ARGS
+            }
+        }
+        "doctor" | "health" => {
+            let payload = if let Some(id) = rest.first() {
+                json!({ "id": id })
+            } else {
+                json!({})
+            };
+            let act = if cmd == "doctor" && rest.is_empty() { "doctor" } else { "health" };
+            let res = call_api(act, payload);
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                if let Some(checks) = res["checks"].as_array() {
+                    println!("{}", c(&opts, "36;1", "=== UniMount Linux System Doctor ==="));
+                    for chk in checks {
+                        let ok = chk["ok"].as_bool().unwrap_or(false);
+                        let icon = if ok { c(&opts, "32;1", "✓") } else { c(&opts, "33;1", "!") };
+                        println!("{} {:<52} {}", icon, chk["name"].as_str().unwrap_or(""), chk["detail"].as_str().unwrap_or(""));
+                    }
+                }
+                let _ = print_result(&opts, &res);
+            }
+            if res["healthy"].as_bool() == Some(false) { EXIT_ERROR } else { EXIT_OK }
+        }
+        "repair" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount repair <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("repair", json!({ "id": id }));
+            print_result(&opts, &res)
+        }
+        "locks" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount locks <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("lsof", json!({ "id": id }));
+            let locks = res["locks"].as_array().cloned().unwrap_or_default();
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else if locks.is_empty() {
+                println!("No active open-file locks found on '{}'.", id);
+            } else {
+                for l in &locks {
+                    println!(
+                        "PID {:<7} {:<16} {:<10} {}",
+                        l["pid"].as_u64().unwrap_or(0),
+                        l["command"].as_str().unwrap_or("-"),
+                        l["user"].as_str().unwrap_or("-"),
+                        l["path"].as_str().unwrap_or("-")
+                    );
+                }
+            }
+            if locks.is_empty() { EXIT_OK } else { EXIT_LOCKED }
+        }
+        "kill-eject" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount kill-eject <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("kill_locks_and_eject", json!({ "id": id }));
+            print_result(&opts, &res)
+        }
+        "unlock" => {
+            let Some(target) = rest.first() else {
+                eprintln!("Usage: unimount unlock <target> [--rw|--ro] [--type TYPE] [--password PW | --key KEY | --stdin]");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let mut mode = "rw";
+            let mut enc_type: Option<String> = None;
+            let mut password = String::new();
+            let mut recovery_key = String::new();
+            let mut read_stdin = false;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--ro" => mode = "ro",
+                    "--rw" => mode = "rw",
+                    "--stdin" => read_stdin = true,
+                    "--type" if i + 1 < rest.len() => {
+                        i += 1;
+                        enc_type = Some(rest[i].clone());
+                    }
+                    "--password" if i + 1 < rest.len() => {
+                        i += 1;
+                        password = rest[i].clone();
+                    }
+                    "--key" if i + 1 < rest.len() => {
+                        i += 1;
+                        recovery_key = rest[i].clone();
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            if read_stdin {
+                let mut buf = String::new();
+                let _ = io::stdin().read_to_string(&mut buf);
+                password = buf.trim_end_matches(&['\r', '\n'][..]).to_string();
+            } else if password.is_empty() && recovery_key.is_empty() && io::stdin().is_terminal() {
+                password = rpassword::prompt_password("Passphrase: ").unwrap_or_default();
+            }
+            let mut payload = json!({
+                "target": target,
+                "password": password,
+                "recovery_key": recovery_key,
+                "mode": mode
+            });
+            if let Some(t) = enc_type {
+                payload["encryption_type"] = json!(t);
+            }
+            let res = call_api("unlock_encrypted", payload);
+            print_result(&opts, &res)
+        }
+        "image" => handle_image_cmd(&opts, rest),
+        "bench" | "benchmark" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount benchmark <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("benchmark_partition", json!({ "id": id }));
+            print_result(&opts, &res)
+        }
+        "profile" => {
+            if let Some(prof) = rest.first() {
+                let res = call_api("set_mount_profile", json!({ "profile": prof }));
+                print_result(&opts, &res)
+            } else {
+                let res = call_api("status", json!({}));
+                let p = res["mount_profile"].as_str().unwrap_or("normal");
+                if opts.json_out {
+                    println!("{}", serde_json::to_string_pretty(&json!({ "mount_profile": p })).unwrap_or_default());
+                } else {
+                    println!("Active Mount Profile: {}", p);
+                }
+                EXIT_OK
+            }
+        }
+        "debug-bundle" => {
+            let res = call_api("export_debug_bundle", json!({}));
+            print_result(&opts, &res)
+        }
+        "rule" => handle_rule_cmd(&opts, rest),
+        "guard" => handle_guard_cmd(&opts, rest),
+        "logs" => handle_logs_cmd(&opts, rest),
+        "engines" => {
+            let res = call_api("status", json!({ "refresh_engines": true }));
+            println!("{}", serde_json::to_string_pretty(&res["engines"]).unwrap_or_default());
+            EXIT_OK
+        }
+        "setup" => {
+            let include_optional = rest.iter().any(|a| a == "--optional");
+            let res = call_api("install_system", json!({ "include_optional": include_optional }));
+            print_result(&opts, &res)
+        }
+        other => {
+            eprintln!("Unknown command '{}'. Run `unimount help` for usage.", other);
+            EXIT_INVALID_ARGS
+        }
+    };
+
+    exit(code);
+}
+
+fn handle_image_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let Some(sub) = rest.first().map(|s| s.as_str()) else {
+        eprintln!("Usage: unimount image <mount|unmount|detach|inspect|convert|ls|engines>");
+        return EXIT_INVALID_ARGS;
+    };
+    let tail = &rest[1..];
+    match sub {
+        "mount" => {
+            let Some(file) = tail.first() else {
+                eprintln!("Usage: unimount image mount <file> [--rw|--ro|--overlay|--cow]");
+                return EXIT_INVALID_ARGS;
+            };
+            if tail.iter().any(|a| a == "--overlay" || a == "--cow") {
+                let res = call_api("mount_image_overlay", json!({ "file_path": file }));
+                return print_result(opts, &res);
+            }
+            let mode = if tail.iter().any(|a| a == "--rw") { "rw" } else { "ro" };
+            let res = call_api("mount_image", json!({ "file_path": file, "mode": mode }));
+            print_result(opts, &res)
+        }
+        "unmount" | "detach" => {
+            let Some(target) = tail.first() else {
+                eprintln!("Usage: unimount image unmount <id|mp|name> [--discard|--commit]");
+                return EXIT_INVALID_ARGS;
+            };
+            let ov = if tail.iter().any(|a| a == "--commit") {
+                "commit"
+            } else {
+                "discard"
+            };
+            let res = call_api("unmount_image", json!({ "id": target, "overlay_action": ov }));
+            print_result(opts, &res)
+        }
+        "inspect" => {
+            let Some(file) = tail.first() else {
+                eprintln!("Usage: unimount image inspect <file>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_api("inspect_image", json!({ "file_path": file }));
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                return exit_code_for_response(&res);
+            }
+            if let Some(report) = res["report"].as_str() {
+                println!("{}", report);
+                EXIT_OK
+            } else {
+                print_result(opts, &res)
+            }
+        }
+        "convert" => {
+            let Some(file) = tail.first() else {
+                eprintln!("Usage: unimount image convert <file> --to <fmt> [-o <out>]");
+                return EXIT_INVALID_ARGS;
+            };
+            let mut to_fmt: Option<String> = None;
+            let mut out_path: Option<String> = None;
+            let mut i = 1;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--to" if i + 1 < tail.len() => {
+                        i += 1;
+                        to_fmt = Some(tail[i].clone());
+                    }
+                    "-o" | "--output" if i + 1 < tail.len() => {
+                        i += 1;
+                        out_path = Some(tail[i].clone());
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let Some(fmt) = to_fmt else {
+                eprintln!("Missing required `--to <format>` flag.");
+                return EXIT_INVALID_ARGS;
+            };
+            let mut payload = json!({ "file_path": file, "target_format": fmt });
+            if let Some(o) = out_path {
+                payload["output_path"] = json!(o);
+            }
+            let res = call_api("convert_image", payload);
+            print_result(opts, &res)
+        }
+        "ls" | "list" => {
+            let res = call_api("status", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res["mounted_images"]).unwrap_or_default());
+            EXIT_OK
+        }
+        "engines" => {
+            let res = call_api("status", json!({ "refresh_engines": true }));
+            println!("{}", serde_json::to_string_pretty(&res["image_engines"]).unwrap_or_default());
+            EXIT_OK
+        }
+        _ => {
+            eprintln!("Unknown image subcommand '{}'.", sub);
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_rule_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let Some(sub) = rest.first().map(|s| s.as_str()) else {
+        eprintln!("Usage: unimount rule <ls|set>");
+        return EXIT_INVALID_ARGS;
+    };
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("status", json!({}));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&res["config"]["partition_rules"]).unwrap_or_default()
+            );
+            EXIT_OK
+        }
+        "set" => {
+            if rest.len() < 2 {
+                eprintln!("Usage: unimount rule set <id> [--boot on|off] [--mode rw|ro] [--label NAME] ...");
+                return EXIT_INVALID_ARGS;
+            }
+            let id = &rest[1];
+            let mut rule = serde_json::Map::new();
+            let mut explicit_naming = false;
+            let mut i = 2;
+            while i < rest.len() {
+                let flag = rest[i].as_str();
+                if i + 1 >= rest.len() {
+                    eprintln!("Flag '{}' requires a value.", flag);
+                    return EXIT_INVALID_ARGS;
+                }
+                i += 1;
+                let val = &rest[i];
+                match flag {
+                    "--boot" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("auto_mount_boot".to_string(), json!(b));
+                    }
+                    "--mode" | "--policy" => {
+                        if val == "ignore" {
+                            rule.insert("ignored".to_string(), json!(true));
+                            rule.insert("auto_mount_policy".to_string(), json!("ignore"));
+                        } else if matches!(val.as_str(), "rw" | "ro" | "ask") {
+                            rule.insert("ignored".to_string(), json!(false));
+                            rule.insert("auto_mount_policy".to_string(), json!(val));
+                            if matches!(val.as_str(), "rw" | "ro") {
+                                rule.insert("mount_mode".to_string(), json!(val));
+                            }
+                        } else {
+                            return EXIT_INVALID_ARGS;
+                        }
+                    }
+                    "--naming" => {
+                        explicit_naming = true;
+                        rule.insert("naming_mode".to_string(), json!(val));
+                    }
+                    "--label" => {
+                        rule.insert("custom_name".to_string(), json!(val));
+                        if !explicit_naming {
+                            rule.insert("naming_mode".to_string(), json!("custom"));
+                        }
+                    }
+                    "--icon" => {
+                        rule.insert("custom_icon".to_string(), json!(val));
+                    }
+                    "--symlink" => {
+                        rule.insert("symlink_path".to_string(), json!(val));
+                    }
+                    "--ignore" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("ignored".to_string(), json!(b));
+                    }
+                    "--junk" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("anti_macos_junk".to_string(), json!(b));
+                    }
+                    "--fsck" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("run_fsck_premount".to_string(), json!(b));
+                    }
+                    _ => {
+                        eprintln!("Unknown rule flag '{}'.", flag);
+                        return EXIT_INVALID_ARGS;
+                    }
+                }
+                i += 1;
+            }
+            let res = call_api("save_rule", json!({ "gpt_uuid": id, "rule": Value::Object(rule) }));
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Unknown rule subcommand '{}'.", sub);
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_guard_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    if rest.is_empty() {
+        let res = call_api("status", json!({}));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&res["config"]["global_settings"]).unwrap_or_default()
+        );
+        return EXIT_OK;
+    }
+    let mut gs = serde_json::Map::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let flag = rest[i].as_str();
+        if i + 1 >= rest.len() {
+            return EXIT_INVALID_ARGS;
+        }
+        i += 1;
+        let Some(b) = parse_on_off(&rest[i]) else {
+            return EXIT_INVALID_ARGS;
+        };
+        match flag {
+            "--boot" => {
+                gs.insert("auto_mount_on_boot".to_string(), json!(b));
+            }
+            "--shutdown" => {
+                gs.insert("safe_unmount_on_shutdown".to_string(), json!(b));
+            }
+            "--junk" => {
+                gs.insert("anti_macos_junk".to_string(), json!(b));
+                gs.insert("anti_windows_junk".to_string(), json!(b));
+                gs.insert("disable_spotlight_indexing".to_string(), json!(b));
+            }
+            _ => return EXIT_INVALID_ARGS,
+        }
+        i += 1;
+    }
+    let res = call_api("save_global", json!({ "global_settings": Value::Object(gs) }));
+    print_result(opts, &res)
+}
+
+fn handle_logs_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    if rest.iter().any(|a| a == "-f" || a == "--follow") {
+        let log_path = active_log_path();
+        if let Some(tail) = find_binary("tail") {
+            let _ = Command::new(tail)
+                .args(["-f", &log_path.to_string_lossy()])
+                .status();
+            return EXIT_OK;
+        }
+    }
+    let mut limit: u64 = 100;
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == "--tail" && i + 1 < rest.len() {
+            limit = rest[i + 1].parse::<u64>().unwrap_or(100).max(1);
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    let res = call_api("logs", json!({ "limit": limit }));
+    if opts.json_out {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else if let Some(lines) = res["logs"].as_array() {
+        for l in lines {
+            if let Some(s) = l.as_str() {
+                println!("{}", s);
+            }
+        }
+    }
+    EXIT_OK
+}

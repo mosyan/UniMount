@@ -1,0 +1,17 @@
+[package]
+name = "unimount-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "unimount"
+path = "src/main.rs"
+
+[dependencies]
+unimount-core = { path = "../unimount-core" }
+serde_json.workspace = true
+ureq.workspace = true
+rpassword.workspace = true
+libc.workspace = true
