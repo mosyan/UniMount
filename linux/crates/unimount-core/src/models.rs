@@ -84,7 +84,7 @@ fn default_rw() -> String {
     "rw".to_string()
 }
 fn default_uid() -> u32 {
-    1000
+    0 // 0 = Auto-resolve active desktop user UID/GID at mount time
 }
 fn default_profile() -> String {
     "normal".to_string()
@@ -104,8 +104,8 @@ impl Default for GlobalSettings {
             anti_windows_junk: true,
             anti_linux_indexer: true,
             warn_fast_startup: true,
-            default_linux_uid: 1000,
-            default_linux_gid: 1000,
+            default_linux_uid: 0,
+            default_linux_gid: 0,
             auto_import_zfs_pools: true,
             mount_profile: default_profile(),
         }
@@ -198,8 +198,8 @@ impl PartitionRule {
             anti_macos_junk: true,
             disable_spotlight: true,
             run_fsck_premount: is_ext,
-            linux_uid: 1000,
-            linux_gid: 1000,
+            linux_uid: 0,
+            linux_gid: 0,
             custom_icon: "auto".to_string(),
             ignored: false,
             write_blocker: false,

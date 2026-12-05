@@ -979,7 +979,7 @@ function renderRules(data) {
             </div>
             <div class="linux-inline-controls">
               <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-                <input type="checkbox" id="fsck_${uidEsc}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck
+                <input type="checkbox" id="fsck_${uidEsc}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck (EXT)
               </label>
               <input type="number" class="ui-input" id="uid_${uidEsc}" value="${r.linux_uid || 1000}" style="width:74px;" title="Linux UID">
               <input type="number" class="ui-input" id="gid_${uidEsc}" value="${r.linux_gid || 1000}" style="width:74px;" title="Linux GID">
@@ -1261,6 +1261,8 @@ function renderGuardAndLogs(data) {
   if (hasStateChanged('guard', { g, isWin })) {
     document.getElementById('chkBootMount').checked = g.auto_mount_on_boot !== false;
     document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
+    const sleepEl = document.getElementById('chkSleepUnmount');
+    if (sleepEl) sleepEl.checked = Boolean(g.unmount_on_sleep);
     document.getElementById('chkAntiJunk').checked = isWin
       ? (g.anti_windows_junk !== false && g.anti_macos_junk !== false)
       : (g.anti_macos_junk !== false);
@@ -1311,7 +1313,9 @@ async function checkHealth(id, bsd) {
   showToast(`Inspecting filesystem health for ${devLabel}...`);
   const res = await callApi('health', { id });
   const isClean = Boolean(res.healthy || res.clean || res.status === 'clean');
-  const repairBtn = `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
+  const partObj = (currentState?.partitions || []).find(p => p.gpt_uuid === id || p.bsd_name === bsd);
+  const isHostOs = Boolean(partObj && partObj.is_host_os_drive);
+  const repairBtn = isHostOs ? '' : `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
     <button class="btn btn-amber" onclick="repairDisk('${escapeJsAttr(id)}', '${escapeJsAttr(bsd)}')">${t('btn_repair_disk')}</button>
   </div>`;
 
@@ -1450,9 +1454,11 @@ async function savePartitionRule(gpt_uuid, filesystem) {
 
 async function saveGlobalToggles() {
   const antiJunk = document.getElementById('chkAntiJunk').checked;
+  const sleepEl = document.getElementById('chkSleepUnmount');
   const global_settings = {
     auto_mount_on_boot: document.getElementById('chkBootMount').checked,
     safe_unmount_on_shutdown: document.getElementById('chkShutdownUnmount').checked,
+    unmount_on_sleep: sleepEl ? sleepEl.checked : false,
     anti_macos_junk: antiJunk,
     anti_windows_junk: antiJunk,
     disable_spotlight_indexing: antiJunk

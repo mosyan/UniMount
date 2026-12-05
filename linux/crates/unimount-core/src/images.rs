@@ -42,21 +42,74 @@ fn next_free_nbd_device() -> Option<String> {
     None
 }
 
+fn try_mount_single_block_dev(dev: &str, target_dir: &Path, readonly: bool) -> bool {
+    let mp = target_dir.to_string_lossy();
+    let opts = if readonly { "ro,noatime" } else { "rw" };
+    if Command::new("mount")
+        .args(["-o", opts, dev, &mp])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+    // Try NTFS (kernel ntfs3 -> ntfs-3g)
+    let ntfs_opts = format!("{},uid={},gid={},iocharset=utf8", opts, uid, gid);
+    if Command::new("mount")
+        .args(["-t", "ntfs3", "-o", &ntfs_opts, dev, &mp])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if let Some(ntfs3g) = find_binary("ntfs-3g") {
+        let n3_opts = format!("{},uid={},gid={}", opts, uid, gid);
+        if Command::new(ntfs3g)
+            .args(["-o", &n3_opts, dev, &mp])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    // Try APFS (`apfs-fuse` strict R/O)
+    if let Some(apfs) = find_binary("apfs-fuse") {
+        let apfs_opts = format!("allow_other,uid={},gid={}", uid, gid);
+        if Command::new(apfs)
+            .args(["-o", &apfs_opts, dev, &mp])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn settle_block_partitions(dev_node: &str) {
+    if let Some(pp) = find_binary("partprobe") {
+        let _ = Command::new(pp).arg(dev_node).output();
+    }
+    if let Some(udev) = find_binary("udevadm") {
+        let _ = Command::new(udev).args(["settle", "--timeout=3"]).output();
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 fn mount_block_or_partitions(
     dev_node: &str,
     mount_root: &Path,
     readonly: bool,
 ) -> Result<(String, Vec<String>), String> {
     fs::create_dir_all(mount_root).map_err(|e| e.to_string())?;
-    let opts = if readonly { "ro,noatime" } else { "rw" };
 
-    // Direct mount attempt (unpartitioned ISO / ext4 / fat / squashfs image)
-    if Command::new("mount")
-        .args(["-o", opts, dev_node, &mount_root.to_string_lossy()])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-    {
+    // Direct mount attempt (unpartitioned ISO / ext4 / fat / ntfs / apfs / squashfs image)
+    if try_mount_single_block_dev(dev_node, mount_root, readonly) {
         return Ok((mount_root.to_string_lossy().to_string(), Vec::new()));
     }
 
@@ -69,12 +122,7 @@ fn mount_block_or_partitions(
         }
         let sub_dir = mount_root.join(format!("part_{}", p));
         let _ = fs::create_dir_all(&sub_dir);
-        if Command::new("mount")
-            .args(["-o", opts, &part_dev, &sub_dir.to_string_lossy()])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
+        if try_mount_single_block_dev(&part_dev, &sub_dir, readonly) {
             sub_mounts.push(sub_dir.to_string_lossy().to_string());
         } else {
             let _ = fs::remove_dir(&sub_dir);
@@ -202,7 +250,7 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
             Err(e) => return json!({ "success": false, "message": e.to_string() }),
         };
         let _ = out;
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        settle_block_partitions(&nbd_dev);
         match mount_block_or_partitions(&nbd_dev, &mount_dir, readonly) {
             Ok((mp, subs)) => {
                 return register_mounted_image(MountedImage {
@@ -337,6 +385,135 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
         return json!({ "success": false, "message": format!("{} failed mounting {}", tool_name, file_name) });
     }
 
+    // 4b. Specialized formats: Apple DMG (`dmg2img`), Windows WIM (`wimlib-imagex`),
+    //     Optical BIN/MDF/NRG/CDI (`iat`), MAME CHD (`chdman`) -> stage/convert & mount
+    if fmt == "wim" {
+        if let Some(wimlib) = find_binary("wimlib-imagex") {
+            let out = Command::new(&wimlib)
+                .args(["mount", file_path, "1", &mount_dir.to_string_lossy()])
+                .output();
+            if out.map(|o| o.status.success()).unwrap_or(false) {
+                return register_mounted_image(MountedImage {
+                    id,
+                    file_path: file_path.to_string(),
+                    file_name,
+                    format: fmt.to_string(),
+                    engine: "wimlib-imagex".to_string(),
+                    mount_point: mount_dir.to_string_lossy().to_string(),
+                    dev_node: None,
+                    staging_dir: None,
+                    pid: None,
+                    mode: "ro".to_string(),
+                    overlay: false,
+                    overlay_path: None,
+                    sub_mounts: Vec::new(),
+                    mounted_at: Utc::now().to_rfc3339(),
+                });
+            }
+        }
+    }
+
+    if fmt == "dmg" && is_root() {
+        if let Some(dmg2img) = find_binary("dmg2img") {
+            let stage_dir = staging_base_dir("staging").join(&id);
+            let _ = fs::create_dir_all(&stage_dir);
+            let raw_img = stage_dir.join("converted.img");
+            if Command::new(dmg2img)
+                .args([file_path, &raw_img.to_string_lossy()])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                if let Ok(o) = Command::new("losetup")
+                    .args(["--find", "--show", "--partscan", "--read-only", &raw_img.to_string_lossy()])
+                    .output()
+                {
+                    if o.status.success() {
+                        let loop_dev = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                        settle_block_partitions(&loop_dev);
+                        if let Ok((mp, subs)) = mount_block_or_partitions(&loop_dev, &mount_dir, true) {
+                            return register_mounted_image(MountedImage {
+                                id,
+                                file_path: file_path.to_string(),
+                                file_name,
+                                format: fmt.to_string(),
+                                engine: "dmg2img+losetup".to_string(),
+                                mount_point: mp,
+                                dev_node: Some(loop_dev),
+                                staging_dir: Some(stage_dir.to_string_lossy().to_string()),
+                                pid: None,
+                                mode: "ro".to_string(),
+                                overlay: false,
+                                overlay_path: None,
+                                sub_mounts: subs,
+                                mounted_at: Utc::now().to_rfc3339(),
+                            });
+                        }
+                        let _ = Command::new("losetup").args(["-d", &loop_dev]).status();
+                    }
+                }
+            }
+            let _ = safe_remove_managed_dir(&stage_dir);
+        }
+    }
+
+    if matches!(fmt, "bin" | "mdf" | "nrg" | "cdi" | "chd") && is_root() {
+        let stage_dir = staging_base_dir("staging").join(&id);
+        let _ = fs::create_dir_all(&stage_dir);
+        let iso_out = stage_dir.join("converted.iso");
+        let converted = if fmt == "chd" {
+            find_binary("chdman")
+                .map(|bin| {
+                    Command::new(bin)
+                        .args(["extractraw", "-i", file_path, "-o", &iso_out.to_string_lossy()])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        } else {
+            find_binary("iat")
+                .map(|bin| {
+                    Command::new(bin)
+                        .args([file_path, &iso_out.to_string_lossy()])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        };
+        if converted && iso_out.is_file() {
+            if let Ok(o) = Command::new("losetup")
+                .args(["--find", "--show", "--read-only", &iso_out.to_string_lossy()])
+                .output()
+            {
+                if o.status.success() {
+                    let loop_dev = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if let Ok((mp, subs)) = mount_block_or_partitions(&loop_dev, &mount_dir, true) {
+                        return register_mounted_image(MountedImage {
+                            id,
+                            file_path: file_path.to_string(),
+                            file_name,
+                            format: fmt.to_string(),
+                            engine: if fmt == "chd" { "chdman+losetup" } else { "iat+losetup" }.to_string(),
+                            mount_point: mp,
+                            dev_node: Some(loop_dev),
+                            staging_dir: Some(stage_dir.to_string_lossy().to_string()),
+                            pid: None,
+                            mode: "ro".to_string(),
+                            overlay: false,
+                            overlay_path: None,
+                            sub_mounts: subs,
+                            mounted_at: Utc::now().to_rfc3339(),
+                        });
+                    }
+                    let _ = Command::new("losetup").args(["-d", &loop_dev]).status();
+                }
+            }
+        }
+        let _ = safe_remove_managed_dir(&stage_dir);
+    }
+
     // 5. Archives & Compound Packages (zip, tar*, 7z, rar, dmg, ipsw, ova, wim)
     if let Some(fa) = find_binary("fuse-archive").or_else(|| find_binary("archivemount")) {
         let out = Command::new(&fa)
@@ -438,6 +615,18 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
     };
 
     let magic = detect_image_magic(path);
+    if !matches!(
+        magic.format.as_str(),
+        "qcow2" | "vmdk" | "vdi" | "vhd" | "vhdx" | "raw" | "img" | "dd" | "iso"
+    ) {
+        return json!({
+            "success": false,
+            "message": format!(
+                "CoW Overlay only supports block disk images (qcow2, vmdk, vdi, vhd, vhdx, raw, img, iso); '{}' detected as '{}'.",
+                file_path, magic.format
+            )
+        });
+    }
     let backing_fmt = match magic.format.as_str() {
         "qcow2" | "vmdk" | "vdi" | "vhdx" => magic.format.as_str(),
         "vhd" => "vpc",
@@ -481,7 +670,7 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
         return json!({ "success": false, "message": "Failed attaching CoW overlay via qemu-nbd." });
     }
 
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    settle_block_partitions(&nbd_dev);
     match mount_block_or_partitions(&nbd_dev, &mount_dir, false) {
         Ok((mp, subs)) => register_mounted_image(MountedImage {
             id,
@@ -552,32 +741,41 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
     let _ = syncfs_path(&item.mount_point);
 
     // Unmount all sub-mounts & primary mount point, verifying none remain active in /proc/self/mountinfo!
+    // Note: for `dislocker`, the primary mount_point is loop-mounted from inside `sub_mounts[0]`,
+    // so unmount `mount_point` FIRST before detaching the backing dislocker FUSE directory.
     let mut busy_mps: Vec<String> = Vec::new();
-    for sub in &item.sub_mounts {
-        let _ = syncfs_path(sub);
-        let ok = Command::new("umount").arg(sub).status().map(|s| s.success()).unwrap_or(false);
-        if !ok && is_path_mounted(sub) {
-            busy_mps.push(sub.clone());
-        }
-    }
-
-    if item.staging_dir.is_none() && is_path_mounted(&item.mount_point) {
-        let mut ok = Command::new("umount")
-            .arg(&item.mount_point)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+    let unmount_one = |mp: &str| -> bool {
+        let _ = syncfs_path(mp);
+        let mut ok = Command::new("umount").arg(mp).status().map(|s| s.success()).unwrap_or(false);
         if !ok {
             if let Some(fm) = find_binary("fusermount3").or_else(|| find_binary("fusermount")) {
-                ok = Command::new(fm)
-                    .args(["-u", &item.mount_point])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
+                ok = Command::new(fm).args(["-u", mp]).status().map(|s| s.success()).unwrap_or(false);
             }
         }
-        if !ok && is_path_mounted(&item.mount_point) {
+        ok || !is_path_mounted(mp)
+    };
+
+    if item.engine == "dislocker" {
+        if is_path_mounted(&item.mount_point) && !unmount_one(&item.mount_point) {
             busy_mps.push(item.mount_point.clone());
+        }
+        if busy_mps.is_empty() {
+            for sub in &item.sub_mounts {
+                if is_path_mounted(sub) && !unmount_one(sub) {
+                    busy_mps.push(sub.clone());
+                }
+            }
+        }
+    } else {
+        for sub in &item.sub_mounts {
+            if is_path_mounted(sub) && !unmount_one(sub) {
+                busy_mps.push(sub.clone());
+            }
+        }
+        if item.staging_dir.is_none() && is_path_mounted(&item.mount_point) {
+            if !unmount_one(&item.mount_point) {
+                busy_mps.push(item.mount_point.clone());
+            }
         }
     }
 

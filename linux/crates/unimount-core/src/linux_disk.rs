@@ -132,11 +132,24 @@ pub fn parse_mountinfo_text(raw: &str) -> Vec<ActiveMount> {
     mounts
 }
 
-/// Query filesystem total & available space via POSIX `statvfs`.
+/// Query filesystem total & available space via POSIX `statvfs` (`statvfs64` on 32-bit glibc
+/// to prevent `EOVERFLOW` on drives > 2 TiB on `i686` / `armv7`).
 pub fn statvfs_space(mount_point: &str) -> (u64, u64) {
     let Ok(cpath) = CString::new(mount_point) else {
         return (0, 0);
     };
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32"))]
+    unsafe {
+        let mut st: libc::statvfs64 = std::mem::zeroed();
+        if libc::statvfs64(cpath.as_ptr(), &mut st) == 0 {
+            let frsize = if st.f_frsize > 0 { st.f_frsize as u64 } else { st.f_bsize as u64 };
+            let total = (st.f_blocks as u64).saturating_mul(frsize);
+            let avail = (st.f_bavail as u64).saturating_mul(frsize);
+            return (total, avail);
+        }
+        return (0, 0);
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", target_pointer_width = "32")))]
     unsafe {
         let mut st: libc::statvfs = std::mem::zeroed();
         if libc::statvfs(cpath.as_ptr(), &mut st) == 0 {
@@ -145,8 +158,8 @@ pub fn statvfs_space(mount_point: &str) -> (u64, u64) {
             let avail = (st.f_bavail as u64).saturating_mul(frsize);
             return (total, avail);
         }
+        (0, 0)
     }
-    (0, 0)
 }
 
 /// Recursively resolve all underlying physical block device names backing a virtual/mapped
@@ -216,7 +229,37 @@ struct LsblkOutput {
     blockdevices: Vec<LsblkDevice>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+/// Flexible deserializer accepting u64, stringified digits (util-linux 2.27-2.32), or null.
+fn de_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n.as_u64(),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    })
+}
+
+/// Flexible deserializer accepting bool, 0/1 integer, or "0"/"1"/"true"/"false" string (legacy util-linux).
+fn de_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Bool(b)) => Some(b),
+        Some(serde_json::Value::Number(n)) => Some(n.as_u64().unwrap_or(0) != 0),
+        Some(serde_json::Value::String(s)) => {
+            let t = s.trim().to_lowercase();
+            Some(matches!(t.as_str(), "1" | "true" | "yes"))
+        }
+        _ => None,
+    })
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
 struct LsblkDevice {
     #[serde(default)]
     name: String,
@@ -240,11 +283,11 @@ struct LsblkDevice {
     uuid: Option<String>,
     #[serde(default)]
     mountpoint: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_u64")]
     size: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_bool")]
     rm: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_bool")]
     ro: Option<bool>,
     #[serde(default)]
     tran: Option<String>,
@@ -255,10 +298,13 @@ struct LsblkDevice {
 }
 
 /// Normalize Linux `blkid`/`lsblk` filesystem identifiers into UniMount canonical names.
+/// Note: `fuseblk` is a generic FUSE block wrapper (NTFS-3G, exfat-fuse, etc.), so it returns
+/// empty here to let `blkid` / raw superblock inspection identify the true underlying filesystem.
 pub fn normalize_fs_name(raw: &str) -> String {
     let low = raw.trim().to_lowercase();
     match low.as_str() {
-        "ntfs3" | "ntfs-3g" | "fuseblk" | "ntfs" => "ntfs".to_string(),
+        "fuseblk" => String::new(),
+        "ntfs3" | "ntfs-3g" | "ntfs" => "ntfs".to_string(),
         "vfat" | "fat32" | "msdos" => "fat32".to_string(),
         "fat16" => "fat16".to_string(),
         "exfat" => "exfat".to_string(),
@@ -281,6 +327,162 @@ pub fn normalize_fs_name(raw: &str) -> String {
     }
 }
 
+/// Parse `lsblk -b -P -o ...` (`KEY="VALUE"` pairs, supported since util-linux 2.20 / Kernel 3.x)
+/// for legacy Linux distros whose `lsblk` lacks `-J` JSON output.
+fn parse_lsblk_pairs(raw: &str) -> Vec<LsblkDevice> {
+    let mut devices = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut dev = LsblkDevice::default();
+        let bytes = trimmed.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let key_start = i;
+            while i < bytes.len() && bytes[i] != b'=' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let key = &trimmed[key_start..i];
+            i += 1; // skip '='
+            let val = if i < bytes.len() && bytes[i] == b'"' {
+                i += 1;
+                let mut v = String::new();
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 1;
+                        v.push(bytes[i] as char);
+                        i += 1;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        v.push(bytes[i] as char);
+                        i += 1;
+                    }
+                }
+                v
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                trimmed[v_start..i].to_string()
+            };
+            let opt = if val.is_empty() { None } else { Some(val.clone()) };
+            match key {
+                "NAME" => dev.name = val,
+                "KNAME" => dev.kname = val,
+                "TYPE" => dev.dev_type = val,
+                "FSTYPE" => dev.fstype = opt,
+                "LABEL" => dev.label = opt,
+                "PARTLABEL" => dev.partlabel = opt,
+                "PARTTYPE" => dev.parttype = opt,
+                "PARTUUID" => dev.partuuid = opt,
+                "UUID" => dev.uuid = opt,
+                "MOUNTPOINT" => dev.mountpoint = opt,
+                "SIZE" => dev.size = val.parse::<u64>().ok(),
+                "RM" => dev.rm = Some(matches!(val.as_str(), "1" | "true")),
+                "RO" => dev.ro = Some(matches!(val.as_str(), "1" | "true")),
+                "TRAN" => dev.tran = opt,
+                "PKNAME" => dev.pkname = opt,
+                _ => {}
+            }
+        }
+        if !dev.kname.is_empty() || !dev.name.is_empty() {
+            devices.push(dev);
+        }
+    }
+    devices
+}
+
+/// Pure `/sys/class/block` fallback scanner when `lsblk` is absent (e.g. minimal BusyBox / Alpine initramfs).
+fn scan_sysfs_block_fallback() -> Vec<LsblkDevice> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/class/block") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Some(kname) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        if kname.starts_with("loop")
+            || kname.starts_with("ram")
+            || kname.starts_with("zram")
+            || kname.starts_with("nbd")
+            || kname.starts_with("sr")
+        {
+            continue;
+        }
+        let sys_dir = entry.path();
+        let is_part = sys_dir.join("partition").exists();
+        let is_dm = kname.starts_with("dm-");
+        if !is_part && !is_dm {
+            continue;
+        }
+        let sectors = fs::read_to_string(sys_dir.join("size"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let ro = fs::read_to_string(sys_dir.join("ro"))
+            .ok()
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+        let pkname = fs::canonicalize(&sys_dir)
+            .ok()
+            .and_then(|p| p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).map(|s| s.to_string()))
+            .filter(|s| s != "block");
+        let rm = pkname
+            .as_deref()
+            .and_then(|pk| fs::read_to_string(format!("/sys/block/{}/removable", pk)).ok())
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+
+        out.push(LsblkDevice {
+            name: kname.clone(),
+            kname,
+            path: String::new(),
+            dev_type: if is_dm { "crypt".to_string() } else { "part".to_string() },
+            size: Some(sectors.saturating_mul(512)),
+            rm: Some(rm),
+            ro: Some(ro),
+            pkname,
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// Stable fallback partition identifier when neither `PARTUUID` nor filesystem `UUID` is present
+/// (uses parent disk model/serial + partition start sector instead of volatile `LINUX-SDA1`).
+fn stable_fallback_uuid(parent_disk: &str, kname: &str) -> String {
+    let serial = fs::read_to_string(format!("/sys/block/{}/device/serial", parent_disk))
+        .or_else(|_| fs::read_to_string(format!("/sys/block/{}/device/wwid", parent_disk)))
+        .or_else(|_| fs::read_to_string(format!("/sys/block/{}/device/model", parent_disk)))
+        .unwrap_or_default();
+    let start = fs::read_to_string(format!("/sys/class/block/{}/start", kname))
+        .unwrap_or_default();
+    let clean_ser: String = serial
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24)
+        .collect();
+    let clean_start = start.trim();
+    if !clean_ser.is_empty() && !clean_start.is_empty() {
+        format!("LINUX-{}-S{}", clean_ser.to_uppercase(), clean_start)
+    } else {
+        format!("LINUX-{}", kname.to_uppercase())
+    }
+}
+
 fn parse_mbr_parttype(parttype: &str) -> Option<u8> {
     let clean = parttype.trim().trim_start_matches("0x").trim_start_matches("0X");
     if clean.len() <= 2 {
@@ -288,6 +490,36 @@ fn parse_mbr_parttype(parttype: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+static SMART_INFLIGHT: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+fn parse_smartctl_text_fallback(stdout: &str) -> (Option<i32>, Option<String>) {
+    let mut temp_c = None;
+    let mut health = None;
+    for line in stdout.lines() {
+        if line.contains("overall-health self-assessment test result:") || line.contains("SMART Health Status:") {
+            if line.contains("PASSED") || line.contains("OK") {
+                health = Some("PASSED".to_string());
+            } else if line.contains("FAILED") {
+                health = Some("FAILED".to_string());
+            }
+        }
+        if temp_c.is_none()
+            && (line.contains("Temperature_Celsius")
+                || line.contains("Airflow_Temperature_Cel")
+                || line.starts_with("Temperature:"))
+        {
+            if let Some(tok) = line.split_whitespace().last() {
+                if let Ok(t) = tok.parse::<i32>() {
+                    if (5..120).contains(&t) {
+                        temp_c = Some(t);
+                    }
+                }
+            }
+        }
+    }
+    (temp_c, health)
 }
 
 fn query_smart_for_disk(parent_disk: &str) -> (Option<i32>, Option<String>) {
@@ -303,7 +535,6 @@ fn query_smart_for_disk(parent_disk: &str) -> (Option<i32>, Option<String>) {
     }
 
     let mut temp_c: Option<i32> = None;
-    let mut health: Option<String> = None;
 
     // 1. Fast zero-subprocess Linux hwmon thermal read for NVMe / SATA drives
     let hwmon_base = PathBuf::from("/sys/block")
@@ -323,37 +554,68 @@ fn query_smart_for_disk(parent_disk: &str) -> (Option<i32>, Option<String>) {
         }
     }
 
-    // 2. Optional `smartctl -j -A -H /dev/<disk>` (only if root and smartctl available)
+    // 2. Non-blocking background `smartctl -n standby` probe (never blocks status API or spins up sleeping HDDs;
+    //    supports both modern JSON `-j` and legacy smartmontools < 7.0 text output!)
     if crate::security::is_root() {
-        let dev_path = format!("/dev/{}", parent_disk);
-        if let Ok(out) = Command::new("smartctl")
-            .args(["-j", "-A", "-H", &dev_path])
-            .output()
-        {
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                if temp_c.is_none() {
-                    if let Some(t) = val["temperature"]["current"].as_i64() {
-                        temp_c = Some(t as i32);
+        let should_spawn = SMART_INFLIGHT
+            .lock()
+            .map(|mut s| s.insert(parent_disk.to_string()))
+            .unwrap_or(false);
+        if should_spawn {
+            let disk = parent_disk.to_string();
+            let hwmon_temp = temp_c;
+            std::thread::spawn(move || {
+                let mut t = hwmon_temp;
+                let mut h: Option<String> = None;
+                let dev_path = format!("/dev/{}", disk);
+                if let Ok(out) = Command::new("smartctl")
+                    .args(["-n", "standby", "-j", "-A", "-H", &dev_path])
+                    .output()
+                {
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                        if t.is_none() {
+                            if let Some(ct) = val["temperature"]["current"].as_i64() {
+                                t = Some(ct as i32);
+                            }
+                        }
+                        if let Some(passed) = val["smart_status"]["passed"].as_bool() {
+                            h = Some(if passed { "PASSED" } else { "FAILED" }.to_string());
+                        }
+                    } else if let Ok(out_txt) = Command::new("smartctl")
+                        .args(["-n", "standby", "-A", "-H", &dev_path])
+                        .output()
+                    {
+                        let (ft, fh) = parse_smartctl_text_fallback(&String::from_utf8_lossy(&out_txt.stdout));
+                        if t.is_none() {
+                            t = ft;
+                        }
+                        h = fh;
                     }
                 }
-                if let Some(passed) = val["smart_status"]["passed"].as_bool() {
-                    health = Some(if passed { "PASSED" } else { "FAILED" }.to_string());
+                if let Ok(mut cache) = SMART_CACHE.lock() {
+                    cache.insert(
+                        disk.clone(),
+                        CacheEntry {
+                            fetched_at: Instant::now(),
+                            data: (t, h),
+                        },
+                    );
                 }
-            }
+                if let Ok(mut inflight) = SMART_INFLIGHT.lock() {
+                    inflight.remove(&disk);
+                }
+            });
         }
     }
 
-    let result = (temp_c, health);
+    // Cache fast hwmon reading immediately so subsequent calls have instant temp before smartctl completes
     if let Ok(mut cache) = SMART_CACHE.lock() {
-        cache.insert(
-            parent_disk.to_string(),
-            CacheEntry {
-                fetched_at: Instant::now(),
-                data: result.clone(),
-            },
-        );
+        cache.entry(parent_disk.to_string()).or_insert_with(|| CacheEntry {
+            fetched_at: Instant::now(),
+            data: (temp_c, None),
+        });
     }
-    result
+    (temp_c, None)
 }
 
 /// Enumerate all eligible partitions on Linux with 5-second cache.
@@ -450,24 +712,49 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
         }
     }
 
-    let output = Command::new("lsblk")
-        .args([
-            "-b",
-            "-J",
-            "-o",
-            "NAME,KNAME,PATH,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTUUID,UUID,MOUNTPOINT,SIZE,RM,RO,TRAN,PKNAME",
-        ])
-        .output();
-
-    let parsed: LsblkOutput = match output {
-        Ok(out) if out.status.success() => serde_json::from_slice(&out.stdout)
-            .unwrap_or(LsblkOutput { blockdevices: Vec::new() }),
-        _ => LsblkOutput { blockdevices: Vec::new() },
-    };
-
+    // Tiered block discovery for universal Linux compatibility (Kernel 3.x / CentOS 7 through Kernel 7.x):
+    // 1. `lsblk -b -J` without `PATH` column (util-linux >= 2.27; PATH was only added in 2.33)
+    // 2. `lsblk -b -P` (`--pairs`, util-linux >= 2.20 / Kernel 3.10+)
+    // 3. Pure `/sys/class/block` fallback (minimal BusyBox / Alpine without util-linux lsblk)
+    const LSBLK_COLS: &str = "NAME,KNAME,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTUUID,UUID,MOUNTPOINT,SIZE,RM,RO,TRAN,PKNAME";
     let mut flat = Vec::new();
-    for (idx, disk) in parsed.blockdevices.iter().enumerate() {
-        flatten_lsblk(disk, idx as u32, &disk.kname, disk.rm.unwrap_or(false), &mut flat);
+
+    let json_ok = Command::new("lsblk")
+        .args(["-b", "-J", "-o", LSBLK_COLS])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<LsblkOutput>(&o.stdout).ok());
+
+    if let Some(parsed) = json_ok {
+        for (idx, disk) in parsed.blockdevices.iter().enumerate() {
+            flatten_lsblk(disk, idx as u32, &disk.kname, disk.rm.unwrap_or(false), &mut flat);
+        }
+    } else {
+        let pairs_devs = Command::new("lsblk")
+            .args(["-b", "-P", "-o", LSBLK_COLS])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| parse_lsblk_pairs(&String::from_utf8_lossy(&o.stdout)))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(scan_sysfs_block_fallback);
+
+        let mut disk_idx_map: HashMap<String, u32> = HashMap::new();
+        for dev in pairs_devs {
+            if matches!(dev.dev_type.as_str(), "loop" | "rom" | "disk")
+                || dev.kname.starts_with("loop")
+                || dev.kname.starts_with("zram")
+                || dev.kname.starts_with("nbd")
+            {
+                continue;
+            }
+            let pk = dev.pkname.clone().unwrap_or_else(|| dev.kname.clone());
+            let next_idx = disk_idx_map.len() as u32;
+            let didx = *disk_idx_map.entry(pk.clone()).or_insert(next_idx);
+            let rm = dev.rm.unwrap_or(false);
+            flat.push((dev, didx, pk, rm));
+        }
     }
 
     let mut results = Vec::new();
@@ -579,7 +866,7 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| dev.uuid.clone().filter(|s| !s.trim().is_empty()))
-            .unwrap_or_else(|| format!("LINUX-{}", kname.to_uppercase()))
+            .unwrap_or_else(|| stable_fallback_uuid(&parent_disk, &kname))
             .to_uppercase();
         let volume_uuid = dev.uuid.clone().unwrap_or_default();
 
@@ -703,11 +990,31 @@ mod tests {
     #[test]
     fn test_normalize_fs_name() {
         assert_eq!(normalize_fs_name("ntfs3"), "ntfs");
-        assert_eq!(normalize_fs_name("fuseblk"), "ntfs");
+        assert_eq!(normalize_fs_name("fuseblk"), "");
         assert_eq!(normalize_fs_name("vfat"), "fat32");
         assert_eq!(normalize_fs_name("hfsplus"), "hfs+");
         assert_eq!(normalize_fs_name("crypto_luks"), "luks2");
         assert_eq!(normalize_fs_name("zfs_member"), "zfs");
+    }
+
+    #[test]
+    fn test_legacy_lsblk_json_and_pairs_parser() {
+        // util-linux 2.27-2.32 emitted string numbers/booleans for size/rm/ro
+        let old_json = r#"{"blockdevices":[{"name":"sda1","kname":"sda1","type":"part","fstype":"ext4","size":"10737418240","rm":"0","ro":"1"}]}"#;
+        let parsed: LsblkOutput = serde_json::from_str(old_json).unwrap();
+        assert_eq!(parsed.blockdevices.len(), 1);
+        assert_eq!(parsed.blockdevices[0].size, Some(10_737_418_240));
+        assert_eq!(parsed.blockdevices[0].rm, Some(false));
+        assert_eq!(parsed.blockdevices[0].ro, Some(true));
+
+        // util-linux 2.20-2.26 --pairs output (CentOS 7 / Kernel 3.10)
+        let pairs = "NAME=\"sda1\" KNAME=\"sda1\" TYPE=\"part\" FSTYPE=\"ntfs\" LABEL=\"Win 11\" SIZE=\"64424509440\" RM=\"0\" RO=\"0\" PKNAME=\"sda\"\n";
+        let devs = parse_lsblk_pairs(pairs);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].kname, "sda1");
+        assert_eq!(devs[0].label.as_deref(), Some("Win 11"));
+        assert_eq!(devs[0].size, Some(64_424_509_440));
+        assert_eq!(devs[0].pkname.as_deref(), Some("sda"));
     }
 
     #[test]

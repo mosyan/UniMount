@@ -31,9 +31,10 @@ use std::thread;
 use std::time::Duration;
 
 /// Linux `BLKROSET` ioctl (`_IO(0x12, 93)` = `0x125d`) — enforces kernel block-device read-only lock.
-const BLKROSET: libc::c_ulong = 0x125d;
+/// Uses `libc::Ioctl` so it compiles portably across glibc (`c_ulong`), musl (`c_int`), 32-bit, and 64-bit.
+const BLKROSET: libc::Ioctl = 0x125d as libc::Ioctl;
 /// Linux `BLKROGET` ioctl (`_IO(0x12, 94)` = `0x125e`) — reads kernel block-device read-only flag.
-const BLKROGET: libc::c_ulong = 0x125e;
+const BLKROGET: libc::Ioctl = 0x125e as libc::Ioctl;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SentinelEntry {
@@ -355,17 +356,41 @@ pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
     (true, false, String::new())
 }
 
-/// Apply cross-OS Anti-Junk & Linux Indexer Guard (`.nomedia` / `.trackerignore`) on RW non-forensic mounts.
+/// Apply cross-OS Anti-Junk, Linux Indexer Guard (`.nomedia` / `.trackerignore`),
+/// and optional best-effort custom icon (KDE `.directory` / GNOME `gio`) on RW non-forensic mounts.
 fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti_junk: bool) {
-    if rule.write_blocker || !global_anti_junk || !rule.anti_macos_junk {
+    if rule.write_blocker {
         return;
     }
-    // Create lightweight indexer opt-out markers so Baloo/Tracker don't crawl foreign OS drives
-    if rule.disable_spotlight {
+    if global_anti_junk && rule.anti_macos_junk && rule.disable_spotlight {
         for marker in [".nomedia", ".trackerignore"] {
             let p = Path::new(mount_point).join(marker);
             if !p.exists() {
                 let _ = fs::write(&p, b"");
+            }
+        }
+    }
+    let icon = rule.custom_icon.trim();
+    if !icon.is_empty() && icon != "auto" {
+        let icon_name = match icon {
+            "windows" => "drive-harddisk-windows",
+            "linux" => "drive-harddisk-linux",
+            "macos" | "apple" => "drive-harddisk-mac",
+            "freebsd" => "drive-harddisk",
+            "usb" => "drive-removable-media-usb",
+            "ssd" => "drive-harddisk-solidstate",
+            other => other,
+        };
+        let safe_icon = sanitize_mount_option_value(icon_name);
+        if !safe_icon.is_empty() {
+            let dot_dir = Path::new(mount_point).join(".directory");
+            if !dot_dir.exists() {
+                let _ = fs::write(&dot_dir, format!("[Desktop Entry]\nIcon={}\n", safe_icon));
+            }
+            if let Some(gio) = find_binary("gio") {
+                let _ = Command::new(gio)
+                    .args(["set", "-t", "string", mount_point, "metadata::custom-icon-name", &safe_icon])
+                    .output();
             }
         }
     }
@@ -612,8 +637,20 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
     }
 
     let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
-    let uid = if part.rule.linux_uid > 0 { part.rule.linux_uid } else { desktop_uid };
-    let gid = if part.rule.linux_gid > 0 { part.rule.linux_gid } else { desktop_gid };
+    let uid = if part.rule.linux_uid > 0 {
+        part.rule.linux_uid
+    } else if cfg.global_settings.default_linux_uid > 0 {
+        cfg.global_settings.default_linux_uid
+    } else {
+        desktop_uid
+    };
+    let gid = if part.rule.linux_gid > 0 {
+        part.rule.linux_gid
+    } else if cfg.global_settings.default_linux_gid > 0 {
+        cfg.global_settings.default_linux_gid
+    } else {
+        desktop_gid
+    };
     let is_ro = effective_mode == "ro";
 
     let mount_res = execute_linux_mount(&part, &mount_point, is_ro, write_blocked, uid, gid);
@@ -732,15 +769,17 @@ fn execute_linux_mount(
         return Err("missing engine: Kernel `ufs` module or `fuse-ufs` is not installed.".to_string());
     }
 
-    // 3. Windows NTFS -> Kernel `ntfs3` first, then `ntfs-3g` fallback
+    // 3. Windows NTFS -> Kernel `ntfs3` first (with Kernel 5.15-6.1 `windows_names` retry),
+    //    then `ntfs-3g` fallback (with FUSE3 `big_writes` retry for legacy/modern compatibility)
     if fs == "ntfs" {
         if kernel_fs_available("ntfs3") {
-            let mut opts = vec![
+            let base_opts = vec![
                 if is_ro { "ro" } else { "rw" }.to_string(),
                 format!("uid={}", uid),
                 format!("gid={}", gid),
                 "iocharset=utf8".to_string(),
             ];
+            let mut opts = base_opts.clone();
             if is_ro {
                 opts.push("noatime".to_string());
             } else {
@@ -749,36 +788,51 @@ fn execute_linux_mount(
             if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
                 return Ok(("kernel:ntfs3".to_string(), is_ro || write_blocked));
             }
+            // Retry without `windows_names` (unsupported on Kernel 5.15 - 6.1 ntfs3)
+            if !is_ro && run_mount_cmd("ntfs3", &base_opts.join(","), dev, mount_point).is_ok() {
+                return Ok(("kernel:ntfs3".to_string(), false));
+            }
         }
         if let Some(ntfs3g) = find_binary("ntfs-3g") {
-            let mut opts = vec![
+            let mut base_opts = vec![
                 if is_ro { "ro" } else { "rw" }.to_string(),
                 format!("uid={}", uid),
                 format!("gid={}", gid),
-                "big_writes".to_string(),
             ];
             if is_ro || write_blocked {
-                opts.push("norecover".to_string());
-                opts.push("noatime".to_string());
+                base_opts.push("norecover".to_string());
+                base_opts.push("noatime".to_string());
             } else {
-                opts.push("windows_names".to_string());
+                base_opts.push("windows_names".to_string());
             }
-            let out = Command::new(ntfs3g)
-                .args(["-o", &opts.join(","), dev, mount_point])
+            let mut opts_bw = base_opts.clone();
+            opts_bw.push("big_writes".to_string());
+
+            let out = Command::new(&ntfs3g)
+                .args(["-o", &opts_bw.join(","), dev, mount_point])
                 .output()
                 .map_err(|e| e.to_string())?;
             if out.status.success() {
                 return Ok(("ntfs-3g".to_string(), is_ro || write_blocked));
             }
+            // Retry without `big_writes` (deprecated/rejected on FUSE3 ntfs-3g builds)
+            let out2 = Command::new(&ntfs3g)
+                .args(["-o", &base_opts.join(","), dev, mount_point])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out2.status.success() {
+                return Ok(("ntfs-3g".to_string(), is_ro || write_blocked));
+            }
             return Err(format!(
                 "ntfs-3g failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                String::from_utf8_lossy(&out2.stderr).trim()
             ));
         }
         return Err("missing engine: Neither kernel `ntfs3` nor `ntfs-3g` is available.".to_string());
     }
 
     // 4. Native Linux Kernel filesystems (ext2/3/4, btrfs, xfs, f2fs, exfat, fat32/vfat, hfs+, befs)
+    //    with full Kernel 3.x / 4.x / 5.x compatibility fallbacks
     let kernel_type = match fs {
         "fat32" | "fat16" | "fat12" => "vfat",
         "hfs+" | "hfsx" => "hfsplus",
@@ -805,8 +859,44 @@ fn execute_linux_mount(
         opts.push(format!("gid={}", gid));
     }
 
-    run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point)?;
-    Ok((format!("kernel:{}", kernel_type), forced_ro))
+    match run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point) {
+        Ok(()) => Ok((format!("kernel:{}", kernel_type), forced_ro)),
+        Err(first_err) => {
+            // Legacy Kernel < 4.5 Btrfs: `nologreplay` not yet supported -> retry plain `ro,noatime`
+            if kernel_type == "btrfs" && forced_ro {
+                if run_mount_cmd("btrfs", "ro,noatime", dev, mount_point).is_ok() {
+                    return Ok(("kernel:btrfs".to_string(), true));
+                }
+            }
+            // Legacy Kernel < 5.7 exFAT: fall back to `mount.exfat-fuse` / `mount.exfat`
+            if kernel_type == "exfat" {
+                if let Some(exfat_fuse) = find_binary("mount.exfat-fuse").or_else(|| find_binary("mount.exfat")) {
+                    let f_opts = format!(
+                        "{},uid={},gid={}",
+                        if forced_ro { "ro,noatime" } else { "rw" },
+                        uid,
+                        gid
+                    );
+                    if let Ok(o) = Command::new(exfat_fuse)
+                        .args(["-o", &f_opts, dev, mount_point])
+                        .output()
+                    {
+                        if o.status.success() {
+                            return Ok(("exfat-fuse".to_string(), forced_ro));
+                        }
+                    }
+                }
+            }
+            // Journaled Apple HFS+: Linux kernel `hfsplus` refuses RW on journaled volumes -> safe-RO fallback
+            if kernel_type == "hfsplus" && !forced_ro && part.rule.safe_ro_fallback {
+                let ro_opts = format!("ro,noatime,uid={},gid={}", uid, gid);
+                if run_mount_cmd("hfsplus", &ro_opts, dev, mount_point).is_ok() {
+                    return Ok(("kernel:hfsplus (Journaled R/O)".to_string(), true));
+                }
+            }
+            Err(first_err)
+        }
+    }
 }
 
 fn run_mount_cmd(fs_type: &str, opts: &str, dev: &str, mount_point: &str) -> Result<(), String> {

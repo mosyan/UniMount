@@ -123,8 +123,13 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             json!({
                 "success": true,
                 "locks": locks,
+                "requires_root": !is_root(),
                 "mount_point": part.mount_point,
-                "message": format!("Found {} active lock(s) on {}", locks.len(), part.resolved_name)
+                "message": if !is_root() && locks.is_empty() {
+                    format!("Found 0 visible locks on {} (run as root or via unimountd to inspect other users' processes).", part.resolved_name)
+                } else {
+                    format!("Found {} active lock(s) on {}", locks.len(), part.resolved_name)
+                }
             })
         }
         "kill_locks_and_eject" => {
@@ -218,17 +223,27 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             if mp.is_empty() || !Path::new(mp).is_dir() {
                 return json!({ "success": false, "message": format!("Directory not found: {}", mp) });
             }
-            // If running as root daemon without desktop DISPLAY, delegate to GUI client
-            if is_root()
-                && std::env::var_os("DISPLAY").is_none()
-                && std::env::var_os("WAYLAND_DISPLAY").is_none()
-            {
-                return json!({
-                    "success": true,
-                    "delegated_to_client": true,
-                    "mount_point": mp,
-                    "message": "Delegated file manager launch to desktop client."
-                });
+            // If running as root, drop to invoking desktop user (`runuser`/`su`) or delegate to desktop client
+            if is_root() {
+                let (uid, _, user, _) = crate::security::resolve_desktop_user();
+                let has_display = std::env::var_os("DISPLAY").is_some()
+                    || std::env::var_os("WAYLAND_DISPLAY").is_some();
+                if !has_display {
+                    return json!({
+                        "success": true,
+                        "delegated_to_client": true,
+                        "mount_point": mp,
+                        "message": "Delegated file manager launch to desktop client."
+                    });
+                }
+                if uid >= 1000 && !user.is_empty() {
+                    if let Some(runuser) = find_binary("runuser") {
+                        if let Some(xdg) = find_binary("xdg-open") {
+                            let _ = Command::new(runuser).args(["-u", &user, "--", &xdg, mp]).spawn();
+                            return json!({ "success": true, "message": format!("Opened {} as {} in File Manager.", mp, user) });
+                        }
+                    }
+                }
             }
             if let Some(xdg) = find_binary("xdg-open") {
                 let _ = Command::new(xdg).arg(mp).spawn();

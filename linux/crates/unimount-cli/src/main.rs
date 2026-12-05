@@ -12,7 +12,7 @@ use std::time::Duration;
 use unimount_core::dispatcher::handle_action;
 use unimount_core::engines::find_binary;
 use unimount_core::logging::active_log_path;
-use unimount_core::security::read_api_token;
+use unimount_core::security::{read_api_token, zeroize_string};
 
 const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
@@ -176,7 +176,7 @@ COMMANDS:
   rule set <id> [--boot on|off] [--mode|--policy rw|ro|ask|ignore]
                 [--naming custom|auto_gparted] [--label NAME] [--icon ICON]
                 [--symlink PATH] [--ignore on|off] [--junk on|off] [--fsck on|off]
-  guard [--boot on|off] [--shutdown on|off] [--junk on|off]
+  guard [--boot on|off] [--shutdown on|off] [--sleep on|off] [--junk on|off]
   logs [--tail N] [-f | --follow]        Show or follow daemon audit logs
   engines                                Show kernel modules, FUSE3 & userspace drivers
   setup [--optional]                     Install Linux filesystem tools & enable unimountd
@@ -590,6 +590,8 @@ fn main() {
                 payload["encryption_type"] = json!(t);
             }
             let res = call_api("unlock_encrypted", payload);
+            zeroize_string(&mut password);
+            zeroize_string(&mut recovery_key);
             print_result(&opts, &res)
         }
         "image" => handle_image_cmd(&opts, rest),
@@ -863,6 +865,9 @@ fn handle_guard_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
             }
             "--shutdown" => {
                 gs.insert("safe_unmount_on_shutdown".to_string(), json!(b));
+            }
+            "--sleep" => {
+                gs.insert("unmount_on_sleep".to_string(), json!(b));
             }
             "--junk" => {
                 gs.insert("anti_macos_junk".to_string(), json!(b));

@@ -113,14 +113,14 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
         script_candidates.push(d.join("install-deps.sh"));
     }
     script_candidates.push(Path::new("/usr/share/unimount/install-deps.sh").to_path_buf());
-    script_candidates.push(Path::new("linux/packaging/install-deps.sh").to_path_buf());
+    script_candidates.push(Path::new("/usr/local/share/unimount/install-deps.sh").to_path_buf());
 
-    emit_log(app, 1, 25, "ok", "Preflight checks passed: Linux kernel, FUSE3 & init system verified.");
+    emit_log(app, 1, 25, "ok", "Preflight checks passed: Linux kernel, FUSE & init system verified.");
 
     // Stage 2: Install binaries & system units or dependencies via pkexec / root
     emit_log(app, 2, 40, "active", "Installing filesystem tools & configuring privileged unimountd service...");
     if let Some(script) = script_candidates.iter().find(|p| p.is_file()) {
-        let mut args: Vec<String> = vec![script.to_string_lossy().to_string()];
+        let mut args: Vec<String> = Vec::new();
         if opts.install_optional_drivers {
             args.push("--optional".to_string());
         }
@@ -138,13 +138,14 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
             args.push(opts.prefix.trim().to_string());
         }
 
+        // Invoke script directly so Polkit `org.freedesktop.policykit.exec.path` matches cleanly (H8).
         let mut cmd = if is_root() {
-            let mut c = Command::new("bash");
+            let mut c = Command::new(script);
             c.args(&args);
             c
         } else if let Some(pkexec) = find_binary("pkexec") {
             let mut c = Command::new(pkexec);
-            c.arg("bash");
+            c.arg(script);
             c.args(&args);
             c
         } else {
@@ -157,10 +158,22 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
             .spawn()
             .map_err(|e| format!("Failed launching installer script: {}", e))?;
 
+        // Drain stderr concurrently on a dedicated thread to prevent pipe buffer deadlock (H8).
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            let app_err = app.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    emit_log(&app_err, 2, 60, "warn", line);
+                }
+            })
+        });
         if let Some(stdout) = child.stdout.take() {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 emit_log(app, 2, 60, "info", line);
             }
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
         }
         let status = child.wait().map_err(|e| e.to_string())?;
         if !status.success() {
@@ -173,17 +186,29 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
         emit_log(app, 2, 75, "info", "Running in configuration-only mode (no bundled install script found).");
     }
 
-    // Stage 3: Apply initial Mount Profile & Safety Guard policy
+    // Stage 3: Apply initial Mount Profile & Safety Guard policy via privileged daemon API when available
     emit_log(app, 3, 85, "active", "Applying Mount Profile and Safety Guard policies...");
     let profile = if opts.forensic_default || opts.preset == "forensic" {
         "forensic"
     } else {
         "normal"
     };
-    let _ = set_mount_profile(profile);
-    let _ = unimount_core::config::update_config(|c| {
-        c.global_settings.auto_mount_on_boot = opts.auto_boot_mount;
-    });
+    if is_root() {
+        let _ = set_mount_profile(profile);
+        let _ = unimount_core::config::update_config(|c| {
+            c.global_settings.auto_mount_on_boot = opts.auto_boot_mount;
+        });
+    } else if let Some(cli) = find_binary("unimount") {
+        let _ = Command::new(&cli).args(["profile", profile]).output();
+        let _ = Command::new(&cli)
+            .args(["guard", "--boot", if opts.auto_boot_mount { "on" } else { "off" }])
+            .output();
+    } else {
+        let _ = set_mount_profile(profile);
+        let _ = unimount_core::config::update_config(|c| {
+            c.global_settings.auto_mount_on_boot = opts.auto_boot_mount;
+        });
+    }
     emit_log(app, 3, 92, "ok", format!("Profile '{}' & 60s Pre-Shutdown Guard active.", profile.to_uppercase()));
 
     // Stage 4: Final telemetry verification

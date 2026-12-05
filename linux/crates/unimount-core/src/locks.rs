@@ -150,33 +150,31 @@ pub fn find_mount_locks(mount_point: &str) -> Vec<LockInfo> {
         }
     }
 
-    // Fallback to `lsof +f -- <mp>` if /proc yielded nothing (e.g., mmap-only locks)
-    if locks.is_empty() {
-        if let Some(lsof_bin) = find_binary("lsof") {
-            if let Ok(out) = Command::new(lsof_bin)
-                .args(["-F", "pcun", "+f", "--", mp])
-                .output()
-            {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let mut cur_pid: u32 = 0;
-                let mut cur_cmd = String::new();
-                let mut cur_user = String::new();
-                for line in stdout.lines() {
-                    if let Some(v) = line.strip_prefix('p') {
-                        cur_pid = v.parse().unwrap_or(0);
-                    } else if let Some(v) = line.strip_prefix('c') {
-                        cur_cmd = v.to_string();
-                    } else if let Some(v) = line.strip_prefix('u') {
-                        cur_user = v.to_string();
-                    } else if let Some(v) = line.strip_prefix('n') {
-                        if cur_pid > 1 && cur_pid != self_pid && seen.insert((cur_pid, v.to_string())) {
-                            locks.push(LockInfo {
-                                pid: cur_pid,
-                                command: cur_cmd.clone(),
-                                user: cur_user.clone(),
-                                path: v.to_string(),
-                            });
-                        }
+    // Always supplement with `lsof +f -- <mp>` when installed (catches mmap-only & cross-user locks)
+    if let Some(lsof_bin) = find_binary("lsof") {
+        if let Ok(out) = Command::new(lsof_bin)
+            .args(["-F", "pcun", "+f", "--", mp])
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut cur_pid: u32 = 0;
+            let mut cur_cmd = String::new();
+            let mut cur_user = String::new();
+            for line in stdout.lines() {
+                if let Some(v) = line.strip_prefix('p') {
+                    cur_pid = v.parse().unwrap_or(0);
+                } else if let Some(v) = line.strip_prefix('c') {
+                    cur_cmd = v.to_string();
+                } else if let Some(v) = line.strip_prefix('u') {
+                    cur_user = v.to_string();
+                } else if let Some(v) = line.strip_prefix('n') {
+                    if cur_pid > 1 && cur_pid != self_pid && seen.insert((cur_pid, v.to_string())) {
+                        locks.push(LockInfo {
+                            pid: cur_pid,
+                            command: cur_cmd.clone(),
+                            user: cur_user.clone(),
+                            path: v.to_string(),
+                        });
                     }
                 }
             }
