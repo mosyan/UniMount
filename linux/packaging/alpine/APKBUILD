@@ -1,0 +1,58 @@
+# Maintainer: Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>
+pkgname=unimount
+pkgver=1.0.0
+pkgrel=0
+pkgdesc="Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Crypto Unlocker & Disk Image Engine"
+url="https://github.com/mosyans/UniMount"
+arch="x86_64 aarch64"
+license="MIT"
+depends="fuse3 util-linux"
+makedepends="cargo rust pkgconf webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev"
+subpackages="$pkgname-openrc $pkgname-cli $pkgname-gui"
+options="!check"
+
+build() {
+	cd "${UNIMOUNT_REPO_ROOT:-$startdir/../../..}/linux"
+	cargo build --release --workspace
+}
+
+package() {
+	local root="${UNIMOUNT_REPO_ROOT:-$startdir/../../..}"
+	local bindir="${root}/linux/target/release"
+	install -Dm755 "${bindir}/unimountd" "${pkgdir}/usr/bin/unimountd"
+	install -Dm755 "${root}/linux/packaging/install-deps.sh" "${pkgdir}/usr/share/unimount/install-deps.sh"
+	install -Dm644 "${root}/linux/system/polkit/com.mosyans.unimount.policy" "${pkgdir}/usr/share/polkit-1/actions/com.mosyans.unimount.policy"
+	install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/etc/udev/rules.d/99-unimount.rules"
+}
+
+openrc() {
+	pkgdesc="$pkgdesc (OpenRC service)"
+	local root="${UNIMOUNT_REPO_ROOT:-$startdir/../../..}"
+	install -Dm755 "${root}/linux/system/openrc/unimountd.initd" "${subpkgdir}/etc/init.d/unimountd"
+}
+
+cli() {
+	pkgdesc="$pkgdesc (CLI & shell completions)"
+	local root="${UNIMOUNT_REPO_ROOT:-$startdir/../../..}"
+	local bindir="${root}/linux/target/release"
+	install -Dm755 "${bindir}/unimount" "${subpkgdir}/usr/bin/unimount"
+	mkdir -p "${subpkgdir}/usr/share/bash-completion/completions" \
+		"${subpkgdir}/usr/share/zsh/site-functions" \
+		"${subpkgdir}/usr/share/fish/vendor_completions.d"
+	"${bindir}/unimount" completions bash > "${subpkgdir}/usr/share/bash-completion/completions/unimount"
+	"${bindir}/unimount" completions zsh > "${subpkgdir}/usr/share/zsh/site-functions/_unimount"
+	"${bindir}/unimount" completions fish > "${subpkgdir}/usr/share/fish/vendor_completions.d/unimount.fish"
+}
+
+gui() {
+	pkgdesc="$pkgdesc (Tauri v2 Desktop Control Center & Setup Wizard)"
+	depends="$pkgname=$pkgver-r$pkgrel $pkgname-cli=$pkgver-r$pkgrel webkit2gtk-4.1 gtk+3.0 libayatana-appindicator"
+	local root="${UNIMOUNT_REPO_ROOT:-$startdir/../../..}"
+	local bindir="${root}/linux/target/release"
+	install -Dm755 "${bindir}/unimount-gui" "${subpkgdir}/usr/bin/unimount-gui"
+	install -Dm755 "${bindir}/unimount-setup" "${subpkgdir}/usr/bin/unimount-setup"
+	install -Dm644 "${root}/linux/system/desktop/com.mosyans.UniMount.desktop" "${subpkgdir}/usr/share/applications/com.mosyans.UniMount.desktop"
+	install -Dm644 "${root}/linux/system/desktop/com.mosyans.UniMount.metainfo.xml" "${subpkgdir}/usr/share/metainfo/com.mosyans.UniMount.metainfo.xml"
+	install -Dm644 "${root}/linux/system/mime/unimount-images.xml" "${subpkgdir}/usr/share/mime/packages/unimount-images.xml"
+	install -Dm644 "${root}/linux/crates/unimount-app/icons/128x128.png" "${subpkgdir}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png"
+}

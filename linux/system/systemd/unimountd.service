@@ -1,0 +1,26 @@
+[Unit]
+Description=UniMount Linux Native Privileged Mount & Multi-Boot Protection Daemon
+Documentation=https://github.com/mosyans/UniMount
+After=local-fs.target dbus.service
+Before=shutdown.target reboot.target halt.target poweroff.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/unimountd --daemon
+Restart=on-failure
+RestartSec=3
+# Equivalent of macOS AbandonProcessGroup=true: never SIGKILL child FUSE/ntfs-3g/qemu-nbd
+# processes before unimountd finishes flushing RW buffers and safely unmounting!
+KillMode=process
+KillSignal=SIGTERM
+# 60-second Pre-Shutdown Unmount Guard timeout (parity with Windows PRESHUTDOWN)
+TimeoutStopSec=60
+RuntimeDirectory=unimount
+RuntimeDirectoryMode=0755
+StateDirectory=unimount
+StateDirectoryMode=0755
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

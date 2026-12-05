@@ -1,0 +1,2 @@
+# UniMount Linux udev rules — tag hotplugged block partitions for desktop visibility
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", TAG+="unimount"

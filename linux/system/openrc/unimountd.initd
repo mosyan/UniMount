@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# OpenRC init script for UniMount Linux Privileged Daemon (Alpine Linux / Gentoo)
+
+name="unimountd"
+description="UniMount Linux Native Privileged Mount & Multi-Boot Protection Daemon"
+command="/usr/bin/unimountd"
+command_args="--daemon"
+command_background="yes"
+pidfile="/run/unimount/unimountd.pid"
+retry="SIGTERM/60/SIGKILL/5"
+
+depend() {
+    need localmount
+    after dbus udev
+}
+
+start_pre() {
+    checkpath --directory --owner root:root --mode 0755 /run/unimount /var/lib/unimount
+}
+
+stop_pre() {
+    ebegin "Flushing UniMount RW volumes and executing safe unmount"
+    /usr/bin/unimountd unmount-all --shutdown >/dev/null 2>&1 || true
+    eend 0
+}

@@ -1,0 +1,19 @@
+post_install() {
+  mkdir -p /var/lib/unimount /run/unimount
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now unimountd.service >/dev/null 2>&1 || true
+  fi
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+  update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+}
+
+post_upgrade() {
+  post_install
+}
+
+pre_remove() {
+  if [ -d /run/systemd/system ]; then
+    systemctl disable --now unimountd.service >/dev/null 2>&1 || true
+  fi
+}

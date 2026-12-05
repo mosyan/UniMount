@@ -1,0 +1,33 @@
+# Template file for 'unimount' (Void Linux XBPS + runit)
+pkgname=unimount
+version=1.0.0
+revision=1
+short_desc="Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine"
+maintainer="Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>"
+license="MIT"
+homepage="https://github.com/mosyans/UniMount"
+depends="fuse3 util-linux webkit2gtk41 gtk+3 libayatana-appindicator polkit"
+hostmakedepends="cargo rust pkg-config"
+makedepends="webkit2gtk41-devel gtk+3-devel libayatana-appindicator-devel librsvg-devel openssl-devel"
+
+do_build() {
+	cd "${UNIMOUNT_REPO_ROOT}/linux"
+	cargo build --release --workspace
+}
+
+do_install() {
+	local bindir="${UNIMOUNT_REPO_ROOT}/linux/target/release"
+	vbin "${bindir}/unimount"
+	vbin "${bindir}/unimountd"
+	vbin "${bindir}/unimount-gui"
+	vbin "${bindir}/unimount-setup"
+	vsv "${UNIMOUNT_REPO_ROOT}/linux/system/runit/unimountd"
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/polkit/com.mosyans.unimount.policy" 644 usr/share/polkit-1/actions
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/desktop/com.mosyans.UniMount.desktop" 644 usr/share/applications
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/desktop/com.mosyans.UniMount.metainfo.xml" 644 usr/share/metainfo
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/mime/unimount-images.xml" 644 usr/share/mime/packages
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/udev/99-unimount.rules" 644 etc/udev/rules.d
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/packaging/install-deps.sh" 755 usr/share/unimount
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/crates/unimount-app/icons/128x128.png" 644 usr/share/icons/hicolor/128x128/apps com.mosyans.UniMount.png
+	vlicense "${UNIMOUNT_REPO_ROOT}/LICENSE"
+}

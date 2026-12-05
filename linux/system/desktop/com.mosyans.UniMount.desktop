@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=UniMount
+GenericName=Universal Partition & Disk Image Mounter
+Comment=Universal Partition Mounter, Kernel 0-Bit Write-Blocker, Encrypted Drive Unlocker & Disk Image Engine
+Exec=unimount-gui %f
+Icon=com.mosyans.UniMount
+Terminal=false
+Categories=System;Utility;Filesystem;
+Keywords=mount;ntfs;ext4;btrfs;zfs;apfs;luks;bitlocker;iso;qcow2;forensic;write-blocker;
+MimeType=application/x-cd-image;application/x-raw-disk-image;application/x-qemu-disk;application/x-vmdk-disk;application/x-vdi-disk;application/x-vhd-disk;application/x-vhdx-disk;application/x-apple-diskimage;application/vnd.squashfs;application/x-wim;application/x-ewf-image;application/x-veracrypt-container;application/zip;application/x-tar;application/gzip;application/x-xz;application/zstd;application/x-7z-compressed;application/vnd.rar;
+StartupNotify=true
+StartupWMClass=unimount-gui
+Actions=mount-all;unmount-all;
+
+[Desktop Action mount-all]
+Name=Mount All Configured Partitions
+Exec=unimount mount-all
+
+[Desktop Action unmount-all]
+Name=Safe Unmount All Managed Volumes
+Exec=unimount unmount-all

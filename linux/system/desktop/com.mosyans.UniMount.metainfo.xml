@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.mosyans.UniMount</id>
+  <name>UniMount</name>
+  <summary>Universal Partition Mounter, Forensic 0-Bit Write-Blocker &amp; Disk Image Engine</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="id.web.mosyans">
+    <name>Mochamad Syaiful Anwar (Mosyans)</name>
+  </developer>
+  <description>
+    <p>
+      UniMount is an open-source, native Rust universal partition mounter, forensic 0-bit
+      kernel write-blocker (BLKROSET), unified dm-crypt unlocker (LUKS2, BitLocker, VeraCrypt,
+      FileVault), zero-copy disk image &amp; CoW overlay mounter (losetup, qemu-nbd), and 60-second
+      pre-shutdown multi-boot protection daemon for Linux.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.mosyans.UniMount.desktop</launchable>
+  <url type="homepage">https://mosyans.web.id</url>
+  <url type="vcs-browser">https://github.com/mosyans/UniMount</url>
+  <url type="bugtracker">https://github.com/mosyans/UniMount/issues</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-06">
+      <description>
+        <p>Initial Linux Native Rust Edition with full GUI/CLI parity, kernel BLKROSET write-blocker, unified cryptsetup crypto engine, zero-copy loop/qemu-nbd CoW images, 60s pre-shutdown guard, and multi-distro packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

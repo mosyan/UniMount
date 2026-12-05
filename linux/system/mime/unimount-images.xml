@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-qemu-disk">
+    <comment>QEMU Copy-On-Write Disk Image</comment>
+    <glob pattern="*.qcow2"/>
+    <glob pattern="*.qcow"/>
+  </mime-type>
+  <mime-type type="application/x-vmdk-disk">
+    <comment>VMware Virtual Disk Image</comment>
+    <glob pattern="*.vmdk"/>
+  </mime-type>
+  <mime-type type="application/x-vdi-disk">
+    <comment>VirtualBox Disk Image</comment>
+    <glob pattern="*.vdi"/>
+  </mime-type>
+  <mime-type type="application/x-vhd-disk">
+    <comment>Microsoft Virtual Hard Disk</comment>
+    <glob pattern="*.vhd"/>
+  </mime-type>
+  <mime-type type="application/x-vhdx-disk">
+    <comment>Microsoft Hyper-V VHDX Disk Image</comment>
+    <glob pattern="*.vhdx"/>
+  </mime-type>
+  <mime-type type="application/x-ewf-image">
+    <comment>EnCase Expert Witness Forensic Image</comment>
+    <glob pattern="*.e01"/>
+    <glob pattern="*.ex01"/>
+    <glob pattern="*.aff"/>
+  </mime-type>
+  <mime-type type="application/x-veracrypt-container">
+    <comment>VeraCrypt / TrueCrypt Encrypted Container</comment>
+    <glob pattern="*.hc"/>
+    <glob pattern="*.tc"/>
+  </mime-type>
+</mime-info>

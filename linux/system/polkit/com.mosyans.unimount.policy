@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>UniMount by Mosyans</vendor>
+  <vendor_url>https://github.com/mosyans/UniMount</vendor_url>
+
+  <action id="com.mosyans.unimount.setup">
+    <description>Install UniMount filesystem tools and configure unimountd daemon</description>
+    <message>Authentication is required to install UniMount filesystem drivers and enable the unimountd root service.</message>
+    <icon_name>com.mosyans.UniMount</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/share/unimount/install-deps.sh</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="com.mosyans.unimount.daemon">
+    <description>Manage UniMount privileged disk operations</description>
+    <message>Authentication is required to perform privileged UniMount disk operations.</message>
+    <icon_name>com.mosyans.UniMount</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/unimountd</annotate>
+  </action>
+</policyconfig>

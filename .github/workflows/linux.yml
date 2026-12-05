@@ -1,0 +1,160 @@
+name: UniMount Linux Native CI & Multi-Distro Packaging
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - 'app/ui/**'
+      - '.github/workflows/linux.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - 'app/ui/**'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+
+jobs:
+  build-core-and-native-pkgs:
+    name: Linux Native Build (.deb, .rpm, .AppImage, .tar.gz, .tar.xz, .run, .sh)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux & packaging dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev pkg-config patchelf rpm fuse3 squashfs-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux -> target
+
+      - name: Run Rust unit tests & clippy
+        run: |
+          cargo test --workspace --manifest-path linux/Cargo.toml
+          cargo clippy --workspace --manifest-path linux/Cargo.toml -- -D warnings
+
+      - name: Build release binaries & native packages
+        run: |
+          chmod +x linux/packaging/*.sh linux/packaging/*/*.sh
+          SKIP_TESTS=1 bash linux/packaging/build-linux.sh 1.0.0 x86_64
+
+      - name: Build AppImage via appimagetool
+        run: |
+          curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          PATH="/tmp:${PATH}" bash linux/packaging/appimage/build-appimage.sh 1.0.0 x86_64
+
+      - name: Verify self-extracting .run integrity & CLI smoke tests
+        run: |
+          ./linux/packaging/out/UniMount-1.0.0-linux-x86_64.run --verify
+          dpkg-deb --info linux/packaging/out/unimount_1.0.0_amd64.deb
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Linux-x86_64-CorePackages
+          path: linux/packaging/out/*
+
+  build-arch-pkg:
+    name: Arch Linux (.pkg.tar.zst)
+    runs-on: ubuntu-24.04
+    needs: build-core-and-native-pkgs
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download compiled binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: UniMount-Linux-x86_64-CorePackages
+          path: /tmp/artifacts
+      - name: Package .pkg.tar.zst
+        run: |
+          pacman -Sy --noconfirm base-devel zstd tar xz
+          mkdir -p linux/target/release
+          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
+          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
+          useradd -m builder
+          chown -R builder:builder linux/packaging
+          su - builder -c "cd $PWD && bash linux/packaging/arch/build-arch.sh 1.0.0 x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Linux-Arch-pkg
+          path: linux/packaging/out/*.pkg.tar.zst
+
+  build-alpine-apk:
+    name: Alpine Linux (.apk musl + OpenRC)
+    runs-on: ubuntu-24.04
+    container:
+      image: alpine:3.21
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Alpine .apk packages
+        run: |
+          apk add --no-cache alpine-sdk bash cargo rust pkgconf webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev
+          adduser -D builder && addgroup builder abuild
+          chown -R builder:builder linux
+          su - builder -c "cd $PWD && bash linux/packaging/alpine/build-alpine.sh 1.0.0"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Linux-Alpine-apk
+          path: linux/packaging/out/**/*.apk
+
+  build-void-xbps:
+    name: Void Linux (.xbps + runit)
+    runs-on: ubuntu-24.04
+    needs: build-core-and-native-pkgs
+    container:
+      image: ghcr.io/void-linux/void-glibc-full:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download compiled binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: UniMount-Linux-x86_64-CorePackages
+          path: /tmp/artifacts
+      - name: Package .xbps
+        run: |
+          xbps-install -Suy xbps tar xz bash
+          mkdir -p linux/target/release
+          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
+          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
+          bash linux/packaging/void/build-void.sh 1.0.0 x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Linux-Void-xbps
+          path: linux/packaging/out/*.xbps
+
+  build-flatpak:
+    name: Flatpak Bundle (.flatpak)
+    runs-on: ubuntu-24.04
+    needs: build-core-and-native-pkgs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: UniMount-Linux-x86_64-CorePackages
+          path: /tmp/artifacts
+      - name: Build Flatpak bundle
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
+          mkdir -p linux/target/release
+          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
+          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
+          bash linux/packaging/flatpak/build-flatpak.sh 1.0.0 x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Linux-Flatpak
+          path: linux/packaging/out/*.flatpak
