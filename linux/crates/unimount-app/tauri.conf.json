@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "UniMount",
+  "version": "1.0.0",
+  "identifier": "com.mosyans.unimount",
+  "build": {
+    "frontendDist": "../../../app/ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "UniMount by Mosyans",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 960,
+        "minHeight": 620,
+        "center": true,
+        "resizable": true,
+        "decorations": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:19845",
+      "dangerousDisableAssetCspModification": ["script-src", "style-src"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
+    "publisher": "Mochamad Syaiful Anwar (Mosyans)",
+    "copyright": "Copyright (c) 2026 Mochamad Syaiful Anwar",
+    "category": "Utility",
+    "shortDescription": "Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Multi-Boot Guard for Linux",
+    "longDescription": "Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Unified dm-crypt Unlocker (LUKS2/BitLocker/VeraCrypt), Zero-Copy Loop/QEMU-NBD Disk Image & CoW Overlay Engine, and 60s Pre-Shutdown Multi-Boot Protection Daemon for Linux.",
+    "linux": {
+      "deb": {
+        "depends": ["fuse3", "polkitd | policykit-1"],
+        "section": "admin"
+      },
+      "rpm": {
+        "depends": ["fuse3"]
+      }
+    },
+    "fileAssociations": [
+      {
+        "name": "UniMount Disk Image or Archive",
+        "description": "Disk Image or Archive handled by UniMount",
+        "ext": [
+          "iso", "img", "raw", "dd", "vhd", "vhdx", "qcow2", "vmdk", "vdi",
+          "dmg", "sparseimage", "wim", "esd", "squashfs", "erofs", "appimage",
+          "e01", "ex01", "aff", "chd", "ova", "ipsw", "hc", "tc"
+        ]
+      }
+    ]
+  }
+}

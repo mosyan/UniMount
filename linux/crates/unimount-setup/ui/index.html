@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UniMount Linux Setup Wizard</title>
+  <link rel="stylesheet" href="setup.css" />
+</head>
+<body>
+  <div class="setup-shell">
+    <header class="setup-header" data-tauri-drag-region>
+      <div class="titlebar-row" data-tauri-drag-region>
+        <div class="brand-group" data-tauri-drag-region>
+          <img src="logo.png" alt="UniMount" class="brand-logo-sm" />
+          <span class="brand-title">UniMount Linux Setup</span>
+          <span class="status-pill" id="headerPill"><span class="dot"></span> v1.0.0 Native Rust</span>
+        </div>
+        <div class="window-controls">
+          <button class="win-btn" id="btnMin" title="Minimize" onclick="invokeCmd('window_minimize')">&#8722;</button>
+          <button class="win-btn close" id="btnClose" title="Close" onclick="invokeCmd('window_close')">&#10005;</button>
+        </div>
+      </div>
+
+      <div class="step-rail">
+        <div class="step-pill active" id="rail-1"><span class="step-num">01</span> Welcome &amp; Preset</div>
+        <div class="step-pill" id="rail-2"><span class="step-num">02</span> Modules &amp; Drivers</div>
+        <div class="step-pill" id="rail-3"><span class="step-num">03</span> Installing</div>
+        <div class="step-pill" id="rail-4"><span class="step-num">04</span> Ready</div>
+      </div>
+    </header>
+
+    <main class="setup-main">
+      <!-- STEP 1 -->
+      <section class="step-view active" id="step-1">
+        <div class="split-grid">
+          <div class="col-stack">
+            <div class="hero-row">
+              <img src="logo.png" alt="UniMount" class="hero-badge" />
+              <div>
+                <h1 class="display-title">UniMount for Linux</h1>
+                <p class="body-md">Native Rust Universal Partition Mounter, Kernel <code>BLKROSET</code> 0-Bit Write-Blocker, Unified dm-crypt Crypto Engine, Zero-Copy Loop/QEMU-NBD Images &amp; 60s Pre-Shutdown Guard.</p>
+              </div>
+            </div>
+
+            <div class="section-label">Choose Installation Profile</div>
+            <div class="preset-list">
+              <div class="preset-card selected" data-preset="workstation" onclick="selectPreset('workstation')">
+                <div class="preset-left">
+                  <div class="preset-icon blue">⚡</div>
+                  <div>
+                    <div class="preset-title-row"><span class="item-title">Multi-Boot Workstation</span><span class="mini-badge primary">Recommended</span></div>
+                    <div class="body-sm">Full GUI Control Center, CLI, root daemon, NTFS3/ntfs-3g, exFAT, APFS/HFS+, and 60s shutdown guard.</div>
+                  </div>
+                </div>
+                <span class="size-tag">Full</span>
+              </div>
+              <div class="preset-card" data-preset="forensic" onclick="selectPreset('forensic')">
+                <div class="preset-left">
+                  <div class="preset-icon crimson">🛡</div>
+                  <div>
+                    <div class="preset-title-row"><span class="item-title">Digital Forensics Lab</span><span class="mini-badge crimson">0-Bit R/O</span></div>
+                    <div class="body-sm">Starts in global Forensic Profile (kernel BLKROSET), disables boot auto-mount, adds E01/AFF/LUKS/BitLocker tools.</div>
+                  </div>
+                </div>
+                <span class="size-tag">Strict R/O</span>
+              </div>
+              <div class="preset-card" data-preset="developer" onclick="selectPreset('developer')">
+                <div class="preset-left">
+                  <div class="preset-icon cyan">🧰</div>
+                  <div>
+                    <div class="preset-title-row"><span class="item-title">DevOps &amp; VM Images</span><span class="mini-badge muted">QEMU-NBD</span></div>
+                    <div class="body-sm">Adds qemu-utils (qcow2/vmdk/vdi/vhdx + CoW Overlay), fuse-archive, squashfuse, and shell completions.</div>
+                  </div>
+                </div>
+                <span class="size-tag">+VM Tools</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="elevated-card">
+            <div class="card-head">
+              <div class="card-head-left"><strong>Linux System Preflight</strong></div>
+              <span class="mini-badge primary" id="pfArch">x86_64</span>
+            </div>
+            <ul class="preflight-list">
+              <li class="preflight-item"><span class="body-sm">Distribution</span><span class="mono" id="pfDistro">Detecting...</span></li>
+              <li class="preflight-item"><span class="body-sm">Package Manager</span><span class="mono" id="pfPkg">Detecting...</span></li>
+              <li class="preflight-item"><span class="body-sm">Init System</span><span class="mono" id="pfInit">Detecting...</span></li>
+              <li class="preflight-item"><span class="body-sm">Kernel</span><span class="mono" id="pfKernel">Detecting...</span></li>
+              <li class="preflight-item"><span class="body-sm">FUSE3 Layer</span><span class="mono" id="pfFuse">Checking...</span></li>
+              <li class="preflight-item"><span class="body-sm">Elevation (Polkit)</span><span class="mono" id="pfPolkit">Checking...</span></li>
+            </ul>
+            <div class="card-foot-row">
+              <span class="body-sm">100% Native Rust · Zero Micro-VM</span>
+              <span class="tag-ok">Ready</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 2 -->
+      <section class="step-view" id="step-2">
+        <div class="split-grid">
+          <div class="col-stack">
+            <div class="headline-lg">Modules &amp; Linux Filesystem Drivers</div>
+            <div class="module-list">
+              <label class="module-row locked">
+                <div><div class="item-title">UniMount Control Center GUI (Tauri v2)</div><div class="body-sm">Obsidian Dark / Frosted Light UI + System Tray + Desktop MIME associations</div></div>
+                <span class="mini-badge primary">Required</span>
+              </label>
+              <label class="module-row" onclick="toggleMod('cli')">
+                <div><div class="item-title">Official CLI (<code>unimount</code>) &amp; Shell Completions</div><div class="body-sm">Bash, Zsh, Fish, PowerShell completions + man page <code>unimount(1)</code></div></div>
+                <input type="checkbox" id="chkCli" checked />
+              </label>
+              <label class="module-row" onclick="toggleMod('daemon')">
+                <div><div class="item-title">Privileged Root Daemon (<code>unimountd</code>)</div><div class="body-sm">Enables systemd / OpenRC / runit service with 60s Pre-Shutdown &amp; 15s syncfs guard</div></div>
+                <input type="checkbox" id="chkDaemon" checked />
+              </label>
+              <label class="module-row" onclick="toggleMod('drivers')">
+                <div><div class="item-title">Optional FS, Crypto &amp; Image Engines</div><div class="body-sm">ntfs-3g, exfatprogs, cryptsetup, qemu-utils, fuse3, fuse-archive, squashfuse, smartmontools</div></div>
+                <input type="checkbox" id="chkDrivers" checked />
+              </label>
+            </div>
+          </div>
+
+          <div class="elevated-card">
+            <div class="card-head"><strong>Install Prefix &amp; Safety Policy</strong></div>
+            <div class="col-stack-sm">
+              <label class="section-label" for="inpPrefix">Target Prefix</label>
+              <input class="path-input" id="inpPrefix" value="/usr/local" />
+              <label class="policy-item">
+                <span><strong>Auto-Mount on Boot</strong><br /><span class="body-sm">Automatically mount configured partitions via unimountd</span></span>
+                <input type="checkbox" id="chkBoot" checked />
+              </label>
+              <label class="policy-item">
+                <span><strong>Start in Forensic 0-Bit Mode</strong><br /><span class="body-sm">Force strict kernel BLKROSET Read-Only for all mounts</span></span>
+                <input type="checkbox" id="chkForensic" />
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 3 -->
+      <section class="step-view" id="step-3">
+        <div class="progress-head">
+          <div>
+            <div class="headline-lg">Installing UniMount Linux Native</div>
+            <div class="body-sm" id="installStatusLine">Preparing installation pipeline...</div>
+          </div>
+          <div class="progress-meta"><span class="progress-pct" id="progressPct">0%</span></div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+
+        <div class="split-grid-install">
+          <div class="stage-list">
+            <div class="stage-card" id="stg-1"><strong>1. Preflight &amp; Distro Verification</strong><span class="mono" id="stg-1-tag">WAIT</span></div>
+            <div class="stage-card" id="stg-2"><strong>2. Binaries, FS Tools &amp; Init Service</strong><span class="mono" id="stg-2-tag">WAIT</span></div>
+            <div class="stage-card" id="stg-3"><strong>3. Safety Guard &amp; Profile Policy</strong><span class="mono" id="stg-3-tag">WAIT</span></div>
+            <div class="stage-card" id="stg-4"><strong>4. Runtime Verification</strong><span class="mono" id="stg-4-tag">WAIT</span></div>
+          </div>
+          <div class="col-stack-sm">
+            <div class="section-label">Live Installation Log</div>
+            <div class="terminal-box" id="termBox"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 4 -->
+      <section class="step-view" id="step-4">
+        <div class="split-grid">
+          <div class="col-stack">
+            <div class="headline-lg">UniMount Linux Native is Ready!</div>
+            <p class="body-md">All selected binaries, desktop integrations, filesystem tools, and safety guards have been configured cleanly.</p>
+            <div class="cli-snippet"><code>unimount doctor</code><span class="mini-badge primary">Verify Engines</span></div>
+            <div class="cli-snippet"><code>unimount ls</code><span class="mini-badge muted">List Partitions</span></div>
+          </div>
+          <div class="elevated-card">
+            <div class="card-head"><strong>Verified Runtime Telemetry</strong><span class="tag-ok">PASS</span></div>
+            <ul class="runtime-list">
+              <li class="runtime-row"><span class="body-sm">Active Profile</span><span class="mono" id="resProfile">normal</span></li>
+              <li class="runtime-row"><span class="body-sm">Init System</span><span class="mono" id="resInit">systemd</span></li>
+              <li class="runtime-row"><span class="body-sm">Root Daemon (unimountd)</span><span class="mono" id="resDaemon">Active</span></li>
+              <li class="runtime-row"><span class="body-sm">FUSE3 / NTFS / Crypto</span><span class="mono" id="resEngines">Ready</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer style="padding:14px 28px;border-top:1px solid var(--outline-variant);display:flex;justify-content:space-between;align-items:center;background:var(--surface-lowest);">
+      <span class="body-sm">UniMount v1.0.0 · MIT License · by Mochamad Syaiful Anwar (@mosyans)</span>
+      <div style="display:flex;gap:10px;">
+        <button id="btnBack" style="display:none;padding:9px 18px;border-radius:10px;border:1px solid var(--outline-variant);background:var(--surface-low);font-weight:600;cursor:pointer;" onclick="goBack()">Back</button>
+        <button id="btnNext" style="padding:9px 22px;border-radius:10px;border:none;background:var(--primary);color:#fff;font-weight:600;cursor:pointer;" onclick="goNext()">Continue</button>
+      </div>
+    </footer>
+  </div>
+  <script src="setup.js"></script>
+</body>
+</html>

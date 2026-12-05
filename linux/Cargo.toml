@@ -4,6 +4,8 @@ members = [
     "crates/unimount-core",
     "crates/unimount-daemon",
     "crates/unimount-cli",
+    "crates/unimount-app",
+    "crates/unimount-setup",
 ]
 
 [workspace.package]

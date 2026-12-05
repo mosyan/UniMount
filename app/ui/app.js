@@ -9,23 +9,51 @@ let _rulesDirty = false;
 const _expandedMetaIds = new Set();
 const _renderCache = {};
 
-function isWindowsPlatform(data) {
+function getPlatform(data) {
   const st = data || currentState;
-  if (st && st.platform === 'windows') return true;
-  return IS_TAURI && /Windows/i.test(navigator.userAgent || '');
+  if (st && st.platform === 'windows') return 'windows';
+  if (st && st.platform === 'linux') return 'linux';
+  if (st && st.platform === 'macos') return 'macos';
+  if (IS_TAURI && /Windows/i.test(navigator.userAgent || '')) return 'windows';
+  if (IS_TAURI && /Linux/i.test(navigator.userAgent || '')) return 'linux';
+  return 'macos';
+}
+
+function isWindowsPlatform(data) {
+  return getPlatform(data) === 'windows';
+}
+
+function isLinuxPlatform(data) {
+  return getPlatform(data) === 'linux';
+}
+
+function fileManagerName(data) {
+  const p = getPlatform(data);
+  if (p === 'windows') return 'File Explorer';
+  if (p === 'linux') return 'File Manager';
+  return 'Finder';
 }
 
 function formatDevicePath(bsdName, data) {
-  if (isWindowsPlatform(data)) return bsdName || '-';
-  return '/dev/' + (bsdName || '');
+  const p = getPlatform(data);
+  if (p === 'windows') return bsdName || '-';
+  const raw = bsdName || '';
+  if (raw.startsWith('/dev/')) return raw;
+  return '/dev/' + raw;
 }
 
 function openLabel(data) {
-  return isWindowsPlatform(data) ? 'Open in Explorer' : t('btn_open_finder');
+  const p = getPlatform(data);
+  if (p === 'windows') return 'Open in Explorer';
+  if (p === 'linux') return currentLang === 'id' ? 'Buka di File Manager' : 'Open in File Manager';
+  return t('btn_open_finder');
 }
 
 function locksLabel(data) {
-  return isWindowsPlatform(data) ? 'Locks (Handles)' : t('btn_check_locks');
+  const p = getPlatform(data);
+  if (p === 'windows') return 'Locks (Handles)';
+  if (p === 'linux') return 'Locks (lsof/proc)';
+  return t('btn_check_locks');
 }
 
 function hasStateChanged(key, slice) {
@@ -231,6 +259,7 @@ function renderHeaderStatus(data) {
   );
 
   const isWin = isWindowsPlatform(data);
+  const isLin = isLinuxPlatform(data);
   if (isWin) {
     document.documentElement.setAttribute('data-platform', 'windows');
     const trafficSpace = document.querySelector('.sidebar-traffic-space');
@@ -265,28 +294,68 @@ function renderHeaderStatus(data) {
     if (chkJunk) chkJunk.innerHTML = '<strong>Anti-Windows Junk &amp; Multi-Boot Guard</strong><span>Cleans <code>Thumbs.db</code> / <code>desktop.ini</code> &amp; monitors Windows Fast Startup</span>';
     const chkBoot = document.querySelector('[data-i18n-html="guard_chk_boot"]');
     if (chkBoot) chkBoot.innerHTML = '<strong>Auto-Mount on System Startup (Boot)</strong><span>Runs automatically via <code>UniMountService</code> (LocalSystem)</span>';
+  } else if (isLin) {
+    document.documentElement.setAttribute('data-platform', 'linux');
+    const trafficSpace = document.querySelector('.sidebar-traffic-space');
+    if (trafficSpace) trafficSpace.style.height = '14px';
+    const imgInput = document.getElementById('imagePathInput');
+    if (imgInput && imgInput.placeholder.startsWith('/path/')) {
+      imgInput.placeholder = '/path/to/image.iso, disk.qcow2, or archive.tar.zst';
+    }
+    const rulesBanner = document.querySelector('[data-i18n-html="rules_banner"]');
+    if (rulesBanner) {
+      rulesBanner.innerHTML = currentLang === 'id'
+        ? '<strong>Sinkron Otomatis GParted (GPT Partition UUID):</strong> Semua aturan diikat ke <code>PARTUUID</code> permanen partisi. Mount otomatis ke <code>/run/media/&lt;user&gt;/</code> atau <code>/mnt/unimount/</code> dengan proteksi bentrok nama.'
+        : '<strong>Automatic GParted Sync (GPT Partition UUID):</strong> All rules bind to each partition\'s permanent <code>PARTUUID</code>. Mounts cleanly to <code>/run/media/&lt;user&gt;/</code> or <code>/mnt/unimount/</code> with collision guards.';
+    }
+    const engTitle = document.querySelector('[data-i18n="engine_banner_title"]');
+    if (engTitle) {
+      engTitle.textContent = currentLang === 'id'
+        ? '1-Click Setup: Tools Filesystem Linux & Daemon unimountd (systemd/OpenRC/runit)'
+        : '1-Click Setup: Linux Filesystem Tools & unimountd Service (systemd/OpenRC/runit)';
+    }
+    const engDesc = document.querySelector('[data-i18n="engine_banner_desc"]');
+    if (engDesc) {
+      engDesc.textContent = currentLang === 'id'
+        ? 'Pasang paket pendukung (ntfs-3g, exfatprogs, cryptsetup, qemu-utils, fuse3, apfs-fuse) dan aktifkan service root unimountd untuk auto-mount saat boot & 60s pre-shutdown guard.'
+        : 'Install supporting Linux filesystem tools (ntfs-3g, exfatprogs, cryptsetup, qemu-utils, fuse3, apfs-fuse) and enable the root unimountd service for boot auto-mount & 60s pre-shutdown guard.';
+    }
+    const auditTitle = document.querySelector('[data-i18n="guard_audit_title"]');
+    if (auditTitle) auditTitle.textContent = 'Real-Time Audit Log (/var/log/unimountd.log)';
+    const initName = (sys && sys.init_system) ? sys.init_system : 'systemd';
+    const chkShut = document.querySelector('[data-i18n-html="guard_chk_shutdown"]');
+    if (chkShut) chkShut.innerHTML = `<strong>Safe Auto-Unmount on Restart / Shut Down</strong><span>Traps <code>logind PrepareForShutdown</code> + <code>SIGTERM</code> + <code>syncfs()</code> (60s Guard)</span>`;
+    const chkJunk = document.querySelector('[data-i18n-html="guard_chk_antijunk"]');
+    if (chkJunk) chkJunk.innerHTML = '<strong>Anti-OS Junk &amp; Indexer Guard</strong><span>Blocks Tracker/Baloo indexing (<code>.nomedia</code>/<code>.trackerignore</code>) &amp; sweeps cross-OS junk</span>';
+    const chkBoot = document.querySelector('[data-i18n-html="guard_chk_boot"]');
+    if (chkBoot) chkBoot.innerHTML = `<strong>Auto-Mount on System Startup (Boot)</strong><span>Runs automatically via <code>unimountd</code> (${escapeHtml(initName)} root service)</span>`;
   }
 
   // Sidebar status pill summary
   const apfsOk = Boolean(eng.apfs_engine && eng.apfs_engine.installed);
   const hfsOk = Boolean(eng.hfs_engine && eng.hfs_engine.installed);
+  const fuse3Ok = Boolean(eng.fuse3 && eng.fuse3.installed);
+  const cryptoOk = Boolean(eng.crypto_engine && eng.crypto_engine.installed);
+  const kernelFsOk = Boolean(eng.kernel_fs && eng.kernel_fs.installed);
   const readyCount = isWin
     ? [Boolean(eng.winfsp && eng.winfsp.installed), ntfsOk, apfsOk || hfsOk, extOk, Boolean(eng.btrfs_engine && eng.btrfs_engine.installed), ufsOk, zfsOk].filter(Boolean).length
-    : [macfuseOk && !macfuseReboot, ntfsOk, fuse2fsOk, ufsOk, zfsOk].filter(Boolean).length;
+    : isLin
+      ? [kernelFsOk, fuse3Ok, ntfsOk, apfsOk || hfsOk, ufsOk || zfsOk, cryptoOk, Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.installed)].filter(Boolean).length
+      : [macfuseOk && !macfuseReboot, ntfsOk, fuse2fsOk, ufsOk, zfsOk].filter(Boolean).length;
   const sideDot = document.getElementById('sidebarStatusDot');
   const sideText = document.getElementById('sidebarDaemonText');
   if (sideDot && sideText) {
-    if (isWin && daemonActive) {
+    if ((isWin || isLin) && daemonActive) {
       sideDot.className = 'status-dot green';
       sideText.textContent = currentLang === 'id'
-        ? `Service & ${readyCount} Engine Siap`
-        : `Service & ${readyCount} ${readyCount === 1 ? 'Engine' : 'Engines'} Ready`;
-    } else if (!isWin && daemonActive && macfuseOk && !macfuseReboot) {
+        ? `${isLin ? 'Daemon' : 'Service'} & ${readyCount} Engine Siap`
+        : `${isLin ? 'Daemon' : 'Service'} & ${readyCount} ${readyCount === 1 ? 'Engine' : 'Engines'} Ready`;
+    } else if (!isWin && !isLin && daemonActive && macfuseOk && !macfuseReboot) {
       sideDot.className = 'status-dot green';
       sideText.textContent = currentLang === 'id'
         ? `Daemon & ${readyCount} Engine Siap`
         : `Daemon & ${readyCount} Engines Ready`;
-    } else if (!isWin && macfuseReboot) {
+    } else if (!isWin && !isLin && macfuseReboot) {
       sideDot.className = 'status-dot amber';
       sideText.textContent = currentLang === 'id' ? 'Butuh 1x Restart Mac' : 'Restart Required';
     } else {
@@ -310,6 +379,19 @@ function renderHeaderStatus(data) {
     pills.push(`<span class="pill"><span class="dot ${extOk ? 'green' : 'amber'}"></span> ${extOk ? 'EXT4 (Ext2Fsd/fuse2fs): Ready' : 'EXT4: Optional'}</span>`);
     pills.push(`<span class="pill"><span class="dot ${btrfsOk ? 'green' : 'amber'}"></span> ${btrfsOk ? 'WinBtrfs: Ready' : 'WinBtrfs: Optional'}</span>`);
     pills.push(`<span class="pill"><span class="dot ${hvOk ? 'green' : 'gray'}"></span> ${hvOk ? 'WHPX Hypervisor: Ready' : 'WHPX: Off'}</span>`);
+  } else if (isLin) {
+    const initLabel = (sys && sys.init_system && sys.init_system !== 'unknown') ? sys.init_system : 'daemon';
+    const nbdOk = Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed);
+    pills.push(
+      daemonActive
+        ? `<span class="pill"><span class="dot green"></span> ${escapeHtml(initLabel)} Service: Active (root)</span>`
+        : `<span class="pill"><span class="dot amber"></span> User Mode (pkexec / Setup Needed)</span>`
+    );
+    pills.push(`<span class="pill"><span class="dot ${kernelFsOk ? 'green' : 'amber'}"></span> Kernel FS (EXT4/Btrfs/XFS/NTFS3): ${kernelFsOk ? 'Native' : 'Check'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${fuse3Ok ? 'green' : 'amber'}"></span> FUSE3 Layer: ${fuse3Ok ? 'Active' : 'Missing'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${apfsOk || hfsOk ? 'green' : 'amber'}"></span> Apple APFS/HFS+: ${apfsOk || hfsOk ? 'Ready' : 'Optional'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${cryptoOk ? 'green' : 'amber'}"></span> Crypto (cryptsetup/LUKS2/BitLocker): ${cryptoOk ? 'Ready' : 'Optional'}</span>`);
+    pills.push(`<span class="pill"><span class="dot ${nbdOk || hvOk ? 'green' : 'gray'}"></span> Loop / QEMU-NBD / KVM: ${nbdOk ? 'Ready' : 'Optional'}</span>`);
   } else {
     pills.push(
       daemonActive
@@ -377,6 +459,45 @@ function renderHeaderStatus(data) {
           btnSetup.onclick = () => runOneClickSetup(true);
         } else {
           btnSetup.textContent = currentLang === 'id' ? 'Install WinFsp & Drivers' : 'Install WinFsp & Drivers';
+          btnSetup.disabled = false;
+          btnSetup.className = 'btn btn-primary';
+          btnSetup.onclick = () => runOneClickSetup(false);
+        }
+      }
+    }
+  } else if (isLin) {
+    if (!daemonActive || !sys.service_installed) {
+      banner.innerHTML = `
+        <div class="alert-banner">
+          <div>
+            <strong>${currentLang === 'id' ? 'UniMount Linux Daemon (unimountd) Belum Aktif sebagai Root' : 'UniMount Linux Daemon (unimountd) Not Running as Root'}</strong>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${currentLang === 'id'
+              ? 'Klik Setup untuk memasang dependensi filesystem & mengaktifkan service unimountd (60s Pre-Shutdown Guard, 15s syncfs Watchdog & BLKROSET Write-Blocker).'
+              : 'Click Setup to install filesystem tools & enable the root unimountd service (60s Pre-Shutdown Guard, 15s syncfs Watchdog & BLKROSET Write-Blocker).'}</div>
+          </div>
+          <button class="btn btn-primary" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install Tools & Aktifkan Daemon' : 'Install Tools & Enable Daemon'}</button>
+        </div>
+      `;
+    } else {
+      banner.innerHTML = '';
+    }
+    const btnSetup = document.getElementById('btnEngineSetup');
+    const qemuOk = Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed);
+    if (engineSetupBox) {
+      engineSetupBox.style.display = 'flex';
+      if (btnSetup) {
+        if (daemonActive && fuse3Ok && ntfsOk && cryptoOk && qemuOk) {
+          btnSetup.textContent = currentLang === 'id' ? '✓ Semua Engine & Daemon Siap' : '✓ All Engines & Daemon Ready';
+          btnSetup.disabled = true;
+          btnSetup.className = 'btn btn-secondary';
+          btnSetup.onclick = null;
+        } else if (daemonActive && fuse3Ok && ntfsOk) {
+          btnSetup.textContent = currentLang === 'id' ? '✓ Core Siap (Tambah Tools Opsional)' : '✓ Core Ready (Add Optional Tools)';
+          btnSetup.disabled = false;
+          btnSetup.className = 'btn btn-secondary';
+          btnSetup.onclick = () => runOneClickSetup(true);
+        } else {
+          btnSetup.textContent = currentLang === 'id' ? 'Install Tools & Aktifkan Service' : 'Install Tools & Enable Service';
           btnSetup.disabled = false;
           btnSetup.className = 'btn btn-primary';
           btnSetup.onclick = () => runOneClickSetup(false);
@@ -524,14 +645,14 @@ function renderPartitions(data) {
     let secondaryRowHtml = '';
 
     if (isHostOs) {
-      // Active Host OS Drive (e.g., Windows C:\): NEVER show mount/unmount/R/O/write-blocker!
-      // Show safe Windows-native diagnostic actions only (Check Dirty Bit, Online CheckDisk, Explorer, Quick I/O, Locks).
+      // Active Host OS Drive (Windows C:\ or Linux /, /boot, /home): NEVER show mount/unmount/R/O/write-blocker!
+      const isLinHost = isLinuxPlatform(data);
       primaryRowHtml = `
-        <button class="btn btn-primary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">🔍 ${currentLang === 'id' ? 'Cek Dirty Bit' : 'Check Dirty Bit'}</button>
+        <button class="btn btn-primary" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">🔍 ${isLinHost ? (currentLang === 'id' ? 'Cek Superblock' : 'Check Superblock') : (currentLang === 'id' ? 'Cek Dirty Bit' : 'Check Dirty Bit')}</button>
         <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(p.mount_point)}')">${openLabel(data)}</button>
       `;
       secondaryRowHtml = `
-        <button class="btn btn-amber" onclick="repairDisk('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">🩺 ${currentLang === 'id' ? 'Online CheckDisk' : 'CheckDisk (/scan)'}</button>
+        ${isLinHost ? '' : `<button class="btn btn-amber" onclick="repairDisk('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">🩺 ${currentLang === 'id' ? 'Online CheckDisk' : 'CheckDisk (/scan)'}</button>`}
         <button class="btn btn-secondary" onclick="runBenchmark('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">⚡ Quick I/O</button>
         <button class="btn btn-secondary" onclick="checkLockingApps('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">${locksLabel(data)}</button>
       `;
@@ -627,7 +748,9 @@ function renderPartitions(data) {
         <div class="write-blocker-row" style="cursor:default;opacity:0.9;">
           <span class="wb-label-group">
             <span>🛡️</span>
-            <span>${currentLang === 'id' ? 'Partisi Sistem Windows Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Protected Windows System Drive (Mount/Unmount Disabled)'}</span>
+            <span>${isLinuxPlatform(data)
+              ? (currentLang === 'id' ? 'Partisi Sistem Linux Aktif Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Active Linux OS Partition Protected (Mount/Unmount Disabled)')
+              : (currentLang === 'id' ? 'Partisi Sistem Windows Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Protected Windows System Drive (Mount/Unmount Disabled)')}</span>
           </span>
         </div>` : `
         <label class="write-blocker-row ${isWriteBlocked ? 'active' : ''}">
@@ -700,30 +823,40 @@ function renderRules(data) {
   const parts = (data.partitions || []).filter(p => !p.is_host_os_drive);
   const ufsRwCapable = Boolean(data.engines && data.engines.ufs_engine && data.engines.ufs_engine.rw_capable);
   const isWin = isWindowsPlatform(data);
+  const isLin = isLinuxPlatform(data);
   if (!hasStateChanged('rules', {
     parts: parts.map(p => ({ u: p.gpt_uuid, n: p.resolved_name, fs: p.filesystem, r: p.rule })),
     ufsRwCapable,
-    isWin
+    isWin,
+    isLin
   })) {
     return;
   }
 
   const namingLabel = isWin
     ? (currentLang === 'id' ? 'Mode Label Volume di File Explorer' : 'Volume Naming Mode in File Explorer')
-    : t('rule_naming_mode');
+    : isLin
+      ? (currentLang === 'id' ? 'Mode Label Volume di File Manager' : 'Volume Naming Mode in File Manager')
+      : t('rule_naming_mode');
   const antiJunkLabel = isWin
     ? (currentLang === 'id' ? 'Aktifkan Proteksi Anti-Sampah Windows (Thumbs.db & desktop.ini)' : 'Enable Anti-Windows Junk Protection (Thumbs.db & desktop.ini)')
-    : t('rule_anti_junk');
+    : isLin
+      ? (currentLang === 'id' ? 'Aktifkan Proteksi Anti-Sampah & Indexer (.nomedia / .trackerignore)' : 'Enable Anti-OS Junk & Indexer Protection (.nomedia / .trackerignore)')
+      : t('rule_anti_junk');
   const defaultDiskLabel = isWin
     ? (currentLang === 'id' ? 'Ikon Disk Default Sistem' : 'Default System Disk')
-    : 'Default macOS Disk';
+    : isLin
+      ? (currentLang === 'id' ? 'Ikon Disk Default Linux' : 'Default Linux Disk')
+      : 'Default macOS Disk';
 
   container.innerHTML = parts.map(p => {
     const r = p.rule || {};
     const uid = p.gpt_uuid;
     const uidEsc = escapeHtml(uid);
     const uidJs = escapeJsAttr(uid);
-    const isLinux = ['ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem);
+    const isLinux = isLin
+      ? ['ntfs', 'exfat', 'fat32', 'fat16', 'hfs+', 'ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem)
+      : ['ext4', 'ext3', 'ext2', 'btrfs'].includes(p.filesystem);
     const isUfsLocked = p.filesystem === 'ufs' && !ufsRwCapable;
     const namingMode = r.naming_mode || 'auto_gparted';
 
@@ -925,6 +1058,88 @@ function renderEngines(data) {
       actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed)
         ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU WHPX Terinstall' : 'QEMU WHPX Installed'}</button>`
         : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? 'Install Optional Drivers (QEMU/VeraCrypt)' : 'Install Optional Drivers (QEMU/VeraCrypt)'}</button>`
+    }
+  ] : isLinuxPlatform(data) ? [
+    {
+      title: '1. Native Linux Kernel Filesystems + FUSE3',
+      ok: Boolean((eng.kernel_fs && eng.kernel_fs.installed) && (eng.fuse3 && eng.fuse3.installed)),
+      badge: (eng.fuse3 && eng.fuse3.installed) ? (currentLang === 'id' ? 'Kernel + FUSE3 Aktif' : 'Kernel + FUSE3 Active') : 'FUSE3 Missing',
+      binary: `EXT4/Btrfs/XFS/F2FS: native | FUSE3: ${eng.fuse3?.binary || 'missing'}`,
+      desc: currentLang === 'id'
+        ? 'Mount langsung di kernel Linux (zero micro-VM overhead) untuk EXT2/3/4, Btrfs, XFS, F2FS, exFAT, FAT32 dengan dukungan FUSE3 dan kernel BLKROSET 0-bit write-blocker.'
+        : 'Direct Linux kernel mounting (zero micro-VM overhead) for EXT2/3/4, Btrfs, XFS, F2FS, exFAT, FAT32 paired with FUSE3 and kernel BLKROSET 0-bit write-blocker.',
+      actionBtn: (eng.fuse3 && eng.fuse3.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install FUSE3 & Core Tools' : 'Install FUSE3 & Core Tools'}</button>`
+    },
+    {
+      title: '2. Windows NTFS & exFAT Engine (ntfs3 / ntfs-3g)',
+      ok: Boolean(eng.ntfs_engine && eng.ntfs_engine.installed),
+      badge: eng.ntfs_engine && eng.ntfs_engine.installed ? (eng.ntfs_engine.kernel_ntfs3 ? 'Kernel NTFS3 + FUSE' : 'ntfs-3g Ready') : 'Missing',
+      binary: [
+        eng.ntfs_engine?.kernel_ntfs3 ? 'kernel:ntfs3' : 'ntfs3: off',
+        eng.ntfs_engine?.binary ? `ntfs: ${eng.ntfs_engine.binary}` : 'ntfs-3g: missing',
+        eng.ntfs_engine?.ntfsfix_binary ? `ntfsfix: ${eng.ntfs_engine.ntfsfix_binary}` : 'ntfsfix: optional'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Menggunakan driver kernel ntfs3 dengan fallback ntfs-3g otomatis, proteksi Windows Fast Startup (ntfs-3g.probe), dan repair aman ntfsfix.'
+        : 'Uses kernel ntfs3 with automatic ntfs-3g fallback, Windows Fast Startup hibernation probing (ntfs-3g.probe), and safe ntfsfix repair.',
+      actionBtn: ''
+    },
+    {
+      title: '3. Apple APFS & HFS+/HFSX Engine',
+      ok: Boolean((eng.apfs_engine && eng.apfs_engine.installed) || (eng.hfs_engine && eng.hfs_engine.installed)),
+      badge: (eng.apfs_engine && eng.apfs_engine.installed) ? 'APFS + HFS+ Ready' : ((eng.hfs_engine && eng.hfs_engine.installed) ? 'HFS+ Kernel Ready' : 'Optional'),
+      binary: [
+        eng.apfs_engine?.binary ? `APFS: ${eng.apfs_engine.binary}` : 'APFS: apfs-fuse optional',
+        eng.hfs_engine?.binary ? `HFS+: ${eng.hfs_engine.binary}` : 'HFS+: hfsprogs optional'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Mount drive macOS APFS (via apfs-fuse / linux-apfs-rw, termasuk FileVault) dan HFS+/HFSX native kernel hfsplus + fsck.hfsplus.'
+        : 'Mount macOS APFS drives (via apfs-fuse / linux-apfs-rw, including FileVault) and HFS+/HFSX via native kernel hfsplus + fsck.hfsplus.',
+      actionBtn: ''
+    },
+    {
+      title: '4. FreeBSD UFS2, Haiku BeFS & OpenZFS Engine',
+      ok: Boolean((eng.ufs_engine && eng.ufs_engine.installed) || (eng.zfs_engine && eng.zfs_engine.installed)),
+      badge: (eng.zfs_engine && eng.zfs_engine.installed) ? 'UFS2 + ZFS Ready' : ((eng.ufs_engine && eng.ufs_engine.installed) ? 'UFS2 / BeFS Ready' : 'Optional'),
+      binary: [
+        eng.ufs_engine?.binary ? `UFS: ${eng.ufs_engine.binary}` : 'UFS: optional',
+        eng.ufs_engine?.befs_kernel ? 'BeFS: kernel:befs' : 'BeFS: optional',
+        eng.zfs_engine?.binary ? `ZFS: ${eng.zfs_engine.binary}` : 'ZFS: optional'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Dukungan native kernel untuk FreeBSD UFS2, Haiku BeFS, serta OpenZFS on Linux (zpool import/export) dengan fuse-ufs opsional untuk UFS R/W.'
+        : 'Native Linux kernel support for FreeBSD UFS2, Haiku BeFS, and OpenZFS on Linux (zpool import/export) with optional fuse-ufs for UFS R/W.',
+      actionBtn: ''
+    },
+    {
+      title: '5. Unified Crypto Engine (LUKS2 / BitLocker / VeraCrypt)',
+      ok: Boolean(eng.crypto_engine && eng.crypto_engine.installed),
+      badge: (eng.crypto_engine && eng.crypto_engine.cryptsetup_binary) ? 'dm-crypt Ready' : 'Optional',
+      binary: [
+        eng.crypto_engine?.cryptsetup_binary ? `cryptsetup: ${eng.crypto_engine.cryptsetup_binary}` : 'cryptsetup: missing',
+        eng.crypto_engine?.dislocker_binary ? `dislocker: ${eng.crypto_engine.dislocker_binary}` : 'dislocker: optional',
+        eng.crypto_engine?.veracrypt_binary ? `veracrypt: ${eng.crypto_engine.veracrypt_binary}` : 'veracrypt: optional'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Dekripsi langsung di kernel Linux via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) melalui stdin pipe tanpa kebocoran argv.'
+        : 'Direct Linux kernel decryption via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) using stdin pipes with zero argv exposure.',
+      actionBtn: ''
+    },
+    {
+      title: '6. Zero-Copy Virtual Disks & CoW Overlay (losetup / qemu-nbd / KVM)',
+      ok: Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.installed),
+      badge: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed) ? 'Loop + QEMU-NBD Ready' : 'Loop Ready (QEMU Optional)',
+      binary: [
+        eng.hvf_bridge_engine?.losetup_binary ? `losetup: ${eng.hvf_bridge_engine.losetup_binary}` : 'losetup: missing',
+        eng.hvf_bridge_engine?.qemu_binary ? `qemu: ${eng.hvf_bridge_engine.qemu_binary}` : 'qemu-nbd: optional',
+        eng.hvf_bridge_engine?.hv_hardware_ready ? 'KVM: /dev/kvm' : 'KVM: off'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Mount multi-partisi .img/.iso dengan losetup --partscan dan .qcow2/.vmdk/.vdi/.vhdx langsung via qemu-nbd + CoW Overlay tanpa konversi.'
+        : 'Mount multi-partition .img/.iso via losetup --partscan and .qcow2/.vmdk/.vdi/.vhdx directly via qemu-nbd + native CoW Overlay without raw conversion.',
+      actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU-NBD Terinstall' : 'QEMU-NBD Installed'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? 'Install Optional Tools (qemu-utils/forensic)' : 'Install Optional Tools (qemu-utils/forensic)'}</button>`
     }
   ] : [
     {
@@ -1245,10 +1460,12 @@ async function runOneClickSetup(includeOptional = false) {
   showToast(
     isWindowsPlatform()
       ? 'Opening Windows Administrator (UAC) prompt to install WinFsp & Non-WSL drivers...'
-      : 'Opening macOS Administrator prompt to install drivers & Root Daemon...',
+      : isLinuxPlatform()
+        ? 'Opening Polkit (pkexec) Administrator prompt to install Linux filesystem tools & enable unimountd...'
+        : 'Opening macOS Administrator prompt to install drivers & Root Daemon...',
     10000
   );
-  const res = await callApi('install_system', isWindowsPlatform() ? { include_optional: Boolean(includeOptional) } : {});
+  const res = await callApi('install_system', (isWindowsPlatform() || isLinuxPlatform()) ? { include_optional: Boolean(includeOptional) } : {});
   if (btn) {
     btn.disabled = false;
     btn.textContent = prevText;
@@ -1357,14 +1574,23 @@ function openAboutModal() {
   const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
   const logoSrc = isDark ? 'logo_dark.png' : 'logo_light.png';
   const isWin = isWindowsPlatform();
-  const osLabel = isWin ? 'Version 1.0.0 — Windows 10/11 Native (Strict Non-WSL)' : 'Version 1.0.0 — macOS Monterey+';
+  const isLin = isLinuxPlatform();
+  const osLabel = isWin
+    ? 'Version 1.0.0 — Windows 10/11 Native (Strict Non-WSL)'
+    : isLin
+      ? 'Version 1.0.0 — Linux Native (Rust + Kernel/FUSE3 + systemd/OpenRC/runit)'
+      : 'Version 1.0.0 — macOS Monterey+';
   const desc = isWin
     ? (currentLang === 'id'
       ? 'Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Multi-Engine Non-WSL (NTFS, EXT4, Btrfs, UFS2, ZFS), Images & CoW Overlay, serta Pre-Shutdown Multi-Boot Guard untuk Windows.'
       : 'Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Strict Non-WSL Multi-Engine (NTFS, EXT4, Btrfs, UFS2, ZFS), Images & CoW Overlay, and Pre-Shutdown Multi-Boot Guard for Windows.')
-    : (currentLang === 'id'
-      ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
-      : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, and 4-Layer Multi-Boot Protection Daemon for macOS.');
+    : isLin
+      ? (currentLang === 'id'
+        ? 'Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Native Multi-FS (EXT4, Btrfs, XFS, NTFS3, APFS, HFS+, UFS2, ZFS), Unified dm-crypt Crypto, Zero-Copy Loop/QEMU-NBD Images & CoW Overlay, serta 60s Pre-Shutdown & Crash Sentinel Guard untuk Linux.'
+        : 'Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Native Multi-FS (EXT4, Btrfs, XFS, NTFS3, APFS, HFS+, UFS2, ZFS), Unified dm-crypt Crypto, Zero-Copy Loop/QEMU-NBD Images & CoW Overlay, and 60s Pre-Shutdown & Crash Sentinel Guard for Linux.')
+      : (currentLang === 'id'
+        ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
+        : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, and 4-Layer Multi-Boot Protection Daemon for macOS.');
 
   openModal(
     'About UniMount',
@@ -1545,6 +1771,7 @@ function renderImagesTab(data) {
 
   const ie = data.image_engines || {};
   const isWin = isWindowsPlatform(data);
+  const isLin = isLinuxPlatform(data);
   const categories = isWin ? [
     {
       title: 'Native VirtDisk + VM Disks',
@@ -1573,6 +1800,35 @@ function renderImagesTab(data) {
       badge: (ie.aim_cli || ie.ewfmount || ie.affuse) ? 'Full Forensic Ready' : 'IPSW/OVA Native Ready',
       tags: ['.ipsw', '.ova', '.hc', '.tc', '.e01', '.ex01', '.aff'],
       note: '.ipsw & .ova native. .hc/.tc via VeraCrypt. .e01 via Arsenal Image Mounter / libewf.'
+    }
+  ] : isLin ? [
+    {
+      title: 'Native Loop + Zero-Copy VM Disks',
+      ready: Boolean(ie.losetup),
+      badge: ie.qemu_nbd ? 'losetup + QEMU-NBD Ready' : 'losetup Ready (qemu-nbd Optional)',
+      tags: ['.iso', '.img', '.raw', '.dd', '.qcow2', '.vmdk', '.vdi', '.vhd', '.vhdx', '.dmg'],
+      note: ie.qemu_nbd ? 'Kernel losetup --partscan & qemu-nbd active (Native CoW qcow2 Overlay Ready).' : 'Kernel losetup active. Install qemu-utils (qemu-nbd + qemu-img) for zero-copy VM disks & CoW.'
+    },
+    {
+      title: 'Archives & Linux RootFS',
+      ready: Boolean(ie.bsdtar || ie.squashfuse),
+      badge: (ie.fuse_archive || ie.squashfuse) ? 'Native + FUSE3 Ready' : 'tar/bsdtar Ready (FUSE Optional)',
+      tags: ['.zip', '.tar', '.tar.gz', '.tar.xz', '.tar.zst', '.7z', '.rar', '.squashfs', '.erofs', '.appimage', '.wim'],
+      note: 'Kernel SquashFS/EROFS + bsdtar active. Optional: fuse-archive, squashfuse, erofsfuse, 7z, wimlib.'
+    },
+    {
+      title: 'Optical & Emulator',
+      ready: Boolean(ie.optical || ie.chdman),
+      badge: (ie.optical || ie.chdman) ? 'Tools Ready' : 'Optional Engines',
+      tags: ['.bin+.cue', '.nrg', '.mdf', '.ccd', '.chd'],
+      note: 'Requires bchunk / iat / mdf2iso / nrg2iso or chdman (MAME).'
+    },
+    {
+      title: 'Forensic & Encrypted Containers',
+      ready: Boolean(ie.bsdtar || ie.ewfmount || ie.affuse),
+      badge: (ie.ewfmount || ie.affuse) ? 'Full Forensic Ready' : 'LUKS/VeraCrypt/OVA Ready',
+      tags: ['.ipsw', '.ova', '.hc', '.tc', '.luks', '.e01', '.ex01', '.aff'],
+      note: '.hc/.tc/.luks via native cryptsetup/veracrypt. .e01/.aff via ewfmount / affuse.'
     }
   ] : [
     {
@@ -1643,8 +1899,8 @@ function openUnlockModal(target, label, encType) {
       <div class="unlock-form">
         <p style="font-size:12px;color:var(--text-secondary);">
           ${currentLang === 'id'
-            ? `Masukkan password untuk mendekripsi dan me-mount <strong>${escapeHtml(label)}</strong> ke ${isWindowsPlatform() ? 'File Explorer' : 'Finder'}.`
-            : `Enter your password to decrypt and mount <strong>${escapeHtml(label)}</strong> in ${isWindowsPlatform() ? 'File Explorer' : 'Finder'}.`}
+            ? `Masukkan password untuk mendekripsi dan me-mount <strong>${escapeHtml(label)}</strong> ke ${fileManagerName()}.`
+            : `Enter your password to decrypt and mount <strong>${escapeHtml(label)}</strong> in ${fileManagerName()}.`}
         </p>
         <div class="unlock-field">
           <label for="unlockPwInput">Password</label>
@@ -1864,15 +2120,19 @@ async function runBenchmark(id, bsd) {
 }
 
 function editSymlinkPin(uuid, currentSym) {
-  const example = isWindowsPlatform() ? 'C:\\mnt\\kali' : '~/mnt/kali';
-  const baseDir = isWindowsPlatform() ? 'Drive Letter' : '/Volumes/';
+  const isWin = isWindowsPlatform();
+  const isLin = isLinuxPlatform();
+  const example = isWin ? 'C:\\mnt\\kali' : '~/mnt/windows';
+  const baseDir = isWin ? 'Drive Letter' : (isLin ? '/run/media/' : '/Volumes/');
   openModal(
     'Custom Symlink Pin',
-    isWindowsPlatform() ? 'JUNCTION' : 'SYMLINK',
+    isWin ? 'JUNCTION' : 'SYMLINK',
     'info',
-    `<p>Pasang symlink / junction tambahan di luar <code>${baseDir}</code> (contoh: <code>${example}</code>):</p>
+    `<p>${currentLang === 'id'
+      ? `Pasang symlink / junction tambahan di luar <code>${baseDir}</code> (contoh: <code>${example}</code>):`
+      : `Create an additional symlink / junction outside <code>${baseDir}</code> (example: <code>${example}</code>):`}</p>
      <div style="display:flex;gap:8px;margin-top:12px;">
-       <input type="text" id="symlinkPinInput" class="ui-input mono" style="flex:1;" value="${escapeHtml(currentSym || '')}" placeholder="${example} (kosongkan untuk hapus)" />
+       <input type="text" id="symlinkPinInput" class="ui-input mono" style="flex:1;" value="${escapeHtml(currentSym || '')}" placeholder="${example}" />
        <button class="btn btn-primary" onclick="saveSymlinkPin('${escapeJsAttr(uuid)}')">Save</button>
      </div>`
   );

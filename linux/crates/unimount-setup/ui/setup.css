@@ -1,0 +1,919 @@
+/* ============================================================================
+ * UniMount Setup — Stitch Modern 4-Step Installer Design System (100% Offline)
+ * Cobalt #0037B0 · Crisp Surface #F4F7FB · Dark Verification Stream #0F172A
+ * ============================================================================ */
+
+:root {
+  --primary: #0037B0;
+  --on-primary: #FFFFFF;
+  --primary-container: #1D4ED8;
+  --secondary: #006398;
+  --secondary-container: #E7F2FF;
+  --on-secondary-container: #003351;
+  --tertiary: #8F000B;
+  --tertiary-container: #FFEDEA;
+  --on-tertiary-container: #690005;
+  --success: #047857;
+  --success-container: #D1FAE5;
+  --on-success-container: #064E3B;
+  --warning: #B45309;
+  --warning-container: #FEF3C7;
+  --on-warning-container: #78350F;
+  --error: #BA1A1A;
+  --error-container: #FFDAD6;
+  --on-error-container: #93000A;
+
+  --background: #F4F7FB;
+  --surface-lowest: #FFFFFF;
+  --surface-low: #F1F5F9;
+  --surface-container: #E8EEF6;
+  --surface-high: #DCE5F2;
+  --surface-highest: #D0DCEE;
+  --surface-dim: #CBD5E1;
+
+  --on-surface: #0B1C30;
+  --on-surface-variant: #434655;
+  --outline: #64748B;
+  --outline-variant: #CBD5E1;
+  --inverse-surface: #0F172A;
+  --inverse-on-surface: #F1F5F9;
+
+  --font-display: "Segoe UI Variable Display", "Space Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-body: "Segoe UI Variable Text", "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "Space Mono", ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface-lowest);
+  color: var(--on-surface);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.setup-shell {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  overflow: hidden;
+}
+
+/* ============================================================================
+ * Header: Custom Titlebar + 4-Step Progress Rail
+ * ============================================================================ */
+
+.setup-header {
+  background: var(--surface-lowest);
+  border-bottom: 1px solid var(--outline-variant);
+  padding: 14px 28px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.titlebar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-logo-sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  object-fit: contain;
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  padding: 2px;
+}
+
+.brand-title {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.25px;
+  color: var(--on-surface);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 9999px;
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-pill.success {
+  background: var(--success-container);
+  color: var(--on-success-container);
+}
+
+.status-pill.warning {
+  background: var(--warning-container);
+  color: var(--on-warning-container);
+}
+
+.status-pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.win-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: var(--on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease-out, color 120ms ease-out;
+}
+
+.win-btn:hover {
+  background: var(--surface-container);
+  color: var(--on-surface);
+}
+
+.win-btn.close:hover {
+  background: var(--tertiary-container);
+  color: var(--on-tertiary-container);
+}
+
+.win-btn:disabled {
+  color: var(--outline-variant);
+  cursor: not-allowed;
+  background: transparent;
+}
+
+/* 4-Step Progress Rail */
+.step-rail {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.step-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  background: var(--surface-low);
+  color: var(--on-surface-variant);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.25px;
+  transition: background 180ms ease, color 180ms ease;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.step-pill.active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.step-pill.done {
+  background: var(--success-container);
+  color: var(--on-success-container);
+}
+
+.step-num {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* ============================================================================
+ * Main Content Workspace (Asymmetric 7/5 Split & Mission Control)
+ * ============================================================================ */
+
+.setup-main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px;
+  background: var(--surface-lowest);
+}
+
+.step-view {
+  display: none;
+  animation: fadeIn 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.step-view.active {
+  display: block;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.split-grid {
+  display: grid;
+  grid-template-columns: 7fr 5fr;
+  gap: 26px;
+  align-items: start;
+}
+
+.split-grid-install {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: 24px;
+  align-items: start;
+}
+
+.col-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.col-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Hero Identity */
+.hero-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.hero-badge {
+  width: 72px;
+  height: 72px;
+  border-radius: 14px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-low);
+  padding: 8px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.display-title {
+  font-family: var(--font-display);
+  font-size: 30px;
+  line-height: 1.15;
+  letter-spacing: -0.65px;
+  font-weight: 700;
+  color: var(--on-surface);
+  margin-bottom: 6px;
+}
+
+.headline-lg {
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.35px;
+  font-weight: 700;
+  color: var(--on-surface);
+}
+
+.headline-md {
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  line-height: 1.3;
+  letter-spacing: -0.15px;
+  font-weight: 700;
+  color: var(--on-surface);
+}
+
+.body-md {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--on-surface-variant);
+}
+
+.body-sm {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--on-surface-variant);
+}
+
+.section-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.55px;
+  color: var(--outline);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+ * Interactive Preset Cards (Step 1)
+ * ============================================================================ */
+
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.preset-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: var(--surface-lowest);
+  border: 1.5px solid var(--outline-variant);
+  cursor: pointer;
+  transition: border-color 120ms ease-out, background 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.preset-card:hover {
+  border-color: var(--primary);
+}
+
+.preset-card.selected {
+  background: var(--secondary-container);
+  border: 2px solid var(--primary);
+  padding: 12.5px 14.5px;
+}
+
+.preset-left {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+
+.preset-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.preset-icon.blue { color: var(--primary); background: rgba(0, 55, 176, 0.08); }
+.preset-icon.crimson { color: var(--tertiary); background: var(--tertiary-container); }
+.preset-icon.cyan { color: var(--secondary); background: rgba(0, 99, 152, 0.1); }
+
+.preset-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--on-surface);
+}
+
+.mini-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mini-badge.primary { background: var(--primary); color: var(--on-primary); }
+.mini-badge.crimson { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.mini-badge.muted { background: var(--surface-high); color: var(--on-surface-variant); }
+
+.size-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--on-surface-variant);
+  flex-shrink: 0;
+}
+
+.preset-card.selected .size-tag {
+  color: var(--on-surface);
+}
+
+/* ============================================================================
+ * Elevated Side Panel Card (Preflight, Destination, Verified Runtime)
+ * ============================================================================ */
+
+.elevated-card {
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--outline-variant);
+}
+
+.card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preflight-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preflight-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+}
+
+.preflight-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.check-ok { color: var(--success); flex-shrink: 0; }
+.check-warn { color: var(--warning); flex-shrink: 0; }
+.check-info { color: var(--primary); flex-shrink: 0; }
+
+.tag-ok { color: var(--success); font-weight: 700; }
+.tag-warn { color: var(--warning); font-weight: 700; }
+.tag-primary { color: var(--primary); font-weight: 700; }
+.tag-muted { color: var(--outline); font-weight: 600; }
+
+.card-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid var(--outline-variant);
+}
+
+/* ============================================================================
+ * Step 2: Module Toggles & Install Path
+ * ============================================================================ */
+
+.module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.module-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  cursor: pointer;
+  transition: border-color 120ms ease-out;
+}
+
+.module-row:hover {
+  border-color: var(--primary);
+}
+
+.module-row.locked {
+  background: var(--surface-low);
+  cursor: default;
+}
+
+.module-row.locked:hover {
+  border-color: var(--outline-variant);
+}
+
+.module-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+/* Pill Toggle Switch */
+.switch-btn {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 9999px;
+  border: none;
+  background: var(--surface-dim);
+  cursor: pointer;
+  transition: background 140ms ease-out;
+  flex-shrink: 0;
+}
+
+.switch-btn[aria-checked="true"] {
+  background: var(--primary);
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--surface-lowest);
+  box-shadow: 0 1px 3px rgba(11, 28, 48, 0.25);
+  transition: transform 140ms ease-out;
+}
+
+.switch-btn[aria-checked="true"] .switch-thumb {
+  transform: translateX(18px);
+}
+
+.path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.path-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: 9px;
+  padding: 8px 11px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--on-surface);
+  outline: none;
+}
+
+.path-input:focus {
+  border-color: var(--primary);
+}
+
+.policy-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  cursor: pointer;
+}
+
+.policy-item input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+ * Step 3: Mission Control Progress, Pipeline & Dark Terminal Stream
+ * ============================================================================ */
+
+.progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.progress-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.progress-pct {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-track {
+  width: 100%;
+  height: 11px;
+  border-radius: 9999px;
+  background: var(--surface-container);
+  overflow: hidden;
+  margin-bottom: 20px;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--primary) 0%, var(--primary-container) 100%);
+  transition: width 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.stage-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.stage-card.done {
+  background: var(--surface-low);
+}
+
+.stage-card.running {
+  background: var(--secondary-container);
+  border: 2px solid var(--primary);
+  padding: 10px 12px;
+}
+
+.stage-card.failed {
+  background: var(--error-container);
+  border: 1.5px solid var(--error);
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin {
+  animation: spin 1.1s linear infinite;
+}
+
+.terminal-box {
+  background: var(--inverse-surface);
+  color: var(--inverse-on-surface);
+  border-radius: 12px;
+  padding: 13px 15px;
+  border: 1px solid #1E293B;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  user-select: text;
+}
+
+.term-line {
+  display: flex;
+  gap: 8px;
+  word-break: break-word;
+}
+
+.term-ts { color: #64748B; flex-shrink: 0; }
+.term-info { color: #E2E8F0; }
+.term-active { color: #93C5FD; }
+.term-ok { color: #6EE7B7; }
+.term-err { color: #FCA5A5; }
+
+.spotlight-card {
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+
+.spotlight-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--tertiary-container);
+  color: var(--on-tertiary-container);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+ * Step 4: Ready, Verified Runtime & CLI Quick-Check
+ * ============================================================================ */
+
+.runtime-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.runtime-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cli-snippet {
+  background: var(--inverse-surface);
+  color: var(--inverse-on-surface);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cli-snippet code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #E2E8F0;
+  user-select: text;
+}
+
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: none;
+  background: var(--surface-highest);
+  color: var(--on-surface);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.copy-btn:hover {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+/* ============================================================================
+ * Anchored Bottom Action Bar
+ * ============================================================================ */
+
+.setup-footer {
+  background: var(--surface-low);
+  border-top: 1px solid var(--outline-variant);
+  padding: 14px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
+.footer-left, .footer-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 20px;
+  border-radius: 9999px;
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: background 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
+  white-space: nowrap;
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.btn-primary:hover {
+  background: var(--primary-container);
+}
+
+.btn-primary:disabled {
+  background: var(--surface-high);
+  color: var(--on-surface-variant);
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background: var(--surface-lowest);
+  color: var(--on-surface);
+  border: 1px solid var(--outline-variant);
+}
+
+.btn-secondary:hover {
+  background: var(--surface-container);
+}
+
+.btn-tertiary {
+  background: transparent;
+  color: var(--on-surface-variant);
+  padding: 9px 14px;
+}
+
+.btn-tertiary:hover {
+  background: var(--surface-container);
+  color: var(--on-surface);
+}
+
+.btn-sm {
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+
+.error-banner {
+  display: none;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--error-container);
+  color: var(--on-error-container);
+  border: 1px solid var(--error);
+  font-size: 12.5px;
+  margin-bottom: 12px;
+}
+
+.error-banner.show {
+  display: block;
+}
+
