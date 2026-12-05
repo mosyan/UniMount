@@ -1,0 +1,21 @@
+//! UniMount Linux Native Core Library
+//!
+//! Provides native Linux block-device discovery, raw superblock & 64KB+512B magic-byte
+//! detection, kernel/FUSE3 mounting, 0-bit BLKROSET write-blocker, unified dm-crypt/LUKS2/
+//! BitLocker/VeraCrypt unlocking, zero-copy loop/QEMU-NBD disk images & CoW overlays,
+//! crash sentinel recovery, 15s syncfs RW flush, diagnostics, and hardened API primitives.
+
+pub mod config;
+pub mod engines;
+pub mod linux_disk;
+pub mod logging;
+pub mod magic;
+pub mod models;
+pub mod naming;
+pub mod security;
+pub mod superblock;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const API_HOST: &str = "127.0.0.1";
+pub const API_PORT: u16 = 19845;
+pub const PLATFORM_NAME: &str = "linux";

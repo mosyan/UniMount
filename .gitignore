@@ -24,6 +24,14 @@ windows/Cargo.lock
 windows/whpx-vm/dist/
 windows-legacy/build*/
 
+# Linux Rust / Tauri & Packaging build artifacts
+linux/target/
+linux/Cargo.lock
+linux/crates/unimount-setup/target/
+linux/crates/unimount-setup/Cargo.lock
+linux/packaging/out/
+linux/packaging/work/
+
 # Private Engineering Notes & Non-Redistributable Binaries
 ARTIKEL_ENGINEERING_UNIMOUNT.md
 IMPLEMENTATION_PLAN.md
