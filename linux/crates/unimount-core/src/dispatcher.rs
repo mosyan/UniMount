@@ -206,9 +206,11 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         }
         "logs" => {
             let limit = payload["limit"].as_u64().unwrap_or(200).clamp(1, 2000) as usize;
+            let lines = read_recent_logs(limit);
             json!({
                 "success": true,
-                "logs": read_recent_logs(limit)
+                "logs": lines,
+                "recent_logs": lines
             })
         }
         "open_finder" | "open_explorer" | "open_file_manager" => {
@@ -244,16 +246,16 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
 }
 
 fn handle_save_rule(payload: &Value) -> Value {
-    let uuid = payload["gpt_uuid"]
+    let raw_id = payload["gpt_uuid"]
         .as_str()
         .or_else(|| payload["id"].as_str())
         .unwrap_or("")
-        .trim()
-        .to_uppercase();
-    if uuid.is_empty() {
+        .trim();
+    if raw_id.is_empty() {
         return json!({ "success": false, "message": "Missing gpt_uuid." });
     }
-    if let Some(part) = resolve_partition(&uuid) {
+    let resolved_part = resolve_partition(raw_id);
+    if let Some(ref part) = resolved_part {
         if part.is_host_os_drive {
             return json!({
                 "success": false,
@@ -261,6 +263,10 @@ fn handle_save_rule(payload: &Value) -> Value {
             });
         }
     }
+    let uuid = resolved_part
+        .as_ref()
+        .map(|p| p.gpt_uuid.to_uppercase())
+        .unwrap_or_else(|| raw_id.to_uppercase());
 
     let cfg = load_config();
     let rule_val = &payload["rule"];
@@ -450,27 +456,31 @@ fn handle_set_symlink_pin(payload: &Value) -> Value {
 
 fn handle_install_system(payload: &Value) -> Value {
     let include_optional = payload["include_optional"].as_bool().unwrap_or(false);
+    // SECURITY GUARD (C1): Only permit trusted root-owned absolute system scripts (no CWD-relative paths!).
     let candidate_scripts = [
         "/usr/share/unimount/install-deps.sh",
         "/usr/local/share/unimount/install-deps.sh",
-        "linux/packaging/install-deps.sh",
     ];
-    let Some(script) = candidate_scripts.iter().find(|p| Path::new(p).is_file()) else {
+    let Some(script) = candidate_scripts
+        .iter()
+        .find(|p| crate::security::is_trusted_root_script(Path::new(p)))
+    else {
         return json!({
             "success": false,
-            "message": "Dependency setup script not found. Run `unimount setup` or install via your distro package manager."
+            "message": "Trusted root-owned setup script not found at /usr/share/unimount/install-deps.sh. Install via your distro package manager or `sudo unimount setup`."
         });
     };
 
-    let mut args = vec![*script];
+    let mut args: Vec<&str> = Vec::new();
     if include_optional {
         args.push("--optional");
     }
 
+    // Invoke script directly so Polkit `org.freedesktop.policykit.exec.path` matches cleanly (H8).
     let output = if is_root() {
-        Command::new("bash").args(&args).output()
+        Command::new(script).args(&args).output()
     } else if let Some(pkexec) = find_binary("pkexec") {
-        let mut pk_args = vec!["bash"];
+        let mut pk_args = vec![*script];
         pk_args.extend(args);
         Command::new(pkexec).args(&pk_args).output()
     } else {

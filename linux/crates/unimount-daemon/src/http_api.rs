@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -22,7 +23,10 @@ use unimount_core::config::daemon_socket_path;
 use unimount_core::dispatcher::{handle_action, is_readonly_action};
 use unimount_core::linux_disk::invalidate_partition_cache;
 use unimount_core::logging::log;
-use unimount_core::security::{constant_time_eq, is_allowed_host, is_allowed_origin};
+use unimount_core::security::{
+    constant_time_eq, is_allowed_host, is_allowed_origin, is_root, resolve_authorized_gid,
+    resolve_desktop_user,
+};
 
 const WORKER_COUNT: usize = 4;
 const QUEUE_BOUND: usize = 32;
@@ -212,8 +216,42 @@ fn process_http_request(mut req: Request, expected_token: &str) {
     let _ = req.respond(json_response(200, &result, origin.as_deref()));
 }
 
+/// Verify Unix domain socket peer credentials using Linux `SO_PEERCRED`.
+/// Permits root (`uid == 0`), the active desktop user, or members of the authorized `unimount`/desktop GID.
+fn verify_unix_peer_cred(stream: &UnixStream, desktop_uid: u32, auth_gid: Option<u32>) -> Result<(u32, u32), String> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut libc::ucred as *mut libc::c_void,
+            &mut len as *mut libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err("SO_PEERCRED failed".to_string());
+    }
+    let my_uid = unsafe { libc::geteuid() };
+    let allowed = cred.uid == 0
+        || cred.uid == my_uid
+        || (desktop_uid >= 1000 && cred.uid == desktop_uid)
+        || auth_gid.map(|g| cred.gid == g).unwrap_or(false);
+    if allowed {
+        Ok((cred.uid, cred.gid))
+    } else {
+        Err(format!("Forbidden Unix peer uid={} gid={}", cred.uid, cred.gid))
+    }
+}
+
 /// Spawn optional Unix Domain Socket IPC listener (`/run/unimount/unimountd.sock`)
-/// accepting single-line JSON requests `{"action":"...", ...}\n`.
+/// accepting single-line JSON requests `{"action":"...", ...}\n` with strict `0o660` permissions,
+/// `SO_PEERCRED` verification, and a bounded 4-worker pool (no unbounded thread spawning).
 fn spawn_unix_socket_server(shutdown: Arc<AtomicBool>, expected_token: Arc<String>) {
     let sock_path = daemon_socket_path();
     if let Some(parent) = sock_path.parent() {
@@ -226,16 +264,58 @@ fn spawn_unix_socket_server(shutdown: Arc<AtomicBool>, expected_token: Arc<Strin
         log("WARN", &format!("[IPC] Could not bind Unix socket {:?}", sock_path));
         return;
     };
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o666));
+
+    let (desktop_uid, _, _, _) = resolve_desktop_user();
+    let auth_gid = resolve_authorized_gid();
+    let mode = if auth_gid.is_some() { 0o660 } else { 0o600 };
+    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(mode));
+    if is_root() {
+        if let Some(gid) = auth_gid {
+            if let Ok(cpath) = std::ffi::CString::new(sock_path.to_string_lossy().as_bytes()) {
+                unsafe {
+                    libc::chown(cpath.as_ptr(), 0, gid);
+                }
+            }
+        }
+    }
+
     let _ = listener.set_nonblocking(true);
-    log("INFO", &format!("[IPC] Unix domain socket listening on {:?}", sock_path));
+    log(
+        "INFO",
+        &format!(
+            "[IPC] Hardened Unix domain socket listening on {:?} (mode {:o}, SO_PEERCRED + {} workers)",
+            sock_path, mode, WORKER_COUNT
+        ),
+    );
+
+    let (tx, rx) = mpsc::sync_channel::<UnixStream>(16);
+    let rx = Arc::new(Mutex::new(rx));
+    for wid in 0..WORKER_COUNT {
+        let rx_c = rx.clone();
+        let tok_c = expected_token.clone();
+        let _ = thread::Builder::new()
+            .name(format!("unimountd-ipc-{}", wid))
+            .spawn(move || loop {
+                let conn = {
+                    let g = rx_c.lock().unwrap_or_else(|e| e.into_inner());
+                    g.recv()
+                };
+                match conn {
+                    Ok(stream) => handle_unix_client(stream, &tok_c, desktop_uid, auth_gid),
+                    Err(_) => break,
+                }
+            });
+    }
 
     thread::spawn(move || {
         while !shutdown.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let tok = expected_token.clone();
-                    thread::spawn(move || handle_unix_client(stream, &tok));
+                    if let Err(mpsc::TrySendError::Full(mut busy_stream)) = tx.try_send(stream) {
+                        let _ = busy_stream.write_all(
+                            b"{\"success\":false,\"message\":\"IPC worker pool busy.\"}\n",
+                        );
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(100));
@@ -243,13 +323,23 @@ fn spawn_unix_socket_server(shutdown: Arc<AtomicBool>, expected_token: Arc<Strin
                 Err(_) => thread::sleep(Duration::from_millis(200)),
             }
         }
+        drop(tx);
         let _ = fs::remove_file(&sock_path);
     });
 }
 
-fn handle_unix_client(mut stream: UnixStream, expected_token: &str) {
+fn handle_unix_client(mut stream: UnixStream, expected_token: &str, desktop_uid: u32, auth_gid: Option<u32>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    if let Err(reason) = verify_unix_peer_cred(&stream, desktop_uid, auth_gid) {
+        let resp = json!({ "success": false, "message": format!("Unauthorized: {}", reason) });
+        let mut out = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string());
+        out.push('\n');
+        let _ = stream.write_all(out.as_bytes());
+        return;
+    }
+
     let mut line = String::new();
     {
         let mut reader = BufReader::new(&stream);

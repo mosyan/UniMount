@@ -540,7 +540,7 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
         return json!({ "success": false, "message": format!("Mounted image '{}' not found.", target) });
     };
 
-    let item = items.remove(idx);
+    let item = items[idx].clone();
     let cfg = load_config();
     let forensic = cfg.global_settings.mount_profile == "forensic";
     let action = if forensic {
@@ -551,28 +551,70 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
 
     let _ = syncfs_path(&item.mount_point);
 
+    // Unmount all sub-mounts & primary mount point, verifying none remain active in /proc/self/mountinfo!
+    let mut busy_mps: Vec<String> = Vec::new();
     for sub in &item.sub_mounts {
-        let _ = Command::new("umount").arg(sub).status();
+        let _ = syncfs_path(sub);
+        let ok = Command::new("umount").arg(sub).status().map(|s| s.success()).unwrap_or(false);
+        if !ok && is_path_mounted(sub) {
+            busy_mps.push(sub.clone());
+        }
     }
-    if item.staging_dir.is_none() {
-        let ok = Command::new("umount")
+
+    if item.staging_dir.is_none() && is_path_mounted(&item.mount_point) {
+        let mut ok = Command::new("umount")
             .arg(&item.mount_point)
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
         if !ok {
             if let Some(fm) = find_binary("fusermount3").or_else(|| find_binary("fusermount")) {
-                let _ = Command::new(fm).args(["-u", &item.mount_point]).status();
+                ok = Command::new(fm)
+                    .args(["-u", &item.mount_point])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
             }
+        }
+        if !ok && is_path_mounted(&item.mount_point) {
+            busy_mps.push(item.mount_point.clone());
         }
     }
 
+    // CRITICAL DATA-LOSS GUARD (C2): NEVER delete directories or detach devices while still mounted!
+    if !busy_mps.is_empty() {
+        let locks = crate::locks::find_mount_locks(&busy_mps[0]);
+        return json!({
+            "success": false,
+            "locked": true,
+            "locked_by": locks,
+            "message": format!(
+                "Image {} is still busy at {} ({} lock(s)). Close open files before unmounting.",
+                item.file_name,
+                busy_mps[0],
+                locks.len()
+            )
+        });
+    }
+
+    // Close VeraCrypt / cryptsetup container if applicable
+    if item.engine == "veracrypt" {
+        if let Some(vc) = find_binary("veracrypt") {
+            let _ = Command::new(vc).args(["-d", &item.mount_point]).status();
+        }
+    }
     if let Some(dev) = &item.dev_node {
         if dev.starts_with("/dev/loop") {
             let _ = Command::new("losetup").args(["-d", dev]).status();
         } else if dev.starts_with("/dev/nbd") {
             if let Some(qemu_nbd) = find_binary("qemu-nbd") {
                 let _ = Command::new(qemu_nbd).args(["--disconnect", dev]).status();
+            }
+        } else if let Some(mapper) = dev.strip_prefix("/dev/mapper/") {
+            if mapper.starts_with("unimount_") {
+                if let Some(cs) = find_binary("cryptsetup") {
+                    let _ = Command::new(cs).args(["close", mapper]).status();
+                }
             }
         }
     }
@@ -581,36 +623,59 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
     if item.overlay {
         if let Some(ov_path) = &item.overlay_path {
             if action == "commit" {
-                if let Some(qemu_img) = find_binary("qemu-img") {
-                    let ok = Command::new(qemu_img)
-                        .args(["commit", ov_path])
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    overlay_msg = if ok {
-                        " (CoW changes COMMITTED to backing image)".to_string()
-                    } else {
-                        " (WARNING: CoW commit failed)".to_string()
-                    };
+                let Some(qemu_img) = find_binary("qemu-img") else {
+                    return json!({
+                        "success": false,
+                        "message": format!("qemu-img missing; preserved uncommitted CoW overlay at {}", ov_path)
+                    });
+                };
+                let ok = Command::new(qemu_img)
+                    .args(["commit", ov_path])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !ok {
+                    // CRITICAL DATA-LOSS GUARD (C2): Keep overlay file intact if commit fails!
+                    return json!({
+                        "success": false,
+                        "overlay_path": ov_path,
+                        "message": format!("ERROR: qemu-img commit failed! Uncommitted overlay preserved at {}", ov_path)
+                    });
                 }
+                overlay_msg = " (CoW changes COMMITTED to backing image)".to_string();
+                let _ = fs::remove_file(ov_path);
             } else {
                 overlay_msg = " (CoW temporary overlay DISCARDED, original untouched)".to_string();
+                let _ = fs::remove_file(ov_path);
             }
-            let _ = fs::remove_file(ov_path);
         }
     }
 
-    let _ = safe_remove_managed_dir(Path::new(&item.mount_point));
+    // Use non-recursive `remove_dir` on mount points (never `remove_dir_all` on mount dirs!).
+    // Only use sandboxed `safe_remove_managed_dir` on pure extraction `staging_dir`.
+    for sub in &item.sub_mounts {
+        let _ = fs::remove_dir(sub);
+    }
+    if item.staging_dir.is_none() {
+        let _ = fs::remove_dir(&item.mount_point);
+    }
     if let Some(st) = &item.staging_dir {
         let _ = safe_remove_managed_dir(Path::new(st));
     }
 
+    items.remove(idx);
     save_mounted_images(&items);
     log("INFO", &format!("[IMAGE] Unmounted {}{}", item.file_name, overlay_msg));
     json!({
         "success": true,
         "message": format!("SUKSES: Unmounted {}{}", item.file_name, overlay_msg)
     })
+}
+
+fn is_path_mounted(mp: &str) -> bool {
+    crate::linux_disk::read_active_mounts()
+        .iter()
+        .any(|m| m.mount_point == mp)
 }
 
 pub fn unmount_all_images(shutdown_mode: bool) -> usize {
@@ -710,6 +775,11 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
         .map(PathBuf::from)
         .unwrap_or_else(|| path.with_extension(&fmt));
 
+    // SECURITY GUARD (C1): Prevent root arbitrary file overwrite via output_path
+    if let Err(e) = crate::security::validate_user_output_path(&out_file) {
+        return json!({ "success": false, "message": e });
+    }
+
     match Command::new(qemu_img)
         .args([
             "convert",
@@ -721,6 +791,16 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
         .output()
     {
         Ok(o) if o.status.success() => {
+            if is_root() {
+                let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+                if uid >= 1000 {
+                    if let Ok(cpath) = std::ffi::CString::new(out_file.to_string_lossy().as_bytes()) {
+                        unsafe {
+                            libc::chown(cpath.as_ptr(), uid, gid);
+                        }
+                    }
+                }
+            }
             log(
                 "INFO",
                 &format!("[CONVERT] SUKSES: {} -> {}", file_path, out_file.display()),
