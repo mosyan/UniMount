@@ -1,0 +1,505 @@
+//! Complete JSON Action Dispatcher for UniMount Linux Native
+//!
+//! Maintains 100% API parity with `app/ui/app.js`, `unimount-cli`, and macOS/Windows daemons.
+
+use crate::benchmark::benchmark_partition;
+use crate::config::{
+    clear_recent_images, load_config, remove_recent_image, set_mount_profile,
+    toggle_pin_recent_image, update_config,
+};
+use crate::crypto::unlock_encrypted_volume;
+use crate::diagnostics::export_debug_bundle;
+use crate::doctor::{check_partition_health, repair_partition, system_doctor};
+use crate::engines::{
+    find_binary, invalidate_engine_caches, probe_engines, probe_image_engines,
+};
+use crate::images::{
+    convert_image, inspect_image, list_mounted_images, mount_image, mount_image_overlay,
+    unmount_image,
+};
+use crate::linux_disk::{invalidate_partition_cache, list_partitions, resolve_partition};
+use crate::locks::find_mount_locks;
+use crate::logging::{log, read_recent_logs};
+use crate::models::PartitionRule;
+use crate::mount::{
+    apply_symlink_pin, kill_locks_and_eject, mount_all_managed, mount_partition,
+    remove_symlink_pin, toggle_write_blocker, unmount_all_managed, unmount_partition,
+};
+use crate::security::{expand_user_path, is_root, validate_symlink_pin_path};
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::Command;
+
+pub fn build_status_snapshot(refresh_engines: bool) -> Value {
+    if refresh_engines {
+        invalidate_engine_caches();
+        invalidate_partition_cache();
+    }
+    let cfg = load_config();
+    let engines = probe_engines(refresh_engines);
+    let image_engines = probe_image_engines(refresh_engines);
+    let partitions = list_partitions(refresh_engines);
+    let mounted_images = list_mounted_images();
+    let recent_logs = read_recent_logs(80);
+
+    json!({
+        "success": true,
+        "platform": crate::PLATFORM_NAME,
+        "version": crate::VERSION,
+        "daemon_pid": std::process::id(),
+        "running_as_root": is_root(),
+        "timestamp": Utc::now().to_rfc3339(),
+        "mount_profile": cfg.global_settings.mount_profile,
+        "config": cfg,
+        "engines": engines,
+        "partitions": partitions,
+        "image_engines": image_engines,
+        "mounted_images": mounted_images,
+        "recent_images": cfg.recent_images,
+        "recent_logs": recent_logs
+    })
+}
+
+pub fn is_readonly_action(action: &str) -> bool {
+    matches!(action, "status" | "health" | "doctor" | "lsof" | "locks" | "logs" | "inspect_image")
+}
+
+pub fn handle_action(action: &str, payload: &Value) -> Value {
+    let act = action.trim();
+    match act {
+        "status" => {
+            let refresh = payload["refresh_engines"].as_bool().unwrap_or(false);
+            build_status_snapshot(refresh)
+        }
+        "refresh_engines" => {
+            invalidate_engine_caches();
+            json!({
+                "success": true,
+                "engines": probe_engines(true),
+                "image_engines": probe_image_engines(true)
+            })
+        }
+        "doctor" => {
+            if let Some(id) = payload["id"].as_str().filter(|s| !s.trim().is_empty()) {
+                check_partition_health(id)
+            } else {
+                system_doctor()
+            }
+        }
+        "health" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            if id.is_empty() {
+                system_doctor()
+            } else {
+                check_partition_health(id)
+            }
+        }
+        "mount" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let mode = payload["mode"].as_str();
+            mount_partition(id, mode)
+        }
+        "unmount" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let force = payload["force"].as_bool().unwrap_or(false);
+            unmount_partition(id, force)
+        }
+        "mount_all" => mount_all_managed(),
+        "unmount_all" => {
+            let shutdown = payload["shutdown"].as_bool().unwrap_or(false);
+            unmount_all_managed(shutdown)
+        }
+        "lsof" | "locks" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let Some(part) = resolve_partition(id) else {
+                return json!({ "success": false, "locks": [], "message": format!("Partition '{}' not found.", id) });
+            };
+            let locks = if part.mounted && !part.mount_point.is_empty() {
+                find_mount_locks(&part.mount_point)
+            } else {
+                Vec::new()
+            };
+            json!({
+                "success": true,
+                "locks": locks,
+                "mount_point": part.mount_point,
+                "message": format!("Found {} active lock(s) on {}", locks.len(), part.resolved_name)
+            })
+        }
+        "kill_locks_and_eject" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            kill_locks_and_eject(id)
+        }
+        "repair" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            repair_partition(id)
+        }
+        "toggle_write_blocker" => {
+            let id = payload["gpt_uuid"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            let enabled = payload["enabled"].as_bool().unwrap_or(false);
+            toggle_write_blocker(id, enabled)
+        }
+        "save_rule" => handle_save_rule(payload),
+        "save_global" => handle_save_global(payload),
+        "set_mount_profile" => {
+            let profile = payload["profile"].as_str().unwrap_or("normal");
+            let res = set_mount_profile(profile);
+            invalidate_partition_cache();
+            res
+        }
+        "set_symlink_pin" => handle_set_symlink_pin(payload),
+        "benchmark_partition" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            benchmark_partition(id)
+        }
+        "mount_image" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            let mode = payload["mode"].as_str().unwrap_or("ro");
+            mount_image(file_path, mode)
+        }
+        "mount_image_overlay" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            mount_image_overlay(file_path)
+        }
+        "unmount_image" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let ov = payload["overlay_action"].as_str();
+            unmount_image(id, ov)
+        }
+        "inspect_image" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            inspect_image(file_path)
+        }
+        "convert_image" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            let target_format = payload["target_format"].as_str().unwrap_or("qcow2");
+            let output_path = payload["output_path"].as_str();
+            convert_image(file_path, target_format, output_path)
+        }
+        "pin_recent_image" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            toggle_pin_recent_image(file_path)
+        }
+        "remove_recent_image" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            remove_recent_image(file_path)
+        }
+        "clear_recent_images" => clear_recent_images(),
+        "unlock_encrypted" => {
+            let target = payload["target"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            let password = payload["password"].as_str().unwrap_or("").to_string();
+            let recovery_key = payload["recovery_key"].as_str().unwrap_or("").to_string();
+            let mode = payload["mode"].as_str().unwrap_or("rw");
+            let enc_type = payload["encryption_type"].as_str();
+            unlock_encrypted_volume(target, password, recovery_key, mode, enc_type)
+        }
+        "export_debug_bundle" => {
+            let snap = build_status_snapshot(false);
+            export_debug_bundle(&snap)
+        }
+        "logs" => {
+            let limit = payload["limit"].as_u64().unwrap_or(200).clamp(1, 2000) as usize;
+            json!({
+                "success": true,
+                "logs": read_recent_logs(limit)
+            })
+        }
+        "open_finder" | "open_explorer" | "open_file_manager" => {
+            let mp = payload["mount_point"].as_str().unwrap_or("");
+            if mp.is_empty() || !Path::new(mp).is_dir() {
+                return json!({ "success": false, "message": format!("Directory not found: {}", mp) });
+            }
+            // If running as root daemon without desktop DISPLAY, delegate to GUI client
+            if is_root()
+                && std::env::var_os("DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            {
+                return json!({
+                    "success": true,
+                    "delegated_to_client": true,
+                    "mount_point": mp,
+                    "message": "Delegated file manager launch to desktop client."
+                });
+            }
+            if let Some(xdg) = find_binary("xdg-open") {
+                let _ = Command::new(xdg).arg(mp).spawn();
+                json!({ "success": true, "message": format!("Opened {} in File Manager.", mp) })
+            } else {
+                json!({ "success": false, "message": "xdg-open not found." })
+            }
+        }
+        "install_system" | "install_drivers" => handle_install_system(payload),
+        other => json!({
+            "success": false,
+            "message": format!("Unknown action '{}'", other)
+        }),
+    }
+}
+
+fn handle_save_rule(payload: &Value) -> Value {
+    let uuid = payload["gpt_uuid"]
+        .as_str()
+        .or_else(|| payload["id"].as_str())
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    if uuid.is_empty() {
+        return json!({ "success": false, "message": "Missing gpt_uuid." });
+    }
+    if let Some(part) = resolve_partition(&uuid) {
+        if part.is_host_os_drive {
+            return json!({
+                "success": false,
+                "message": "PROTECTED: Cannot modify mount rules for the active Linux Host OS partition."
+            });
+        }
+    }
+
+    let cfg = load_config();
+    let rule_val = &payload["rule"];
+    if cfg.global_settings.mount_profile == "forensic"
+        && rule_val["mount_mode"].as_str() == Some("rw")
+    {
+        return json!({
+            "success": false,
+            "write_blocked": true,
+            "message": "Forensic Mode active: Cannot set default mount mode to R/W."
+        });
+    }
+
+    let res = update_config(|c| {
+        let fs_hint = rule_val["filesystem"].as_str().unwrap_or("");
+        let entry = c
+            .partition_rules
+            .entry(uuid.clone())
+            .or_insert_with(|| PartitionRule::default_for(&uuid, fs_hint));
+
+        if !fs_hint.is_empty() {
+            entry.filesystem = fs_hint.to_string();
+        }
+        if let Some(v) = rule_val["enabled"].as_bool() {
+            entry.enabled = v;
+        }
+        if let Some(v) = rule_val["auto_mount_boot"].as_bool() {
+            entry.auto_mount_boot = v;
+        }
+        if let Some(v) = rule_val["mount_mode"].as_str() {
+            if matches!(v, "rw" | "ro") {
+                entry.mount_mode = v.to_string();
+            }
+        }
+        if let Some(v) = rule_val["auto_mount_policy"].as_str() {
+            if v == "ignore" {
+                entry.ignored = true;
+                entry.auto_mount_policy = Some("ignore".to_string());
+            } else if matches!(v, "rw" | "ro" | "ask") {
+                entry.ignored = false;
+                entry.auto_mount_policy = Some(v.to_string());
+            }
+        }
+        if let Some(v) = rule_val["naming_mode"].as_str() {
+            if matches!(v, "auto_gparted" | "custom") {
+                entry.naming_mode = v.to_string();
+            }
+        }
+        if let Some(v) = rule_val["custom_name"].as_str() {
+            entry.custom_name = v.trim().to_string();
+        }
+        if let Some(v) = rule_val["safe_ro_fallback"].as_bool() {
+            entry.safe_ro_fallback = v;
+        }
+        if let Some(v) = rule_val["anti_macos_junk"].as_bool() {
+            entry.anti_macos_junk = v;
+        }
+        if let Some(v) = rule_val["disable_spotlight"].as_bool() {
+            entry.disable_spotlight = v;
+        }
+        if let Some(v) = rule_val["run_fsck_premount"].as_bool() {
+            entry.run_fsck_premount = v;
+        }
+        if let Some(v) = rule_val["linux_uid"].as_u64() {
+            entry.linux_uid = v as u32;
+        }
+        if let Some(v) = rule_val["linux_gid"].as_u64() {
+            entry.linux_gid = v as u32;
+        }
+        if let Some(v) = rule_val["custom_icon"].as_str() {
+            entry.custom_icon = v.to_string();
+        }
+        if let Some(v) = rule_val["ignored"].as_bool() {
+            entry.ignored = v;
+        }
+        if let Some(v) = rule_val["write_blocker"].as_bool() {
+            entry.write_blocker = v;
+        }
+        if let Some(v) = rule_val["symlink_path"].as_str() {
+            let expanded = expand_user_path(v);
+            if validate_symlink_pin_path(v, &expanded).is_ok() {
+                entry.symlink_path = v.trim().to_string();
+            }
+        }
+        if let Some(v) = rule_val["notes"].as_str() {
+            entry.notes = v.to_string();
+        }
+    });
+
+    invalidate_partition_cache();
+    match res {
+        Ok(()) => json!({ "success": true, "message": format!("SUKSES: Partition rule saved for {}.", uuid) }),
+        Err(e) => json!({ "success": false, "message": e }),
+    }
+}
+
+fn handle_save_global(payload: &Value) -> Value {
+    let gs = &payload["global_settings"];
+    let res = update_config(|c| {
+        if let Some(v) = gs["auto_mount_on_boot"].as_bool() {
+            c.global_settings.auto_mount_on_boot = v;
+        }
+        if let Some(v) = gs["safe_unmount_on_shutdown"].as_bool() {
+            c.global_settings.safe_unmount_on_shutdown = v;
+        }
+        if let Some(v) = gs["unmount_on_sleep"].as_bool() {
+            c.global_settings.unmount_on_sleep = v;
+        }
+        if let Some(v) = gs["anti_macos_junk"].as_bool() {
+            c.global_settings.anti_macos_junk = v;
+            c.global_settings.anti_linux_indexer = v;
+        }
+        if let Some(v) = gs["anti_windows_junk"].as_bool() {
+            c.global_settings.anti_windows_junk = v;
+        }
+        if let Some(v) = gs["disable_spotlight_indexing"].as_bool() {
+            c.global_settings.disable_spotlight_indexing = v;
+        }
+        if let Some(v) = gs["safe_ro_fallback_on_dirty"].as_bool() {
+            c.global_settings.safe_ro_fallback_on_dirty = v;
+        }
+        if let Some(v) = gs["default_linux_uid"].as_u64() {
+            c.global_settings.default_linux_uid = v as u32;
+        }
+        if let Some(v) = gs["default_linux_gid"].as_u64() {
+            c.global_settings.default_linux_gid = v as u32;
+        }
+    });
+
+    match res {
+        Ok(()) => json!({ "success": true, "message": "SUKSES: Global Safety Guard settings saved." }),
+        Err(e) => json!({ "success": false, "message": e }),
+    }
+}
+
+fn handle_set_symlink_pin(payload: &Value) -> Value {
+    let id = payload["gpt_uuid"]
+        .as_str()
+        .or_else(|| payload["id"].as_str())
+        .unwrap_or("");
+    let raw_path = payload["symlink_path"].as_str().unwrap_or("").trim();
+
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+    if part.is_host_os_drive {
+        return json!({ "success": false, "message": "PROTECTED: Cannot set symlink pin on active Host OS drive." });
+    }
+
+    let expanded = expand_user_path(raw_path);
+    if let Err(e) = validate_symlink_pin_path(raw_path, &expanded) {
+        return json!({ "success": false, "message": e });
+    }
+
+    // Remove old symlink before updating
+    remove_symlink_pin(&part.rule);
+
+    let key = part.gpt_uuid.to_uppercase();
+    let res = update_config(|c| {
+        let entry = c
+            .partition_rules
+            .entry(key.clone())
+            .or_insert_with(|| PartitionRule::default_for(&key, &part.filesystem));
+        entry.symlink_path = raw_path.to_string();
+        entry.clone()
+    });
+
+    invalidate_partition_cache();
+    match res {
+        Ok(rule) => {
+            if part.mounted && !part.mount_point.is_empty() && !raw_path.is_empty() {
+                apply_symlink_pin(&rule, &part.mount_point);
+            }
+            json!({
+                "success": true,
+                "symlink_path": raw_path,
+                "message": if raw_path.is_empty() {
+                    format!("Symlink pin cleared for {}.", part.resolved_name)
+                } else {
+                    format!("SUKSES: Symlink pin set to {} for {}.", expanded.display(), part.resolved_name)
+                }
+            })
+        }
+        Err(e) => json!({ "success": false, "message": e }),
+    }
+}
+
+fn handle_install_system(payload: &Value) -> Value {
+    let include_optional = payload["include_optional"].as_bool().unwrap_or(false);
+    let candidate_scripts = [
+        "/usr/share/unimount/install-deps.sh",
+        "/usr/local/share/unimount/install-deps.sh",
+        "linux/packaging/install-deps.sh",
+    ];
+    let Some(script) = candidate_scripts.iter().find(|p| Path::new(p).is_file()) else {
+        return json!({
+            "success": false,
+            "message": "Dependency setup script not found. Run `unimount setup` or install via your distro package manager."
+        });
+    };
+
+    let mut args = vec![*script];
+    if include_optional {
+        args.push("--optional");
+    }
+
+    let output = if is_root() {
+        Command::new("bash").args(&args).output()
+    } else if let Some(pkexec) = find_binary("pkexec") {
+        let mut pk_args = vec!["bash"];
+        pk_args.extend(args);
+        Command::new(pkexec).args(&pk_args).output()
+    } else {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Polkit (`pkexec`) not found. Run `sudo unimount setup` in terminal."
+        });
+    };
+
+    invalidate_engine_caches();
+    match output {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            log("INFO", "[INSTALLER] Linux dependencies & service setup completed.");
+            json!({
+                "success": true,
+                "output": text,
+                "message": "SUKSES: Linux filesystem tools & unimountd service configured!"
+            })
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            json!({
+                "success": false,
+                "output": err,
+                "message": format!("Setup exited with status {:?}: {}", out.status.code(), err)
+            })
+        }
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}

@@ -1,0 +1,1175 @@
+//! Native Linux Mount / Unmount Engine, True 0-Bit Kernel Write-Blocker (`BLKROSET`),
+//! Write-Ahead Crash Sentinel, 15s `syncfs()` RW Flush Watchdog, Dirty RO Fallback,
+//! Anti-Junk/Indexer Guard, Symlink Pinning & Zombie FUSE Cleanup
+
+use crate::config::{
+    atomic_write, load_config, mounted_sentinel_path, update_config,
+};
+use crate::engines::{find_binary, kernel_fs_available};
+use crate::linux_disk::{
+    invalidate_partition_cache, list_partitions, read_active_mounts, resolve_partition,
+};
+use crate::locks::{find_mount_locks, terminate_locking_processes};
+use crate::logging::log;
+use crate::models::{PartitionInfo, PartitionRule};
+use crate::security::{
+    expand_user_path, is_root, resolve_desktop_user, sanitize_mount_option_value,
+    validate_symlink_pin_path,
+};
+use chrono::Utc;
+use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::os::unix::fs::symlink;
+use std::os::unix::io::AsRawFd;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+/// Linux `BLKROSET` ioctl (`_IO(0x12, 93)` = `0x125d`) — enforces kernel block-device read-only lock.
+const BLKROSET: libc::c_ulong = 0x125d;
+/// Linux `BLKROGET` ioctl (`_IO(0x12, 94)` = `0x125e`) — reads kernel block-device read-only flag.
+const BLKROGET: libc::c_ulong = 0x125e;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SentinelEntry {
+    pub gpt_uuid: String,
+    pub device_node: String,
+    pub filesystem: String,
+    pub mount_point: String,
+    pub mode: String,
+    pub mounted_at: String,
+}
+
+static SENTINEL_MUTEX: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static CRASH_GUARD_UUIDS: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+pub fn is_crash_guarded_uuid(uuid: &str) -> bool {
+    let key = uuid.trim().to_uppercase();
+    CRASH_GUARD_UUIDS
+        .lock()
+        .map(|g| g.contains(&key))
+        .unwrap_or(false)
+}
+
+pub fn clear_crash_guard_uuid(uuid: &str) {
+    let key = uuid.trim().to_uppercase();
+    if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
+        g.remove(&key);
+    }
+}
+
+fn load_sentinel_unlocked() -> HashMap<String, SentinelEntry> {
+    let p = mounted_sentinel_path();
+    if !p.exists() {
+        return HashMap::new();
+    }
+    fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_sentinel_unlocked(map: &HashMap<String, SentinelEntry>) {
+    let p = mounted_sentinel_path();
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = atomic_write(&p, &json);
+    }
+}
+
+pub fn record_mount_sentinel(part: &PartitionInfo, mount_point: &str, mode: &str) {
+    let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_sentinel_unlocked();
+    let key = part.gpt_uuid.to_uppercase();
+    map.insert(
+        key.clone(),
+        SentinelEntry {
+            gpt_uuid: key,
+            device_node: part.device_node.clone(),
+            filesystem: part.filesystem.clone(),
+            mount_point: mount_point.to_string(),
+            mode: mode.to_string(),
+            mounted_at: Utc::now().to_rfc3339(),
+        },
+    );
+    save_sentinel_unlocked(&map);
+}
+
+pub fn clear_mount_sentinel(gpt_uuid: &str) {
+    let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_sentinel_unlocked();
+    if map.remove(&gpt_uuid.to_uppercase()).is_some() {
+        save_sentinel_unlocked(&map);
+    }
+}
+
+pub fn clear_all_mount_sentinels() {
+    let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    save_sentinel_unlocked(&HashMap::new());
+}
+
+/// Write-Ahead Crash Sentinel Startup Recovery (parity with commit `0a8fbe9`).
+/// Runs on elevated daemon startup before boot auto-mount:
+/// - Detects any RW mounts that were active when power was lost / kernel crashed.
+/// - Cleans zombie FUSE mount points.
+/// - Safely replays EXT3/EXT4 journals (`e2fsck -p -E journal_only`) unless Forensic profile is active.
+/// - Places unverified RW volumes into `CRASH_GUARD_UUIDS` (forcing safe-RO until verified/repaired).
+pub fn recover_from_unclean_shutdown() {
+    if !is_root() {
+        return;
+    }
+    let cfg = load_config();
+    let forensic = cfg.global_settings.mount_profile == "forensic";
+
+    let entries: Vec<SentinelEntry> = {
+        let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let map = load_sentinel_unlocked();
+        if map.is_empty() {
+            return;
+        }
+        let vals: Vec<SentinelEntry> = map.values().cloned().collect();
+        save_sentinel_unlocked(&HashMap::new());
+        vals
+    };
+
+    log(
+        "WARN",
+        &format!(
+            "[CRASH-RECOVERY-GUARD] Detected {} leftover mount sentinel(s) from prior unclean shutdown.",
+            entries.len()
+        ),
+    );
+
+    cleanup_zombie_fuse_mounts();
+
+    for entry in entries {
+        if entry.mode != "rw" {
+            continue;
+        }
+        let key = entry.gpt_uuid.to_uppercase();
+        if let Ok(mut guard) = CRASH_GUARD_UUIDS.lock() {
+            guard.insert(key.clone());
+        }
+
+        // Attempt safe journal-only replay for EXT3/EXT4 when not in Forensic profile
+        if !forensic && matches!(entry.filesystem.as_str(), "ext3" | "ext4") {
+            if let Some(e2fsck) = find_binary("e2fsck") {
+                if Path::new(&entry.device_node).exists() {
+                    log(
+                        "INFO",
+                        &format!(
+                            "[CRASH-RECOVERY-GUARD] Replaying journal on {} ({})...",
+                            entry.device_node, entry.filesystem
+                        ),
+                    );
+                    if let Ok(out) = Command::new(e2fsck)
+                        .args(["-p", "-E", "journal_only", &entry.device_node])
+                        .output()
+                    {
+                        let code = out.status.code().unwrap_or(99);
+                        if code == 0 || code == 1 {
+                            log(
+                                "INFO",
+                                &format!(
+                                    "[CRASH-RECOVERY-GUARD] Journal replay SUKSES on {} (exit {}).",
+                                    entry.device_node, code
+                                ),
+                            );
+                            clear_crash_guard_uuid(&key);
+                        } else {
+                            log(
+                                "WARN",
+                                &format!(
+                                    "[CRASH-RECOVERY-GUARD] Journal replay incomplete on {} (exit {}); holding in Safe-RO guard.",
+                                    entry.device_node, code
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Set or clear kernel block-device Read-Only lock via `ioctl(BLKROSET)`.
+pub fn set_block_device_readonly(device_node: &str, readonly: bool) -> Result<(), String> {
+    let f = OpenOptions::new()
+        .read(true)
+        .open(device_node)
+        .map_err(|e| format!("Failed opening {} for BLKROSET: {}", device_node, e))?;
+    let val: libc::c_int = if readonly { 1 } else { 0 };
+    let rc = unsafe { libc::ioctl(f.as_raw_fd(), BLKROSET as _, &val as *const libc::c_int) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!("ioctl(BLKROSET={}) failed on {}: {}", val, device_node, err));
+    }
+    Ok(())
+}
+
+/// Query kernel block-device Read-Only state via `ioctl(BLKROGET)`.
+pub fn get_block_device_readonly(device_node: &str) -> Option<bool> {
+    let f = File::open(device_node).ok()?;
+    let mut val: libc::c_int = 0;
+    let rc = unsafe { libc::ioctl(f.as_raw_fd(), BLKROGET as _, &mut val as *mut libc::c_int) };
+    if rc == 0 {
+        Some(val != 0)
+    } else {
+        None
+    }
+}
+
+/// Per-mount `syncfs(fd)` flush for active RW managed partitions & RW/CoW mounted images.
+/// Called every 15 seconds by `unimountd`'s watchdog thread without stalling unrelated host mounts.
+pub fn flush_active_rw_volumes() -> usize {
+    let cfg = load_config();
+    if cfg.global_settings.mount_profile == "forensic" {
+        return 0;
+    }
+
+    let mut flushed = 0usize;
+    let sentinel_mps: Vec<String> = {
+        let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        load_sentinel_unlocked()
+            .values()
+            .filter(|e| e.mode == "rw")
+            .map(|e| e.mount_point.clone())
+            .collect()
+    };
+
+    for mp in sentinel_mps {
+        if syncfs_path(&mp) {
+            flushed += 1;
+        }
+    }
+
+    for img in crate::config::load_mounted_images_raw() {
+        if matches!(img.mode.as_str(), "rw" | "cow") && syncfs_path(&img.mount_point) {
+            flushed += 1;
+        }
+    }
+
+    flushed
+}
+
+pub fn syncfs_path(path: &str) -> bool {
+    if path.is_empty() || !Path::new(path).exists() {
+        return false;
+    }
+    if let Ok(f) = File::open(path) {
+        let rc = unsafe { libc::syncfs(f.as_raw_fd()) };
+        return rc == 0;
+    }
+    false
+}
+
+/// Detect and lazily detach dead/zombie FUSE mount points returning `ENOTCONN` or `EIO`.
+pub fn cleanup_zombie_fuse_mounts() -> usize {
+    if !is_root() {
+        return 0;
+    }
+    let mounts = read_active_mounts();
+    let mut cleaned = 0usize;
+    for m in mounts {
+        if !m.fs_type.starts_with("fuse") {
+            continue;
+        }
+        if let Err(e) = fs::metadata(&m.mount_point) {
+            let raw = e.raw_os_error().unwrap_or(0);
+            if raw == libc::ENOTCONN || raw == libc::EIO {
+                log(
+                    "WARN",
+                    &format!("[ZOMBIE-FUSE] Detaching stale FUSE mount at {}", m.mount_point),
+                );
+                let _ = Command::new("umount").args(["-l", &m.mount_point]).status();
+                let _ = fs::remove_dir(&m.mount_point);
+                cleaned += 1;
+            }
+        }
+    }
+    cleaned
+}
+
+/// Returns true if a partition should be skipped during bulk `mount-all` / `unmount-all`.
+pub fn is_protected_from_bulk_ops(p: &PartitionInfo) -> bool {
+    p.is_host_os_drive || p.is_system_partition
+}
+
+/// Probe NTFS hibernation / dirty volume state using `ntfs-3g.probe --readwrite`.
+/// Exit 14 specifically indicates Windows Fast Startup / Hibernation!
+pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
+    if let Some(probe) = find_binary("ntfs-3g.probe") {
+        if let Ok(out) = Command::new(probe)
+            .args(["--readwrite", device_node])
+            .output()
+        {
+            let code = out.status.code().unwrap_or(0);
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if code == 0 {
+                return (true, false, "NTFS volume clean for R/W".to_string());
+            } else if code == 14 {
+                return (
+                    false,
+                    true,
+                    "Windows Fast Startup / Hibernation detected (hiberfil.sys active)!".to_string(),
+                );
+            } else {
+                return (
+                    false,
+                    false,
+                    if msg.is_empty() {
+                        format!("NTFS dirty bit set (probe exit {})", code)
+                    } else {
+                        msg
+                    },
+                );
+            }
+        }
+    }
+    (true, false, String::new())
+}
+
+/// Apply cross-OS Anti-Junk & Linux Indexer Guard (`.nomedia` / `.trackerignore`) on RW non-forensic mounts.
+fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti_junk: bool) {
+    if rule.write_blocker || !global_anti_junk || !rule.anti_macos_junk {
+        return;
+    }
+    // Create lightweight indexer opt-out markers so Baloo/Tracker don't crawl foreign OS drives
+    if rule.disable_spotlight {
+        for marker in [".nomedia", ".trackerignore"] {
+            let p = Path::new(mount_point).join(marker);
+            if !p.exists() {
+                let _ = fs::write(&p, b"");
+            }
+        }
+    }
+}
+
+/// Clean cross-OS junk files (`.Trash-*`, `Thumbs.db`, `desktop.ini`, `.DS_Store`) at root before unmount.
+fn clean_pre_unmount_junk(mount_point: &str, rule: &PartitionRule, global_anti_junk: bool) {
+    if rule.write_blocker || !global_anti_junk || !rule.anti_macos_junk {
+        return;
+    }
+    let mp = Path::new(mount_point);
+    for junk in [".DS_Store", "Thumbs.db", "desktop.ini"] {
+        let p = mp.join(junk);
+        if p.is_file() {
+            let _ = fs::remove_file(&p);
+        }
+    }
+}
+
+/// Create or update user's custom symlink pin pointing to `mount_point`.
+pub fn apply_symlink_pin(rule: &PartitionRule, mount_point: &str) {
+    let raw = rule.symlink_path.trim();
+    if raw.is_empty() {
+        return;
+    }
+    let expanded = expand_user_path(raw);
+    if validate_symlink_pin_path(raw, &expanded).is_err() {
+        return;
+    }
+    if let Some(parent) = expanded.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if expanded.symlink_metadata().is_ok() {
+        let _ = fs::remove_file(&expanded);
+    }
+    if let Err(e) = symlink(mount_point, &expanded) {
+        log(
+            "WARN",
+            &format!("Failed creating symlink pin {:?} -> {}: {}", expanded, mount_point, e),
+        );
+    } else {
+        log(
+            "INFO",
+            &format!("[SYMLINK] Pinned {:?} -> {}", expanded, mount_point),
+        );
+    }
+}
+
+pub fn remove_symlink_pin(rule: &PartitionRule) {
+    let raw = rule.symlink_path.trim();
+    if raw.is_empty() {
+        return;
+    }
+    let expanded = expand_user_path(raw);
+    if validate_symlink_pin_path(raw, &expanded).is_err() {
+        return;
+    }
+    if let Ok(meta) = expanded.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&expanded);
+        }
+    }
+}
+
+/// Mount a Linux partition using native kernel drivers (or FUSE3 fallback) with full
+/// Forensic Write-Blocker, Dirty/Hibernation RO fallback, and Crash Sentinel recording.
+pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": format!("PROTECTED: {} is an active Linux Host OS partition and cannot be remounted.", part.device_node)
+        });
+    }
+
+    if part.encrypted && !part.mounted {
+        return json!({
+            "success": false,
+            "requires_password": true,
+            "encryption_type": part.encryption_type.clone().unwrap_or_else(|| "luks2".to_string()),
+            "message": format!("{} is encrypted ({}). Use Unlock & Mount first.", part.resolved_name, part.filesystem.to_uppercase())
+        });
+    }
+
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required to mount partitions. Start unimountd service or run via pkexec/sudo."
+        });
+    }
+
+    let cfg = load_config();
+    let global_forensic = cfg.global_settings.mount_profile == "forensic";
+    let write_blocked = part.rule.write_blocker || global_forensic;
+    let req_mode = requested_mode
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| {
+            if write_blocked {
+                "ro".to_string()
+            } else {
+                part.rule.mount_mode.clone()
+            }
+        });
+
+    if req_mode == "rw" && write_blocked {
+        return json!({
+            "success": false,
+            "write_blocked": true,
+            "message": format!(
+                "FORENSIC WRITE-BLOCKER ACTIVE: Refused R/W mount on {} (0-bit write protection enforced).",
+                part.resolved_name
+            )
+        });
+    }
+
+    let mut effective_mode = if req_mode == "ro" || write_blocked {
+        "ro".to_string()
+    } else {
+        "rw".to_string()
+    };
+    let mut ro_fallback = false;
+    let mut fallback_reason = String::new();
+
+    // If already mounted in desired mode, return early
+    if part.mounted {
+        if (effective_mode == "rw" && part.read_write) || (effective_mode == "ro" && part.read_only) {
+            return json!({
+                "success": true,
+                "mount_point": part.mount_point,
+                "mode": effective_mode,
+                "message": format!("{} is already mounted ({}) at {}", part.resolved_name, effective_mode.to_uppercase(), part.mount_point)
+            });
+        }
+        // Remount requested: cleanly unmount first (abort if locked)
+        let um = unmount_partition(&part.gpt_uuid, false);
+        if um["success"].as_bool() != Some(true) {
+            return um;
+        }
+    }
+
+    // Dirty / Hibernation / Crash-Guard check before RW mount
+    if effective_mode == "rw" {
+        let safe_ro = part.rule.safe_ro_fallback || cfg.global_settings.safe_ro_fallback_on_dirty;
+        let crash_guarded = is_crash_guarded_uuid(&part.gpt_uuid);
+
+        if crash_guarded {
+            if safe_ro {
+                effective_mode = "ro".to_string();
+                ro_fallback = true;
+                fallback_reason = "Volume flagged by Crash-Recovery Guard after prior unclean shutdown".to_string();
+            } else {
+                return json!({
+                    "success": false,
+                    "dirty": true,
+                    "message": format!("{} is in Crash-Recovery Guard. Run `unimount repair` or mount Read-Only.", part.resolved_name)
+                });
+            }
+        } else if part.filesystem == "ntfs" {
+            let (clean, hibernated, msg) = probe_ntfs_rw_safety(&part.device_node);
+            if !clean {
+                if safe_ro {
+                    effective_mode = "ro".to_string();
+                    ro_fallback = true;
+                    fallback_reason = msg;
+                } else {
+                    return json!({
+                        "success": false,
+                        "hibernated": hibernated,
+                        "dirty": !hibernated,
+                        "message": format!("Aborted R/W NTFS mount: {}", msg)
+                    });
+                }
+            }
+        } else if matches!(part.filesystem.as_str(), "ext2" | "ext3" | "ext4")
+            && part.superblock_state != "clean"
+        {
+            let mut repaired_journal = false;
+            if part.rule.run_fsck_premount && !write_blocked {
+                if let Some(e2fsck) = find_binary("e2fsck") {
+                    if let Ok(out) = Command::new(e2fsck)
+                        .args(["-p", "-E", "journal_only", &part.device_node])
+                        .output()
+                    {
+                        let code = out.status.code().unwrap_or(99);
+                        repaired_journal = code == 0 || code == 1;
+                    }
+                }
+            }
+            if !repaired_journal {
+                if safe_ro {
+                    effective_mode = "ro".to_string();
+                    ro_fallback = true;
+                    fallback_reason = format!("EXT superblock state is '{}'", part.superblock_state);
+                } else {
+                    return json!({
+                        "success": false,
+                        "dirty": true,
+                        "message": format!("{} superblock is '{}'. Run repair first or mount Read-Only.", part.resolved_name, part.superblock_state)
+                    });
+                }
+            }
+        }
+    }
+
+    // True 0-Bit Kernel Write-Blocker enforcement via BLKROSET BEFORE mounting
+    if write_blocked {
+        if let Err(e) = set_block_device_readonly(&part.device_node, true) {
+            return json!({
+                "success": false,
+                "write_blocked": true,
+                "message": format!("FORENSIC ABORT: Failed enforcing kernel BLKROSET on {}: {}", part.device_node, e)
+            });
+        }
+    } else if effective_mode == "rw" {
+        let _ = set_block_device_readonly(&part.device_node, false);
+    }
+
+    // Special case: OpenZFS pool import
+    if part.filesystem == "zfs" {
+        return mount_zfs_partition(&part, effective_mode == "ro");
+    }
+
+    let mount_point = part.target_mount_point.clone();
+    if let Err(e) = fs::create_dir_all(&mount_point) {
+        return json!({
+            "success": false,
+            "message": format!("Failed creating mount directory {}: {}", mount_point, e)
+        });
+    }
+
+    let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
+    let uid = if part.rule.linux_uid > 0 { part.rule.linux_uid } else { desktop_uid };
+    let gid = if part.rule.linux_gid > 0 { part.rule.linux_gid } else { desktop_gid };
+    let is_ro = effective_mode == "ro";
+
+    let mount_res = execute_linux_mount(&part, &mount_point, is_ro, write_blocked, uid, gid);
+    match mount_res {
+        Ok(driver_used) => {
+            record_mount_sentinel(&part, &mount_point, &effective_mode);
+            if !is_ro {
+                apply_post_mount_hygiene(&mount_point, &part.rule, cfg.global_settings.anti_macos_junk);
+            }
+            apply_symlink_pin(&part.rule, &mount_point);
+            invalidate_partition_cache();
+
+            let msg = if ro_fallback {
+                format!(
+                    "SUKSES: Mounted {} as SAFE READ-ONLY at {} (Driver: {}). Reason: {}",
+                    part.resolved_name, mount_point, driver_used, fallback_reason
+                )
+            } else {
+                format!(
+                    "SUKSES: Mounted {} ({}) at {} using {}",
+                    part.resolved_name,
+                    effective_mode.to_uppercase(),
+                    mount_point,
+                    driver_used
+                )
+            };
+            log("INFO", &format!("[MOUNT] {}", msg));
+
+            json!({
+                "success": true,
+                "mount_point": mount_point,
+                "mode": effective_mode,
+                "driver": driver_used,
+                "ro_fallback": ro_fallback,
+                "write_blocked": write_blocked,
+                "message": msg
+            })
+        }
+        Err(err) => {
+            let _ = fs::remove_dir(&mount_point);
+            log("ERROR", &format!("[MOUNT] Failed mounting {}: {}", part.device_node, err));
+            json!({
+                "success": false,
+                "missing_engine": err.contains("missing engine"),
+                "message": err
+            })
+        }
+    }
+}
+
+fn execute_linux_mount(
+    part: &PartitionInfo,
+    mount_point: &str,
+    is_ro: bool,
+    write_blocked: bool,
+    uid: u32,
+    gid: u32,
+) -> Result<String, String> {
+    let fs = part.filesystem.as_str();
+    let dev = part.device_node.as_str();
+
+    // 1. Apple APFS -> `apfs-fuse` (R/O) or kernel `apfs`
+    if fs == "apfs" {
+        if let Some(apfs_fuse) = find_binary("apfs-fuse") {
+            let mut args = vec!["-o".to_string(), format!("allow_other,uid={},gid={}", uid, gid)];
+            args.push(dev.to_string());
+            args.push(mount_point.to_string());
+            let out = Command::new(apfs_fuse)
+                .args(&args)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                return Ok("apfs-fuse (R/O)".to_string());
+            }
+            return Err(format!(
+                "apfs-fuse failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        } else if kernel_fs_available("apfs") {
+            let opts = if is_ro { "ro,noatime" } else { "rw" };
+            run_mount_cmd("apfs", opts, dev, mount_point)?;
+            return Ok("kernel:apfs".to_string());
+        }
+        return Err("missing engine: Install `apfs-fuse` or `linux-apfs-rw` to mount Apple APFS volumes.".to_string());
+    }
+
+    // 2. FreeBSD UFS2 -> `fuse-ufs` (RW) or kernel `ufs` (RO)
+    if fs == "ufs" {
+        if !is_ro {
+            if let Some(fuse_ufs) = find_binary("fuse-ufs") {
+                let opts = format!(
+                    "rw,allow_other,fsname=ufs://{}",
+                    sanitize_mount_option_value(&part.bsd_name)
+                );
+                let out = Command::new(fuse_ufs)
+                    .args([dev, mount_point, "-o", &opts])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if out.status.success() {
+                    return Ok("fuse-ufs".to_string());
+                }
+            }
+        }
+        if kernel_fs_available("ufs") {
+            run_mount_cmd("ufs", "ro,ufstype=ufs2,noatime", dev, mount_point)?;
+            return Ok("kernel:ufs (R/O)".to_string());
+        }
+        return Err("missing engine: Kernel `ufs` module or `fuse-ufs` is not installed.".to_string());
+    }
+
+    // 3. Windows NTFS -> Kernel `ntfs3` first, then `ntfs-3g` fallback
+    if fs == "ntfs" {
+        if kernel_fs_available("ntfs3") {
+            let mut opts = vec![
+                if is_ro { "ro" } else { "rw" }.to_string(),
+                format!("uid={}", uid),
+                format!("gid={}", gid),
+                "iocharset=utf8".to_string(),
+            ];
+            if is_ro {
+                opts.push("noatime".to_string());
+            } else {
+                opts.push("windows_names".to_string());
+            }
+            if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
+                return Ok("kernel:ntfs3".to_string());
+            }
+        }
+        if let Some(ntfs3g) = find_binary("ntfs-3g") {
+            let mut opts = vec![
+                if is_ro { "ro" } else { "rw" }.to_string(),
+                format!("uid={}", uid),
+                format!("gid={}", gid),
+                "big_writes".to_string(),
+            ];
+            if is_ro || write_blocked {
+                opts.push("norecover".to_string());
+                opts.push("noatime".to_string());
+            } else {
+                opts.push("windows_names".to_string());
+            }
+            let out = Command::new(ntfs3g)
+                .args(["-o", &opts.join(","), dev, mount_point])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                return Ok("ntfs-3g".to_string());
+            }
+            return Err(format!(
+                "ntfs-3g failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        return Err("missing engine: Neither kernel `ntfs3` nor `ntfs-3g` is available.".to_string());
+    }
+
+    // 4. Native Linux Kernel filesystems (ext2/3/4, btrfs, xfs, f2fs, exfat, fat32/vfat, hfs+, befs)
+    let kernel_type = match fs {
+        "fat32" | "fat16" | "fat12" => "vfat",
+        "hfs+" | "hfsx" => "hfsplus",
+        "bfs" => "befs",
+        other => other,
+    };
+
+    let mut opts = Vec::new();
+    if is_ro || write_blocked || kernel_type == "befs" {
+        opts.push("ro".to_string());
+        opts.push("noatime".to_string());
+        if matches!(kernel_type, "ext3" | "ext4" | "xfs") {
+            opts.push("norecovery".to_string());
+        } else if kernel_type == "btrfs" {
+            opts.push("nologreplay".to_string());
+        }
+    } else {
+        opts.push("rw".to_string());
+    }
+
+    if matches!(kernel_type, "exfat" | "vfat" | "hfsplus") {
+        opts.push(format!("uid={}", uid));
+        opts.push(format!("gid={}", gid));
+    }
+
+    run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point)?;
+    Ok(format!("kernel:{}", kernel_type))
+}
+
+fn run_mount_cmd(fs_type: &str, opts: &str, dev: &str, mount_point: &str) -> Result<(), String> {
+    let mut args = Vec::new();
+    if !fs_type.is_empty() {
+        args.push("-t".to_string());
+        args.push(fs_type.to_string());
+    }
+    if !opts.is_empty() {
+        args.push("-o".to_string());
+        args.push(opts.to_string());
+    }
+    args.push(dev.to_string());
+    args.push(mount_point.to_string());
+
+    let out = Command::new("mount")
+        .args(&args)
+        .output()
+        .map_err(|e| format!("Failed executing mount: {}", e))?;
+
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn mount_zfs_partition(part: &PartitionInfo, readonly: bool) -> Value {
+    let Some(zpool) = find_binary("zpool") else {
+        return json!({
+            "success": false,
+            "missing_engine": true,
+            "message": "OpenZFS (`zpool`) is not installed."
+        });
+    };
+    let mut args = vec!["import", "-f"];
+    if readonly {
+        args.extend(["-o", "readonly=on"]);
+    }
+    args.push("-a");
+    match Command::new(zpool).args(&args).output() {
+        Ok(out) if out.status.success() => {
+            invalidate_partition_cache();
+            json!({
+                "success": true,
+                "message": format!("SUKSES: Imported OpenZFS pool for {}", part.resolved_name)
+            })
+        }
+        Ok(out) => json!({
+            "success": false,
+            "message": format!("zpool import failed: {}", String::from_utf8_lossy(&out.stderr).trim())
+        }),
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}
+
+/// Safely unmount a partition: junk cleanup (RW non-forensic) -> syncfs -> umount ->
+/// optional force/lazy fallback -> cleanup empty mount dir & symlink pin -> clear sentinel.
+pub fn unmount_partition(id: &str, force: bool) -> Value {
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": format!("PROTECTED: {} is an active Linux Host OS partition and cannot be unmounted.", part.device_node)
+        });
+    }
+
+    if !part.mounted || part.mount_point.is_empty() {
+        clear_mount_sentinel(&part.gpt_uuid);
+        return json!({
+            "success": true,
+            "message": format!("{} is already unmounted.", part.resolved_name)
+        });
+    }
+
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required to unmount partitions."
+        });
+    }
+
+    let cfg = load_config();
+    if part.read_write && cfg.global_settings.mount_profile != "forensic" {
+        clean_pre_unmount_junk(&part.mount_point, &part.rule, cfg.global_settings.anti_macos_junk);
+        let _ = syncfs_path(&part.mount_point);
+    }
+
+    // ZFS pool export
+    if part.filesystem == "zfs" {
+        if let Some(zpool) = find_binary("zpool") {
+            let mut args = vec!["export"];
+            if force {
+                args.push("-f");
+            }
+            args.push("-a");
+            let _ = Command::new(zpool).args(&args).status();
+        }
+    }
+
+    let mut umount_ok = Command::new("umount")
+        .arg(&part.mount_point)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if !umount_ok && part.driver.as_deref().map(|d| d.starts_with("fuse")).unwrap_or(false) {
+        if let Some(fm) = find_binary("fusermount3").or_else(|| find_binary("fusermount")) {
+            umount_ok = Command::new(fm)
+                .args(["-u", &part.mount_point])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+        }
+    }
+
+    if !umount_ok && force {
+        umount_ok = Command::new("umount")
+            .args(["-f", "-l", &part.mount_point])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+
+    if !umount_ok {
+        let locks = find_mount_locks(&part.mount_point);
+        return json!({
+            "success": false,
+            "locked": !locks.is_empty(),
+            "locked_by": locks,
+            "message": format!(
+                "Volume {} is busy ({} open lock(s)). Close open files or use Kill Lock & Safe Eject.",
+                part.resolved_name,
+                locks.len()
+            )
+        });
+    }
+
+    // Wait briefly for FUSE helper exit & final sync
+    thread::sleep(Duration::from_millis(120));
+    unsafe { libc::sync() };
+
+    let _ = fs::remove_dir(&part.mount_point);
+    remove_symlink_pin(&part.rule);
+    clear_mount_sentinel(&part.gpt_uuid);
+
+    // If this was a UniMount-unlocked dm-crypt mapper device, close it cleanly too
+    if part.device_node.starts_with("/dev/mapper/unimount_") {
+        if let Some(name) = part.device_node.strip_prefix("/dev/mapper/") {
+            if let Some(cs) = find_binary("cryptsetup") {
+                let _ = Command::new(cs).args(["close", name]).status();
+            }
+        }
+    }
+
+    invalidate_partition_cache();
+    log(
+        "INFO",
+        &format!("[UNMOUNT] SUKSES: Cleanly unmounted {} from {}", part.resolved_name, part.mount_point),
+    );
+
+    json!({
+        "success": true,
+        "message": format!("SUKSES: {} safely unmounted and buffers flushed.", part.resolved_name)
+    })
+}
+
+/// Toggle Forensic 0-Bit Write-Blocker on a partition with atomic kernel BLKROSET enforcement
+/// and safe remount-as-RO (aborting if locked by open files!).
+pub fn toggle_write_blocker(gpt_uuid: &str, enabled: bool) -> Value {
+    let Some(part) = resolve_partition(gpt_uuid) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", gpt_uuid) });
+    };
+
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": "PROTECTED: Cannot enable Write-Blocker on the active Linux Host OS partition."
+        });
+    }
+
+    let cfg = load_config();
+    if !enabled && cfg.global_settings.mount_profile == "forensic" {
+        return json!({
+            "success": false,
+            "write_blocked": true,
+            "message": "Cannot disable Write-Blocker while global Forensic / Safe Mode profile is active."
+        });
+    }
+
+    if enabled && part.mounted && part.read_write {
+        // Attempt clean non-force unmount first; abort remount if locked!
+        let um = unmount_partition(&part.gpt_uuid, false);
+        if um["success"].as_bool() != Some(true) {
+            return um;
+        }
+    }
+
+    if is_root() {
+        if let Err(e) = set_block_device_readonly(&part.device_node, enabled) {
+            return json!({
+                "success": false,
+                "message": format!("Failed toggling kernel BLKROSET on {}: {}", part.device_node, e)
+            });
+        }
+    }
+
+    let key = part.gpt_uuid.to_uppercase();
+    let _ = update_config(|c| {
+        let rule = c
+            .partition_rules
+            .entry(key.clone())
+            .or_insert_with(|| PartitionRule::default_for(&key, &part.filesystem));
+        rule.write_blocker = enabled;
+        if enabled {
+            rule.mount_mode = "ro".to_string();
+        }
+    });
+
+    invalidate_partition_cache();
+
+    // If it was previously mounted RW and we just turned Write-Blocker ON, remount strictly RO
+    if enabled && part.mounted && part.read_write && is_root() {
+        let remount = mount_partition(&part.gpt_uuid, Some("ro"));
+        if remount["success"].as_bool() != Some(true) {
+            return remount;
+        }
+    }
+
+    let status_txt = if enabled { "ENABLED (Kernel BLKROSET=1, Strict 0-Bit R/O)" } else { "DISABLED" };
+    log(
+        "INFO",
+        &format!("[WRITE-BLOCKER] {} -> {}", part.resolved_name, status_txt),
+    );
+    json!({
+        "success": true,
+        "write_blocker": enabled,
+        "message": format!("Forensic Write-Blocker for {} is now {}.", part.resolved_name, status_txt)
+    })
+}
+
+pub fn kill_locks_and_eject(id: &str) -> Value {
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": "PROTECTED: Refused kill-eject on active Linux Host OS partition."
+        });
+    }
+    if !part.mounted || part.mount_point.is_empty() {
+        return json!({ "success": true, "message": format!("{} is already unmounted.", part.resolved_name) });
+    }
+    let (killed, skipped) = terminate_locking_processes(&part.mount_point);
+    let mut res = unmount_partition(&part.gpt_uuid, true);
+    res["killed_pids"] = json!(killed);
+    res["skipped_system_pids"] = json!(skipped);
+    res
+}
+
+pub fn mount_all_managed() -> Value {
+    let cfg = load_config();
+    let parts = list_partitions(true);
+    let mut mounted = Vec::new();
+    let mut skipped = 0usize;
+    let mut errors = Vec::new();
+
+    for p in parts {
+        if is_protected_from_bulk_ops(&p)
+            || p.rule.ignored
+            || !p.rule.enabled
+            || !p.rule.auto_mount_boot
+            || p.rule.auto_mount_policy.as_deref() == Some("ask")
+            || p.mounted
+            || p.encrypted
+        {
+            skipped += 1;
+            continue;
+        }
+        let mode = if cfg.global_settings.mount_profile == "forensic" || p.rule.write_blocker {
+            "ro"
+        } else {
+            p.rule.mount_mode.as_str()
+        };
+        let res = mount_partition(&p.gpt_uuid, Some(mode));
+        if res["success"].as_bool() == Some(true) {
+            mounted.push(p.resolved_name);
+        } else {
+            errors.push(format!("{}: {}", p.resolved_name, res["message"].as_str().unwrap_or("error")));
+        }
+    }
+
+    json!({
+        "success": errors.is_empty(),
+        "mounted": mounted,
+        "skipped": skipped,
+        "errors": errors,
+        "message": format!("Mount All complete: {} mounted, {} skipped, {} error(s).", mounted.len(), skipped, errors.len())
+    })
+}
+
+pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
+    log(
+        "INFO",
+        &format!("[SAFE-UNMOUNT] Running unmount_all (shutdown_mode={})...", shutdown_mode),
+    );
+    let _ = flush_active_rw_volumes();
+
+    // 1. Unmount all mounted images first
+    let img_count = crate::images::unmount_all_images(shutdown_mode);
+
+    // 2. Unmount all non-Host-OS mounted partitions
+    let parts = list_partitions(true);
+    let mut unmounted = Vec::new();
+    let mut errors = Vec::new();
+
+    for p in parts {
+        if is_protected_from_bulk_ops(&p) || !p.mounted {
+            continue;
+        }
+        let res = unmount_partition(&p.gpt_uuid, shutdown_mode);
+        if res["success"].as_bool() == Some(true) {
+            unmounted.push(p.resolved_name);
+        } else {
+            errors.push(format!("{}: {}", p.resolved_name, res["message"].as_str().unwrap_or("error")));
+        }
+    }
+
+    // 3. Export OpenZFS pools on shutdown if configured
+    if shutdown_mode {
+        if let Some(zpool) = find_binary("zpool") {
+            let _ = Command::new(zpool).args(["export", "-a"]).status();
+        }
+        unsafe { libc::sync() };
+        clear_all_mount_sentinels();
+    }
+
+    json!({
+        "success": errors.is_empty(),
+        "unmounted": unmounted,
+        "unmounted_images": img_count,
+        "errors": errors,
+        "message": format!(
+            "Safe Unmount complete: {} partition(s) & {} image(s) unmounted cleanly.",
+            unmounted.len(),
+            img_count
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_crash_sentinel_record_and_clear() {
+        let dir = tempdir().unwrap();
+        std::env::set_var("UNIMOUNT_DATA_DIR", dir.path());
+
+        let part = PartitionInfo {
+            bsd_name: "sdb1".to_string(),
+            device_node: "/dev/sdb1".to_string(),
+            parent_disk: "sdb".to_string(),
+            disk_number: 1,
+            partition_number: 1,
+            volume_guid_path: String::new(),
+            gpt_uuid: "TEST-UUID-1234".to_string(),
+            volume_uuid: String::new(),
+            filesystem: "ext4".to_string(),
+            fs_label: "DATA".to_string(),
+            gpt_name: String::new(),
+            content_type: String::new(),
+            size_bytes: 10_000_000_000,
+            free_bytes: 0,
+            internal: true,
+            mounted: false,
+            mount_point: String::new(),
+            read_write: false,
+            read_only: false,
+            driver: None,
+            engine_label: "Kernel Native".to_string(),
+            smart_temp_c: None,
+            smart_health: None,
+            is_system_partition: false,
+            is_host_os_drive: false,
+            apple_ro_trap: false,
+            superblock_state: "clean".to_string(),
+            encrypted: false,
+            encryption_type: None,
+            resolved_name: "DATA".to_string(),
+            target_mount_point: "/mnt/unimount/DATA".to_string(),
+            naming_source: "FS".to_string(),
+            rule: PartitionRule::default_for("TEST-UUID-1234", "ext4"),
+        };
+
+        record_mount_sentinel(&part, "/mnt/unimount/DATA", "rw");
+        assert!(mounted_sentinel_path().exists());
+        clear_mount_sentinel("TEST-UUID-1234");
+        let after = load_sentinel_unlocked();
+        assert!(after.is_empty());
+    }
+}
