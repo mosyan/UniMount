@@ -145,9 +145,6 @@ pub fn should_exclude_partition_from_index(
     fs_label: &str,
     detected_fs: &str,
 ) -> bool {
-    if is_host_os {
-        return false;
-    }
     if is_ignored_gpt_kind(gpt_kind) {
         return true;
     }
@@ -156,15 +153,18 @@ pub fn should_exclude_partition_from_index(
             return true;
         }
     }
-    if size_bytes < MIN_LISTABLE_SIZE_BYTES {
-        return true;
-    }
     let fs_low = detected_fs.trim().to_lowercase();
     if matches!(
         fs_low.as_str(),
         "swap" | "swap2" | "linux_swap" | "linux-swap" | "freebsd_swap" | "netbsd_swap" | "solaris_swap"
     ) || fs_low.contains("swap")
     {
+        return true;
+    }
+    if is_host_os {
+        return false;
+    }
+    if size_bytes < MIN_LISTABLE_SIZE_BYTES {
         return true;
     }
     if is_system_partition(gpt_kind, content_type, gpt_name, fs_label) {
@@ -326,9 +326,9 @@ pub fn resolve_collision_safe_mount_point(
 pub fn resolve_engine_badge(fs: &str, driver_used: Option<&str>) -> String {
     match driver_used {
         Some("ntfs3") => return "Kernel NTFS3".to_string(),
-        Some("ntfs-3g") => return "FUSE NTFS-3G".to_string(),
+        Some("ntfs-3g") | Some("fuseblk") => return "FUSE NTFS-3G".to_string(),
         Some("fuse-ufs") => return "FUSE-UFS".to_string(),
-        Some("apfs-fuse") => return "APFS-FUSE".to_string(),
+        Some("apfs-fuse") | Some("fuse.apfs-fuse") => return "APFS-FUSE".to_string(),
         Some("zfs") => return "OpenZFS".to_string(),
         Some("cryptsetup") => return "dm-crypt".to_string(),
         Some("dislocker") => return "Dislocker".to_string(),
