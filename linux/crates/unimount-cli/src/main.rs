@@ -181,6 +181,9 @@ COMMANDS:
   clone <id> --out <file.img> [--mount-ro]
                                          GNU ddrescue bad-sector cloning & live RO mount
   alerts                                 Show live Linux kernel /dev/kmsg storage alerts
+  remote <ls|sshfs|nbd|iscsi|rbd|unmount> Network & SAN storage (SSHFS/NBD/iSCSI/Ceph RBD)
+  virtiofs <ls | start <id|dir> [--tag T] | stop <id|tag>>
+                                         1-Click QEMU/KVM virtiofsd socket bridge
   image mount <file> [--rw|--ro|--overlay|--cow|--ram-overlay]
   image unmount | detach <id|mp|name> [--discard|--commit]
   image inspect <file>                   Inspect 64KB+512B magic signature & disk metadata
@@ -667,6 +670,8 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
             EXIT_OK
         }
+        "remote" => handle_remote_cmd(&opts, rest),
+        "virtiofs" => handle_virtiofs_cmd(&opts, rest),
         "image" => handle_image_cmd(&opts, rest),
         "bench" | "benchmark" => {
             let Some(id) = rest.first() else {
@@ -1355,4 +1360,147 @@ fn handle_clone_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
         json!({ "id": id, "output_path": out, "auto_mount_ro": mount_ro }),
     );
     print_result(opts, &res)
+}
+
+fn handle_remote_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("remote_list", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
+        "sshfs" => {
+            let Some(spec) = rest.get(1) else {
+                eprintln!("Usage: unimount remote sshfs <user@host:/path> [--ro] [--key FILE]");
+                return EXIT_INVALID_ARGS;
+            };
+            let mode = if rest.iter().any(|a| a == "--ro") { "ro" } else { "rw" };
+            let mut key: Option<String> = None;
+            for i in 2..rest.len() {
+                if rest[i] == "--key" && i + 1 < rest.len() {
+                    key = Some(rest[i + 1].clone());
+                }
+            }
+            let mut payload = json!({ "spec": spec, "mode": mode });
+            if let Some(k) = key {
+                payload["identity_file"] = json!(k);
+            }
+            let res = call_api("remote_mount_sshfs", payload);
+            print_result(opts, &res)
+        }
+        "nbd" => {
+            let Some(host) = rest.get(1) else {
+                eprintln!("Usage: unimount remote nbd <host> [port] [export_name] [--ro]");
+                return EXIT_INVALID_ARGS;
+            };
+            let port = rest.get(2).and_then(|s| s.parse::<u16>().ok()).unwrap_or(10809);
+            let export = rest.get(3).filter(|s| !s.starts_with('-')).cloned();
+            let mode = if rest.iter().any(|a| a == "--ro") { "ro" } else { "rw" };
+            let mut payload = json!({ "host": host, "port": port, "mode": mode });
+            if let Some(e) = export {
+                payload["export_name"] = json!(e);
+            }
+            let res = call_api("remote_attach_nbd", payload);
+            print_result(opts, &res)
+        }
+        "unmount" | "detach" => {
+            let Some(target) = rest.get(1) else {
+                eprintln!("Usage: unimount remote unmount <id|mount_point|dev>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_api("remote_unmount", json!({ "target": target }));
+            print_result(opts, &res)
+        }
+        "iscsi" => {
+            let act = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+            match act {
+                "discover" if rest.len() >= 3 => {
+                    let res = call_api("iscsi_discover", json!({ "portal": rest[2] }));
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    exit_code_for_response(&res)
+                }
+                "login" if rest.len() >= 4 => {
+                    let res = call_api("iscsi_login", json!({ "portal": rest[2], "iqn": rest[3] }));
+                    print_result(opts, &res)
+                }
+                "logout" if rest.len() >= 3 => {
+                    let res = call_api("iscsi_logout", json!({ "iqn": rest[2] }));
+                    print_result(opts, &res)
+                }
+                _ => {
+                    eprintln!("Usage: unimount remote iscsi <discover <portal> | login <portal> <iqn> | logout <iqn>>");
+                    EXIT_INVALID_ARGS
+                }
+            }
+        }
+        "rbd" => {
+            let act = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+            match act {
+                "map" if rest.len() >= 3 => {
+                    let mode = if rest.iter().any(|a| a == "--ro") { "ro" } else { "rw" };
+                    let res = call_api("rbd_map", json!({ "spec": rest[2], "mode": mode }));
+                    print_result(opts, &res)
+                }
+                "unmap" if rest.len() >= 3 => {
+                    let res = call_api("rbd_unmap", json!({ "target": rest[2] }));
+                    print_result(opts, &res)
+                }
+                _ => {
+                    eprintln!("Usage: unimount remote rbd <map <pool/image> [--ro] | unmap <dev|pool/image>>");
+                    EXIT_INVALID_ARGS
+                }
+            }
+        }
+        _ => {
+            eprintln!("Usage: unimount remote <ls|sshfs|nbd|iscsi|rbd|unmount>");
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_virtiofs_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("virtiofs_list", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
+        "start" => {
+            let Some(target) = rest.get(1) else {
+                eprintln!("Usage: unimount virtiofs start <id|mount_point> [--tag NAME]");
+                return EXIT_INVALID_ARGS;
+            };
+            let mut tag: Option<String> = None;
+            for i in 2..rest.len() {
+                if rest[i] == "--tag" && i + 1 < rest.len() {
+                    tag = Some(rest[i + 1].clone());
+                }
+            }
+            let mut payload = json!({ "id": target });
+            if let Some(t) = tag {
+                payload["tag"] = json!(t);
+            }
+            let res = call_api("virtiofs_start", payload);
+            if !opts.json_out && res["success"].as_bool() == Some(true) {
+                if let Some(q) = res["bridge"]["qemu_args"].as_str() {
+                    println!("QEMU Args:\n  {}", q);
+                }
+            }
+            print_result(opts, &res)
+        }
+        "stop" => {
+            let Some(target) = rest.get(1) else {
+                eprintln!("Usage: unimount virtiofs stop <id|tag|mount_point>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_api("virtiofs_stop", json!({ "id": target }));
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Usage: unimount virtiofs <ls | start <id|dir> [--tag NAME] | stop <id|tag>>");
+            EXIT_INVALID_ARGS
+        }
+    }
 }

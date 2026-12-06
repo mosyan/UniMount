@@ -1117,6 +1117,9 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         });
     }
 
+    // Stop any active QEMU/KVM virtiofsd bridge holding this mount point before unmounting
+    crate::virtiofs::stop_virtiofs_for_path(&part.mount_point);
+
     let cfg = load_config();
     if part.read_write && cfg.global_settings.mount_profile != "forensic" {
         clean_pre_unmount_junk(&part.mount_point, &part.rule, cfg.global_settings.anti_macos_junk);
@@ -1383,8 +1386,10 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     );
     let _ = flush_active_rw_volumes();
 
-    // 0. Tear down any active OS Rescue chroot bind-mounts first
+    // 0. Tear down active QEMU/KVM virtiofs bridges, OS Rescue chroots & remote mounts first
+    let _ = crate::virtiofs::stop_all_virtiofs_bridges();
     let _ = crate::rescue::cleanup_all_rescue_sessions();
+    let _ = crate::remote::unmount_all_remote_mounts();
 
     // 1. Unmount all mounted images first
     let img_count = crate::images::unmount_all_images(shutdown_mode);

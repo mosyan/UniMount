@@ -62,6 +62,8 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "mdadm_arrays": crate::forensics::list_mdadm_arrays(),
         "storage_alerts": crate::forensics::list_storage_alerts(),
         "clone_jobs": crate::forensics::list_clone_jobs(),
+        "remote_mounts": crate::remote::list_remote_mounts(),
+        "virtiofs_bridges": crate::virtiofs::list_virtiofs_bridges(),
         "recent_logs": recent_logs
     })
 }
@@ -84,6 +86,8 @@ pub fn is_readonly_action(action: &str) -> bool {
             | "raid_list"
             | "ddrescue_jobs"
             | "storage_alerts"
+            | "remote_list"
+            | "virtiofs_list"
     )
 }
 
@@ -246,6 +250,71 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             "success": true,
             "alerts": crate::forensics::list_storage_alerts()
         }),
+        "remote_list" => json!({
+            "success": true,
+            "remotes": crate::remote::list_remote_mounts()
+        }),
+        "remote_mount_sshfs" => {
+            let spec = payload["spec"].as_str().unwrap_or("");
+            let key = payload["identity_file"].as_str();
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::remote::mount_sshfs(spec, key, ro)
+        }
+        "remote_attach_nbd" => {
+            let host = payload["host"].as_str().unwrap_or("");
+            let port = payload["port"].as_u64().unwrap_or(10809) as u16;
+            let export = payload["export_name"].as_str();
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::remote::attach_nbd_remote(host, port, export, ro)
+        }
+        "remote_unmount" => {
+            let target = payload["target"].as_str().or_else(|| payload["id"].as_str()).unwrap_or("");
+            crate::remote::unmount_remote_mount(target)
+        }
+        "iscsi_discover" => {
+            let portal = payload["portal"].as_str().unwrap_or("");
+            crate::remote::iscsi_discover(portal)
+        }
+        "iscsi_login" => {
+            let portal = payload["portal"].as_str().unwrap_or("");
+            let iqn = payload["iqn"].as_str().unwrap_or("");
+            crate::remote::iscsi_login(portal, iqn)
+        }
+        "iscsi_logout" => {
+            let iqn = payload["iqn"].as_str().unwrap_or("");
+            crate::remote::iscsi_logout(iqn)
+        }
+        "rbd_map" => {
+            let spec = payload["spec"].as_str().unwrap_or("");
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::remote::rbd_map(spec, ro)
+        }
+        "rbd_unmap" => {
+            let target = payload["target"].as_str().or_else(|| payload["spec"].as_str()).unwrap_or("");
+            crate::remote::rbd_unmap(target)
+        }
+        "virtiofs_list" => json!({
+            "success": true,
+            "bridges": crate::virtiofs::list_virtiofs_bridges()
+        }),
+        "virtiofs_start" => {
+            let target = payload["id"].as_str().or_else(|| payload["target"].as_str()).unwrap_or("");
+            let tag = payload["tag"].as_str();
+            crate::virtiofs::start_virtiofs_bridge(target, tag)
+        }
+        "virtiofs_stop" => {
+            let target = payload["id"].as_str().or_else(|| payload["target"].as_str()).unwrap_or("");
+            crate::virtiofs::stop_virtiofs_bridge(target)
+        }
         "unmount_image" => {
             let id = payload["id"].as_str().unwrap_or("");
             let ov = payload["overlay_action"].as_str();
