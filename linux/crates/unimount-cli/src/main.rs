@@ -162,7 +162,10 @@ COMMANDS:
   locks <id>                             Show processes locking a mounted partition
   kill-eject <id>                        Terminate non-system lockers and force eject
   unlock <target> [--rw|--ro] [--type bitlocker|luks2|veracrypt|filevault]
-                  [--password PW | --key 48-DIGIT | --stdin]
+                  [--password PW | --key 48-DIGIT | --stdin | --tpm2 | --fido2 | --token-only]
+  gaming setup-steam <id>                1-Click Steam/Proton NTFS Guard (exec + compatdata link)
+  flatpak-bridge <id|mp> [app_id]        Bridge Flatpak sandbox permission to mounted drive
+  trim <id>                              Safe SSD fstrim (blocked on RO/Forensic/Write-Blocker)
   rescue <id> [--no-chroot | --cleanup]  1-Click OS Rescue & Chroot Mount (auto-cleanup)
   lvm [ls | activate [vg]]               List or activate LVM2 Volume Groups (`vgchange -ay`)
   btrfs <ls <id> | mount <id> <subvol> [--ro|--rw] | clone <id> <snap> <new>>
@@ -555,6 +558,7 @@ fn main() {
             };
             let mut mode = "rw";
             let mut enc_type: Option<String> = None;
+            let mut token_mode: Option<String> = None;
             let mut password = String::new();
             let mut recovery_key = String::new();
             let mut read_stdin = false;
@@ -564,6 +568,9 @@ fn main() {
                     "--ro" => mode = "ro",
                     "--rw" => mode = "rw",
                     "--stdin" => read_stdin = true,
+                    "--tpm2" => token_mode = Some("tpm2".to_string()),
+                    "--fido2" => token_mode = Some("fido2".to_string()),
+                    "--token-only" => token_mode = Some("token_only".to_string()),
                     "--type" if i + 1 < rest.len() => {
                         i += 1;
                         enc_type = Some(rest[i].clone());
@@ -584,7 +591,7 @@ fn main() {
                 let mut buf = String::new();
                 let _ = io::stdin().read_to_string(&mut buf);
                 password = buf.trim_end_matches(&['\r', '\n'][..]).to_string();
-            } else if password.is_empty() && recovery_key.is_empty() && io::stdin().is_terminal() {
+            } else if token_mode.is_none() && password.is_empty() && recovery_key.is_empty() && io::stdin().is_terminal() {
                 password = rpassword::prompt_password("Passphrase: ").unwrap_or_default();
             }
             let mut payload = json!({
@@ -596,9 +603,45 @@ fn main() {
             if let Some(t) = enc_type {
                 payload["encryption_type"] = json!(t);
             }
+            if let Some(tm) = token_mode {
+                payload["token_mode"] = json!(tm);
+            }
             let res = call_api("unlock_encrypted", payload);
             zeroize_string(&mut password);
             zeroize_string(&mut recovery_key);
+            print_result(&opts, &res)
+        }
+        "gaming" => {
+            if rest.first().map(|s| s.as_str()) == Some("setup-steam") && rest.len() >= 2 {
+                let res = call_api("setup_steam_ntfs", json!({ "id": rest[1] }));
+                print_result(&opts, &res)
+            } else {
+                eprintln!("Usage: unimount gaming setup-steam <id>");
+                EXIT_INVALID_ARGS
+            }
+        }
+        "flatpak-bridge" => {
+            let Some(target) = rest.first() else {
+                eprintln!("Usage: unimount flatpak-bridge <id|mount_point> [app_id]");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let mut payload = if target.starts_with('/') {
+                json!({ "mount_point": target })
+            } else {
+                json!({ "id": target })
+            };
+            if let Some(app_id) = rest.get(1) {
+                payload["app_id"] = json!(app_id);
+            }
+            let res = call_api("bridge_flatpak", payload);
+            print_result(&opts, &res)
+        }
+        "trim" | "fstrim" => {
+            let Some(id) = rest.first() else {
+                eprintln!("Usage: unimount trim <id>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("fstrim_partition", json!({ "id": id }));
             print_result(&opts, &res)
         }
         "rescue" => handle_rescue_cmd(&opts, rest),
@@ -899,6 +942,18 @@ fn handle_rule_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
                     "--fsck" => {
                         let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
                         rule.insert("run_fsck_premount".to_string(), json!(b));
+                    }
+                    "--idmap" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("idmap_current_user".to_string(), json!(b));
+                    }
+                    "--selinux-container" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("selinux_container_context".to_string(), json!(b));
+                    }
+                    "--steam-guard" => {
+                        let Some(b) = parse_on_off(val) else { return EXIT_INVALID_ARGS; };
+                        rule.insert("steam_ntfs_guard".to_string(), json!(b));
                     }
                     _ => {
                         eprintln!("Unknown rule flag '{}'.", flag);

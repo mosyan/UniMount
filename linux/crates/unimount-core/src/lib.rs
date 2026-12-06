@@ -13,6 +13,7 @@ pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
 pub mod fstab;
+pub mod gaming;
 pub mod images;
 pub mod linux_disk;
 pub mod locks;

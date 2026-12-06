@@ -857,6 +857,12 @@ fn execute_linux_mount(
                 opts.push("noatime".to_string());
             } else {
                 opts.push("windows_names".to_string());
+                if part.rule.steam_ntfs_guard {
+                    opts.push("exec".to_string());
+                }
+            }
+            if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
+                opts.push("context=\"system_u:object_r:container_file_t:s0\"".to_string());
             }
             if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
                 return Ok(("kernel:ntfs3".to_string(), is_ro || write_blocked));
@@ -877,6 +883,10 @@ fn execute_linux_mount(
                 base_opts.push("noatime".to_string());
             } else {
                 base_opts.push("windows_names".to_string());
+                if part.rule.steam_ntfs_guard {
+                    base_opts.push("exec".to_string());
+                    base_opts.push("permissions".to_string());
+                }
             }
             let mut opts_bw = base_opts.clone();
             opts_bw.push("big_writes".to_string());
@@ -930,6 +940,24 @@ fn execute_linux_mount(
     if matches!(kernel_type, "exfat" | "vfat" | "hfsplus") {
         opts.push(format!("uid={}", uid));
         opts.push(format!("gid={}", gid));
+    }
+
+    // SELinux Container/VM Auto-Labeling (Fedora / RHEL / openSUSE Enforcing)
+    if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
+        opts.push("context=\"system_u:object_r:container_file_t:s0\"".to_string());
+    }
+
+    // Kernel 5.12+ Non-Destructive `idmap` Ownership Mount (zero disk inode modification!)
+    let try_idmap = part.rule.idmap_current_user
+        && uid >= 1000
+        && crate::gaming::kernel_supports_idmap()
+        && matches!(kernel_type, "ext4" | "ext3" | "ext2" | "btrfs" | "xfs");
+    if try_idmap {
+        let mut idmap_opts = opts.clone();
+        idmap_opts.push(format!("X-mount.idmap=b:0:{}:1", uid));
+        if run_mount_cmd(kernel_type, &idmap_opts.join(","), dev, mount_point).is_ok() {
+            return Ok((format!("kernel:{} (idmap)", kernel_type), forced_ro));
+        }
     }
 
     match run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point) {
@@ -1451,6 +1479,9 @@ mod tests {
             engine_label: "Kernel Native".to_string(),
             smart_temp_c: None,
             smart_health: None,
+            usb_speed_mbps: None,
+            usb_bottleneck: false,
+            luks_tokens: Vec::new(),
             is_system_partition: false,
             is_host_os_drive: false,
             apple_ro_trap: false,

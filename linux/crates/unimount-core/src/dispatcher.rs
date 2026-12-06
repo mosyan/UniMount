@@ -7,7 +7,7 @@ use crate::config::{
     clear_recent_images, load_config, remove_recent_image, set_mount_profile,
     toggle_pin_recent_image, update_config,
 };
-use crate::crypto::unlock_encrypted_volume;
+use crate::crypto::unlock_encrypted_volume_with_token;
 use crate::diagnostics::export_debug_bundle;
 use crate::doctor::{check_partition_health, repair_partition, system_doctor};
 use crate::engines::{
@@ -217,7 +217,30 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let recovery_key = payload["recovery_key"].as_str().unwrap_or("").to_string();
             let mode = payload["mode"].as_str().unwrap_or("rw");
             let enc_type = payload["encryption_type"].as_str();
-            unlock_encrypted_volume(target, password, recovery_key, mode, enc_type)
+            let token_mode = payload["token_mode"].as_str();
+            unlock_encrypted_volume_with_token(target, password, recovery_key, mode, enc_type, token_mode)
+        }
+        "setup_steam_ntfs" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::gaming::setup_steam_ntfs_library(id)
+        }
+        "bridge_flatpak" => {
+            let mp = payload["mount_point"]
+                .as_str()
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    payload["id"]
+                        .as_str()
+                        .and_then(resolve_partition)
+                        .map(|p| p.mount_point)
+                })
+                .unwrap_or_default();
+            let app_id = payload["app_id"].as_str();
+            crate::gaming::bridge_flatpak_permission(&mp, app_id)
+        }
+        "fstrim_partition" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::gaming::run_safe_fstrim(id)
         }
         "mount_rescue" => {
             let id = payload["id"].as_str().unwrap_or("");
@@ -409,6 +432,15 @@ fn handle_save_rule(payload: &Value) -> Value {
         }
         if let Some(v) = rule_val["linux_gid"].as_u64() {
             entry.linux_gid = v as u32;
+        }
+        if let Some(v) = rule_val["idmap_current_user"].as_bool() {
+            entry.idmap_current_user = v;
+        }
+        if let Some(v) = rule_val["selinux_container_context"].as_bool() {
+            entry.selinux_container_context = v;
+        }
+        if let Some(v) = rule_val["steam_ntfs_guard"].as_bool() {
+            entry.steam_ntfs_guard = v;
         }
         if let Some(v) = rule_val["custom_icon"].as_str() {
             entry.custom_icon = v.to_string();
