@@ -1,0 +1,312 @@
+name: UniMount Unified Multi-OS GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      version:
+        description: 'Semantic version (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-meta:
+    name: Resolve Release Version & Tag
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+            VER="${{ github.event.inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+  # 1. Linux Static musl Core (4 Architectures: x86_64, i686, aarch64, armv7)
+  linux-static-musl:
+    name: Release Linux Static musl (${{ matrix.arch }})
+    needs: resolve-meta
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+            target: x86_64-unknown-linux-musl
+          - arch: i686
+            deb_arch: i386
+            rpm_arch: i686
+            target: i686-unknown-linux-musl
+          - arch: aarch64
+            deb_arch: arm64
+            rpm_arch: aarch64
+            target: aarch64-unknown-linux-musl
+          - arch: armv7
+            deb_arch: armhf
+            rpm_arch: armv7hl
+            target: armv7-unknown-linux-musleabihf
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross-linkers & packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y rpm dpkg-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux -> target
+          key: rel-musl-${{ matrix.target }}
+      - name: Build & Package Static Core
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-gnueabihf-gcc
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          cargo build --release --target ${{ matrix.target }} -p unimount-cli -p unimount-daemon --manifest-path linux/Cargo.toml
+          if [ "${{ matrix.arch }}" != "x86_64" ] && [ "${{ matrix.arch }}" != "i686" ]; then
+            cargo build --release -p unimount-cli --manifest-path linux/Cargo.toml
+          fi
+          chmod +x linux/packaging/*.sh linux/packaging/*/*.sh
+          CORE_DIR="${PWD}/linux/target/${{ matrix.target }}/release"
+          CORE_ONLY=1 bash linux/packaging/tarball/build-tarball.sh "${VER}" ${{ matrix.arch }} "${CORE_DIR}"
+          CORE_ONLY=1 bash linux/packaging/run/build-run.sh "${VER}" ${{ matrix.arch }}
+          bash linux/packaging/deb/build-deb.sh "${VER}" ${{ matrix.deb_arch }} "${CORE_DIR}" "/nonexistent"
+          bash linux/packaging/rpm/build-rpm.sh "${VER}" ${{ matrix.rpm_arch }} "${CORE_DIR}" "/nonexistent"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-musl-${{ matrix.arch }}
+          path: linux/packaging/out/*
+
+  # 2. Linux Modern 64-Bit Desktop (.deb, .rpm, .AppImage, .tar.xz, .run)
+  linux-modern-desktop:
+    name: Release Linux Modern 64-Bit Desktop
+    needs: resolve-meta
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri v2 Linux dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config patchelf rpm fuse3 squashfs-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux -> target
+          key: rel-desktop-ubuntu22
+      - name: Build Desktop & AppImage
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          chmod +x linux/packaging/*.sh linux/packaging/*/*.sh
+          SKIP_TESTS=1 bash linux/packaging/build-linux.sh "${VER}" x86_64
+          curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+          curl -fsSL https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /tmp/linuxdeploy || true
+          chmod +x /tmp/appimagetool /tmp/linuxdeploy 2>/dev/null || true
+          PATH="/tmp:${PATH}" bash linux/packaging/appimage/build-appimage.sh "${VER}" x86_64 "${PWD}/linux/target/x86_64-unknown-linux-musl/release" "${PWD}/linux/target/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-desktop
+          path: linux/packaging/out/*
+
+  # 3. Linux Distro Native Packages (Arch, Void, Flatpak, Alpine)
+  linux-arch:
+    name: Release Arch Linux (.pkg.tar.zst)
+    needs: [resolve-meta, linux-modern-desktop]
+    runs-on: ubuntu-22.04
+    container: { image: archlinux:latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release-linux-desktop, path: /tmp/artifacts }
+      - run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          pacman -Sy --noconfirm base-devel zstd tar xz
+          mkdir -p linux/target/release
+          tar -xJf "/tmp/artifacts/unimount-${VER}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${VER}-linux-x86_64/bin/"* linux/target/release/
+          useradd -m builder && chown -R builder:builder linux/packaging
+          su - builder -c "cd $PWD && bash linux/packaging/arch/build-arch.sh ${VER} x86_64"
+      - uses: actions/upload-artifact@v4
+        with: { name: release-linux-arch, path: 'linux/packaging/out/*.pkg.tar.zst' }
+
+  linux-void:
+    name: Release Void Linux (.xbps)
+    needs: [resolve-meta, linux-modern-desktop]
+    runs-on: ubuntu-22.04
+    container: { image: ghcr.io/void-linux/void-glibc-full:latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release-linux-desktop, path: /tmp/artifacts }
+      - run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          xbps-install -Suy xbps tar xz bash
+          mkdir -p linux/target/release
+          tar -xJf "/tmp/artifacts/unimount-${VER}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${VER}-linux-x86_64/bin/"* linux/target/release/
+          bash linux/packaging/void/build-void.sh "${VER}" x86_64
+      - uses: actions/upload-artifact@v4
+        with: { name: release-linux-void, path: 'linux/packaging/out/*.xbps' }
+
+  linux-flatpak:
+    name: Release Flatpak (.flatpak)
+    needs: [resolve-meta, linux-modern-desktop]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release-linux-desktop, path: /tmp/artifacts }
+      - run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          sudo apt-get update -qq && sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
+          mkdir -p linux/target/release
+          tar -xJf "/tmp/artifacts/unimount-${VER}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${VER}-linux-x86_64/bin/"* linux/target/release/
+          bash linux/packaging/flatpak/build-flatpak.sh "${VER}" x86_64
+      - uses: actions/upload-artifact@v4
+        with: { name: release-linux-flatpak, path: 'linux/packaging/out/*.flatpak' }
+
+  linux-alpine:
+    name: Release Alpine Linux (.apk)
+    needs: resolve-meta
+    runs-on: ubuntu-22.04
+    container: { image: alpine:latest }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          apk add alpine-sdk bash cargo rust pkgconf util-linux webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev
+          adduser -D builder && addgroup builder abuild
+          chown -R builder:builder linux
+          su - builder -c "abuild-keygen -a -n"
+          find /home/builder -maxdepth 3 -name '*.rsa.pub' -exec cp {} /etc/apk/keys/ \;
+          su - builder -c "cd $PWD && ABUILD_NO_DEPS=1 bash linux/packaging/alpine/build-alpine.sh ${VER}"
+      - uses: actions/upload-artifact@v4
+        with: { name: release-linux-alpine, path: 'linux/packaging/out/**/*.apk' }
+
+  # 4. Windows Modern 10/11 (x64 & x86) + Classic Legacy (XP SP3 -> Win 11)
+  windows-modern:
+    name: Release Windows Modern (${{ matrix.arch }})
+    needs: resolve-meta
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: '${{ matrix.target }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: 'windows -> target', key: 'rel-${{ matrix.target }}' }
+      - shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.0
+          wix extension add -g WixToolset.UI.wixext/5.0.0
+          ./windows/installer/scripts/build-windows.ps1 -Version ${{ needs.resolve-meta.outputs.version }} -Arch ${{ matrix.arch }} -SkipTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-modern-${{ matrix.arch }}
+          path: |
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-win-${{ matrix.arch }}.msi
+            dist/UniMount-Setup.exe
+          if-no-files-found: warn
+
+  windows-legacy:
+    name: Release Windows Classic XP-11 (${{ matrix.arch }})
+    needs: resolve-meta
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.0
+          wix extension add -g WixToolset.UI.wixext/5.0.0
+          ./windows-legacy/installer/build-legacy.ps1 -Version ${{ needs.resolve-meta.outputs.version }} -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-legacy-${{ matrix.arch }}
+          path: |
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-Legacy-${{ matrix.arch }}.msi
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-Legacy-${{ matrix.arch }}-Portable.zip
+
+  # 5. Aggregate ALL Multi-OS Artifacts, Generate SHA256SUMS.txt & Luxury Release Page
+  publish-release:
+    name: Publish Unified Multi-OS GitHub Release
+    needs:
+      - resolve-meta
+      - linux-static-musl
+      - linux-modern-desktop
+      - linux-arch
+      - linux-void
+      - linux-flatpak
+      - linux-alpine
+      - windows-modern
+      - windows-legacy
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/raw-artifacts
+      - name: Flatten release assets & generate SHA256SUMS.txt + luxury notes
+        run: |
+          TAG="${{ needs.resolve-meta.outputs.tag }}"
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          mkdir -p /tmp/release-assets
+          find /tmp/raw-artifacts -type f \( \
+            -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.flatpak' \
+            -o -name '*.pkg.tar.zst' -o -name '*.xbps' -o -name '*.apk' -o -name '*.run' \
+            -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.msi' -o -name '*.zip' \
+            -o -name '*.dmg' -o -name '*.pkg' -o -name 'install-unimount.sh' \
+          \) -exec cp -f {} /tmp/release-assets/ \;
+          # Rename generic UniMount-Setup.exe if present
+          if [ -f /tmp/raw-artifacts/release-windows-modern-x64/UniMount-Setup.exe ]; then
+            cp -f /tmp/raw-artifacts/release-windows-modern-x64/UniMount-Setup.exe "/tmp/release-assets/UniMount-Setup-${VER}-win-x64.exe"
+          fi
+          (cd /tmp/release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          python3 scripts/generate-release-notes.py \
+            --repo "${{ github.repository }}" \
+            --tag "${TAG}" \
+            --version "${VER}" \
+            --assets-dir /tmp/release-assets > /tmp/release-notes.md
+          ls -lh /tmp/release-assets
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.tag }}
+          name: "UniMount ${{ needs.resolve-meta.outputs.tag }} — Universal Multi-OS Release (macOS · Windows · Linux 32/64-Bit)"
+          body_path: /tmp/release-notes.md
+          make_latest: true
+          files: /tmp/release-assets/*

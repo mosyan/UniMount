@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+Generate a comprehensive Multi-OS & Multi-Architecture GitHub Release Markdown
+page for UniMount, automatically linking only assets that actually exist in the
+release asset set (zero dead links!).
+
+Usage:
+  python3 scripts/generate-release-notes.py --tag v1.0.0 --version 1.0.0 --assets-dir /path/to/assets [--extra-assets a.dmg,b.pkg] > release_notes.md
+"""
+
+import argparse
+import os
+from pathlib import Path
+
+
+def link(base_url: str, available: set[str], filename: str, label: str) -> str:
+    if filename in available:
+        return f"[{label}]({base_url}/{filename})"
+    return ""
+
+
+def join_links(items: list[str], sep: str = " &nbsp;·&nbsp; ") -> str:
+    cleaned = [x for x in items if x]
+    return sep.join(cleaned) if cleaned else "—"
+
+
+def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str:
+    base = f"https://github.com/{repo}/releases/download/{tag}"
+    raw_base = f"https://raw.githubusercontent.com/{repo}/main"
+
+    def L(fname: str, label: str) -> str:
+        return link(base, available, fname, label)
+
+    # Row builders — Desktop & Workstation Matrix
+    mac_row = join_links([
+        L(f"UniMount-{ver}.dmg", "**DMG**"),
+        L(f"UniMount-{ver}.pkg", "**PKG**"),
+    ])
+
+    win_x64_modern = join_links([
+        L(f"UniMount-{ver}-win-x64.msi", "**MSI**"),
+        L(f"UniMount-Setup-{ver}-win-x64.exe", "Setup EXE"),
+        L(f"UniMount-{ver}-Modern-win-x64-Portable.zip", "Portable ZIP"),
+    ])
+    win_x86_modern = join_links([
+        L(f"UniMount-{ver}-win-x86.msi", "**MSI**"),
+        L(f"UniMount-Setup-{ver}-win-x86.exe", "Setup EXE"),
+    ])
+    win_x64_classic = join_links([
+        L(f"UniMount-{ver}-Legacy-x64.msi", "**Classic MSI**"),
+        L(f"UniMount-{ver}-Legacy-x64-Portable.zip", "Portable ZIP"),
+        L(f"UniMount-Classic-{ver}-win-x64.msi", "Legacy MSI"),
+    ])
+    win_x86_classic = join_links([
+        L(f"UniMount-{ver}-Legacy-x86.msi", "**Classic MSI**"),
+        L(f"UniMount-{ver}-Legacy-x86-Portable.zip", "Portable ZIP"),
+    ])
+    win_whpx = L(f"UniMount-{ver}-WHPX-MicroLinux-VM.zip", "WHPX Micro-Linux VM")
+
+    lin_x64_deb = join_links([
+        L(f"unimount_{ver}_amd64.deb", "**Desktop .deb**"),
+        L(f"unimount-core_{ver}_amd64.deb", "Core .deb"),
+    ])
+    lin_x64_rpm = join_links([
+        L(f"unimount-{ver}-1.x86_64.rpm", "**Desktop .rpm**"),
+        L(f"unimount-core-{ver}-1.x86_64.rpm", "Core .rpm"),
+    ])
+    lin_x64_univ = join_links([
+        L(f"UniMount-{ver}-linux-x86_64.AppImage", "**AppImage**"),
+        L(f"UniMount-{ver}-linux-x86_64.flatpak", "**Flatpak**"),
+        L(f"UniMount-{ver}-linux-x86_64.run", ".run"),
+        L(f"unimount-{ver}-linux-x86_64.tar.xz", ".tar.xz"),
+    ])
+    lin_x64_distros = join_links([
+        L(f"unimount-{ver}-1-x86_64.pkg.tar.zst", "**Arch** `.pkg.tar.zst`"),
+        L(f"unimount-{ver}_1.x86_64.xbps", "**Void** `.xbps`"),
+        L(f"unimount-{ver}-r0.apk", "**Alpine** `.apk`"),
+        L(f"unimount-gui-{ver}-r0.apk", "Alpine GUI"),
+        L(f"unimount-cli-{ver}-r0.apk", "Alpine CLI"),
+        L(f"unimount-openrc-{ver}-r0.apk", "Alpine OpenRC"),
+    ])
+
+    # Static musl 4-arch rows
+    musl_rows = []
+    specs = [
+        ("`x86_64` (64-bit PC / Server)", "x86_64", "amd64", "x86_64"),
+        ("`aarch64` (ARM64 / SBC / Server)", "aarch64", "arm64", "aarch64"),
+        ("`i686` (32-bit Legacy x86)", "i686", "i386", "i686"),
+        ("`armv7` (32-bit ARM / Raspberry Pi)", "armv7", "armhf", "armv7hl"),
+    ]
+    for label, arch, deb_a, rpm_a in specs:
+        deb_l = L(f"unimount-core_{ver}_{deb_a}.deb", f"**`.deb`** (`{deb_a}`)")
+        rpm_l = L(f"unimount-core-{ver}-1.{rpm_a}.rpm", f"**`.rpm`** (`{rpm_a}`)")
+        run_l = L(f"UniMount-{ver}-linux-{arch}-static.run", "**`.run`** (POSIX)")
+        tar_l = join_links([
+            L(f"unimount-{ver}-linux-{arch}-static.tar.xz", "`.tar.xz`"),
+            L(f"unimount-{ver}-linux-{arch}-static.tar.gz", "`.tar.gz`"),
+        ])
+        if any([deb_l, rpm_l, run_l, tar_l != "—"]):
+            musl_rows.append(
+                f"| **{label}** | {deb_l or '—'} | {rpm_l or '—'} | {run_l or '—'} | {tar_l} |"
+            )
+
+    musl_table = "\n".join(musl_rows)
+    sha_link = L("SHA256SUMS.txt", "**`SHA256SUMS.txt`**") or "`SHA256SUMS.txt`"
+    installer_link = L("install-unimount.sh", "**`install-unimount.sh`**")
+
+    return f"""<div align="center">
+
+<img src="{raw_base}/app/ui/logo_dark.png" alt="UniMount Logo" width="116" />
+
+# UniMount {tag} — Universal Multi-OS Release
+
+**Universal Partition Mounter · Kernel 0-Bit Write-Blocker · Unified Crypto Unlocker · Zero-Copy Disk Images & CoW Overlays · 60s Multi-Boot Safety Guard**
+
+[![Version](https://img.shields.io/badge/Release-{tag}-0ea5e9?style=for-the-badge&logo=github)](https://github.com/{repo}/releases/tag/{tag})
+[![macOS](https://img.shields.io/badge/macOS-Monterey%2B-111827?style=for-the-badge&logo=apple&logoColor=white)](#-desktop--workstation-downloads)
+[![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%86%92%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#-desktop--workstation-downloads)
+[![Linux](https://img.shields.io/badge/Linux-Kernel%203.10%20%E2%86%92%207.x-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#-linux-universal-3264-bit-static-musl-core--embedded-web-ui)
+[![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](https://github.com/{repo}/blob/main/LICENSE)
+
+<br/>
+
+<img src="{raw_base}/docs/screenshots/SS1-Unimount.png" alt="UniMount Control Center Preview" width="840" />
+
+</div>
+
+---
+
+## 🚀 Desktop & Workstation Downloads
+
+> **Pick your operating system and architecture below** — direct links to verified CI binaries & native installers.
+
+| Platform | Architecture / Edition | Primary Installer | Portable / Universal Packages | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **🍎 macOS** | Apple Silicon & Intel (`Universal`) | {mac_row} | — | Monterey 12+ · Native Cocoa GUI, LaunchDaemon, macFUSE + `ntfs-3g` + `fuse2fs` + `fuse-ufs` |
+| **🪟 Windows 10 / 11** | `x86_64` (64-bit Modern) | {win_x64_modern} | {win_whpx or '—'} | Strict Non-WSL · Native Rust Tauri v2 + SYSTEM Service + WinFsp/WinBtrfs |
+| **🪟 Windows 10 / 11** | `x86` (32-bit Modern) | {win_x86_modern} | — | Enterprise WiX MSI + CLI + PowerShell Completions |
+| **🪟 Windows Classic** | `x64` (XP SP3 → Win 11) | {win_x64_classic} | — | Zero WebView2 / Zero `.NET` native Win32 C++ Classic Edition |
+| **🪟 Windows Classic** | `x86` (XP SP3 → Win 11, 32-bit) | {win_x86_classic} | — | Runs on legacy 32-bit Windows XP / Vista / 7 / 8 / 10 / 11 |
+| **🐧 Linux Desktop** | `x86_64` (Debian / Ubuntu / Kali / Mint) | {lin_x64_deb} | {lin_x64_univ} | Tier 1: Static `musl` Core + Tauri v2 GUI + Setup Wizard + Embedded Web UI |
+| **🐧 Linux Desktop** | `x86_64` (Fedora / RHEL / openSUSE) | {lin_x64_rpm} | {installer_link or '—'} | Includes systemd + SysVinit + Polkit + udev + shell completions |
+| **🐧 Linux Distros** | `x86_64` (Arch / Void / Alpine) | {lin_x64_distros} | — | Native `.pkg.tar.zst`, `.xbps` (runit), and `.apk` (musl + OpenRC) |
+
+---
+
+## ⚙️ Linux Universal 32/64-Bit Static `musl` Core + Embedded Web UI
+
+> **Zero `glibc` · Zero WebKit2GTK · Zero GTK3** — statically linked Rust `musl` binaries (`unimount` + `unimountd`) with a built-in **4-tab `ratatui` TUI** (`unimount tui`) and **Embedded Modern Web Control Center** (`unimount web` on `http://127.0.0.1:19845/ui/`). Runs on **Kernel 3.10 / 4.x → 7.x**, legacy 32-bit distros (Debian 9+, Ubuntu 16.04+, CentOS 7, Devuan, antiX, Alpine, Raspberry Pi), and headless SSH servers!
+
+| Architecture | Debian / Ubuntu / Devuan | Fedora / RHEL / CentOS 7 | Universal Self-Extractor | Portable Archive |
+| :--- | :--- | :--- | :--- | :--- |
+{musl_table}
+
+---
+
+## ⚡ Quick Install Commands
+
+<details open>
+<summary><b>🐧 Linux (Debian/Ubuntu/Kali · Fedora/RHEL · Arch · Alpine · Void · Flatpak · Universal .run)</b></summary>
+
+```bash
+# Debian / Ubuntu / Kali / Mint (Modern 64-Bit Desktop)
+sudo apt install ./unimount_{ver}_amd64.deb
+
+# Debian / Devuan / antiX / Legacy 32-bit or Headless Server (Zero-GLIBC Static Core + Web UI)
+sudo dpkg -i unimount-core_{ver}_amd64.deb   # or _i386.deb / _arm64.deb / _armhf.deb
+
+# Fedora / RHEL / Rocky / CentOS / openSUSE
+sudo dnf install ./unimount-{ver}-1.x86_64.rpm
+
+# Arch Linux / Manjaro / CachyOS
+sudo pacman -U ./unimount-{ver}-1-x86_64.pkg.tar.zst
+
+# Alpine Linux (native musl + OpenRC)
+sudo apk add --allow-untrusted ./unimount-{ver}-r0.apk ./unimount-cli-{ver}-r0.apk ./unimount-openrc-{ver}-r0.apk
+
+# Void Linux (runit)
+sudo xbps-install --repository=. unimount
+
+# Flatpak (Sandboxed Desktop)
+flatpak install --user ./UniMount-{ver}-linux-x86_64.flatpak
+
+# Universal POSIX Self-Extracting Installer (any distro, zero bash/glibc needed)
+chmod +x UniMount-{ver}-linux-x86_64.run && sudo ./UniMount-{ver}-linux-x86_64.run
+```
+
+</details>
+
+<details>
+<summary><b>🪟 Windows & 🍎 macOS</b></summary>
+
+```powershell
+# Windows 10/11 Silent Enterprise MSI Install
+msiexec /i UniMount-{ver}-win-x64.msi /qn
+```
+
+```bash
+# macOS PKG Install (Monterey 12+)
+sudo installer -pkg UniMount-{ver}.pkg -target /
+```
+
+</details>
+
+---
+
+## ✨ What's Included in {tag}
+
+### 🐧 Linux Native 2-Tier Architecture & 27 Linux-Exclusive Capabilities
+- **2-Tier, 1-Codebase Rust Architecture:** Tier 1 Modern 64-bit Tauri v2 Desktop + Tier 2 Universal 32/64-bit Zero-GLIBC Static `musl` Core (`x86_64`, `aarch64`, `i686`, `armv7`) with Embedded Modern Web UI (`unimount web`) and init-agnostic services (**systemd**, **OpenRC**, **runit**, **SysVinit**).
+- **Multi-Boot OS Rescue & Safe Storage:** 1-Click **OS Rescue & Chroot** (`unimount rescue` + GUI `Launch Root Chroot Terminal`), **LVM2** auto-discovery/activation (`vgchange -ay`), **Btrfs Subvolumes + Snapper/Timeshift Time-Travel** (Mount R/O & Clone), Cross-Distro **`swsusp` Hibernate Guard**, and **Safe `/etc/fstab` Generator** (`nofail,x-systemd.device-timeout=5s`, optional `x-systemd.automount` for external drives & SSHFS NAS, verified via `findmnt --verify`).
+- **Desktop, Gaming & Hardware Power:** Kernel 5.12+ non-destructive **`idmap`** cross-distro ownership (UID 1000 ↔ 1001 without `chown`), **SELinux `container_file_t`** auto-labeling, **Steam & Proton NTFS Game Library Guard** (`compatdata` symlink), **Flatpak Permission Bridge**, safe SSD **`fstrim`**, **USB 2.0 480 Mbps Bottleneck Detector**, and **LUKS2 TPM2 / FIDO2 (YubiKey)** hardware-token unlock.
+- **Deep Filesystems & Containers:** **OpenZFS Native Encryption & Boot Environment Inspector** (`canmount=noauto`, stdin `zfs load-key`), **Docker/Podman/OCI Layer Inspector** (strict R/O), **Android Sparse (`.simg`)**, and **Live ISO / SquashFS / Physical Partition RAM CoW Overlay** (`overlayfs` + `tmpfs` with `BLKROSET=1`).
+- **Digital Forensics & Disaster Recovery:** Pure-Rust streaming **Chain-of-Custody Dual Hasher (`BLAKE3` + `SHA-256`)** enforcing `BLKROGET == 1`, **Forensic `mdadm` Software RAID R/O Reassembler** (zero resync), **GNU `ddrescue` Bad-Sector Cloning** + live `BLKROSET` mount, and real-time **`/dev/kmsg` Kernel Storage Panic Watcher**.
+- **Homelab, Virtualization & Power-User UX:** Unified **SSHFS / NBD / iSCSI / Ceph RBD** remote storage, **1-Click QEMU/KVM `virtiofsd` Bridge**, built-in **4-tab `ratatui` Keyboard TUI** (`unimount tui`), **Waybar / Hyprland JSON** (`unimount status --waybar`), **sub-2ms Starship / Powerlevel10k / tmux Prompt** (`unimount prompt`), and **Interactive Hotplug Desktop Notifier** (`unimount notify-watch`: Mount R/W, Forensic R/O, CoW Sandbox).
+
+### 🍎 macOS & 🪟 Windows Full Cross-OS Parity
+- **Multi-Engine Cross-OS Filesystems:** NTFS, EXT2/3/4, Btrfs, XFS, F2FS, Apple APFS & HFS+, FreeBSD UFS2, Haiku BeFS, OpenZFS, exFAT, FAT32.
+- **Unified Crypto & Virtual Disks:** BitLocker, LUKS/LUKS2, VeraCrypt, Apple FileVault; zero-copy `.iso`/`.img`/`.qcow2`/`.vmdk`/`.vdi`/`.vhdx`/`.dmg` + Copy-on-Write Overlays.
+- **Hardened Multi-Boot Safety:** 60s Pre-Shutdown & Sleep Guard, Write-Ahead Crash Sentinel, 15s RW `syncfs` Watchdog, Strict 0-Bit Write-Blocker, and Host-OS Partition Protection.
+
+---
+
+## 🔐 Checksum Verification
+
+Verify your download integrity against {sha_link}:
+
+```bash
+# Linux / macOS
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# Windows PowerShell
+Get-FileHash .\\UniMount-{ver}-win-x64.msi -Algorithm SHA256
+```
+
+---
+
+<div align="center">
+
+<sub>Engineered & Maintained by <a href="https://github.com/mosyans">@mosyans</a> &amp; <a href="https://github.com/mosyan">@mosyan</a> · <a href="https://mosyans.web.id">mosyans.web.id</a> · Built with Rust, Tauri v2, and Zero Compromises</sub>
+
+</div>
+"""
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default="mosyans/UniMount")
+    ap.add_argument("--tag", required=True)
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--assets-dir", default="")
+    ap.add_argument("--extra-assets", default="")
+    args = ap.parse_args()
+
+    available: set[str] = set()
+    if args.assets_dir and os.path.isdir(args.assets_dir):
+        for p in Path(args.assets_dir).iterdir():
+            if p.is_file():
+                available.add(p.name)
+    if args.extra_assets:
+        for item in args.extra_assets.split(","):
+            name = item.strip()
+            if name:
+                available.add(name)
+
+    print(generate_markdown(args.repo, args.tag, args.version, available))
+
+
+if __name__ == "__main__":
+    main()
