@@ -291,10 +291,19 @@ jobs:
             -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.msi' -o -name '*.zip' \
             -o -name '*.dmg' -o -name '*.pkg' -o -name 'install-unimount.sh' \
           \) -exec cp -f {} /tmp/release-assets/ \;
-          # Rename generic UniMount-Setup.exe if present
+          # Rename generic UniMount-Setup.exe if present (both x64 and x86)
           if [ -f /tmp/raw-artifacts/release-windows-modern-x64/UniMount-Setup.exe ]; then
             cp -f /tmp/raw-artifacts/release-windows-modern-x64/UniMount-Setup.exe "/tmp/release-assets/UniMount-Setup-${VER}-win-x64.exe"
           fi
+          if [ -f /tmp/raw-artifacts/release-windows-modern-x86/UniMount-Setup.exe ]; then
+            cp -f /tmp/raw-artifacts/release-windows-modern-x86/UniMount-Setup.exe "/tmp/release-assets/UniMount-Setup-${VER}-win-x86.exe"
+          fi
+          # Preserve existing macOS (.dmg/.pkg) and extra Windows zip bundles from the current tag if not rebuilt here
+          GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh release download "${TAG}" \
+            --repo "${{ github.repository }}" \
+            --dir /tmp/release-assets \
+            --skip-existing \
+            -p '*.dmg' -p '*.pkg' -p '*WHPX*.zip' -p '*Modern*Portable*.zip' || true
           (cd /tmp/release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
           python3 scripts/generate-release-notes.py \
             --repo "${{ github.repository }}" \
