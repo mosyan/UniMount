@@ -16,7 +16,7 @@ if command -v abuild >/dev/null 2>&1; then
   if [[ "${CI:-}" == "true" || "${ABUILD_NO_DEPS:-0}" == "1" ]]; then
     ABUILD_FLAGS="-d"
   fi
-  (cd "${WORK}" && (ls ~/.abuild/*.rsa.pub ~/.config/abuild/*.rsa.pub >/dev/null 2>&1 || abuild-keygen -a -n) && UNIMOUNT_REPO_ROOT="${REPO_ROOT}" REPODEST="${OUT_DIR}" abuild ${ABUILD_FLAGS})
+  (cd "${WORK}" && (find "${HOME}" -maxdepth 3 -name '*.rsa.pub' 2>/dev/null | grep -q . || abuild-keygen -a -n) && UNIMOUNT_REPO_ROOT="${REPO_ROOT}" REPODEST="${OUT_DIR}" abuild ${ABUILD_FLAGS})
   echo "[ALPINE] Built .apk packages in ${OUT_DIR}"
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker run --rm -v "${REPO_ROOT}:/src" alpine:latest sh -c "
