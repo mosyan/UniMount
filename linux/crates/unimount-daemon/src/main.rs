@@ -9,6 +9,7 @@
 mod http_api;
 mod power_guard;
 mod watchdog;
+mod web_ui;
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,26 +18,38 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unimount_core::config::{atomic_write, daemon_pid_path, load_config};
 use unimount_core::dispatcher::build_status_snapshot;
-use unimount_core::logging::log;
+use unimount_core::logging::{log, runtime_dir};
 use unimount_core::mount::{
     mount_all_managed, recover_from_unclean_shutdown, unmount_all_managed,
 };
 use unimount_core::security::{clear_api_token, generate_and_store_api_token, is_root};
 
+fn daemon_meta_path() -> std::path::PathBuf {
+    runtime_dir().join("daemon.meta")
+}
+
+/// Write strict single-line `<pid>\n` to `unimountd.pid` (required by OpenRC/SysVinit `start-stop-daemon`),
+/// and store extended metadata (`mode`, `started_epoch`) in separate `daemon.meta`.
 fn write_pid_file() {
+    let pid = std::process::id();
+    let _ = atomic_write(&daemon_pid_path(), &format!("{}\n", pid));
     let epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mode = if is_root() { "root" } else { "user" };
-    let content = format!("{}\n{}\n{}\n", std::process::id(), mode, epoch);
-    let _ = atomic_write(&daemon_pid_path(), &content);
+    let meta = format!("pid={}\nmode={}\nstarted_epoch={}\n", pid, mode, epoch);
+    let _ = atomic_write(&daemon_meta_path(), &meta);
 }
 
 fn remove_pid_file() {
     let p = daemon_pid_path();
     if p.exists() {
         let _ = fs::remove_file(p);
+    }
+    let m = daemon_meta_path();
+    if m.exists() {
+        let _ = fs::remove_file(m);
     }
 }
 
@@ -82,16 +95,9 @@ fn run_daemon() {
         eprintln!("unimountd error: {}", e);
     }
 
-    // 5. Graceful teardown on shutdown
-    let cfg = load_config();
-    if is_root() && cfg.global_settings.safe_unmount_on_shutdown {
-        log("INFO", "[DAEMON] Executing Safe Shutdown Unmount Guard...");
-        let res = unmount_all_managed(true);
-        log(
-            "INFO",
-            &format!("[DAEMON] {}", res["message"].as_str().unwrap_or("Done.")),
-        );
-    }
+    // 5. Graceful teardown on shutdown (idempotent via AtomicBool guard)
+    power_guard::execute_shutdown_unmount_once();
+    power_guard::cleanup_power_guard_children();
 
     clear_api_token();
     remove_pid_file();

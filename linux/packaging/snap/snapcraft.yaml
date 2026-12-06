@@ -1,12 +1,12 @@
 name: unimount
-base: core24
+base: core22
 version: '1.0.0'
 summary: Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine
 description: |
   Native Rust universal partition mounter, kernel BLKROSET 0-bit write-blocker,
   unified dm-crypt unlocker (LUKS2, BitLocker, VeraCrypt, FileVault), zero-copy
-  Loop/QEMU-NBD disk image & CoW overlay engine, and 60s pre-shutdown multi-boot
-  protection daemon for Linux.
+  Loop/QEMU-NBD disk image & CoW overlay engine, Embedded Modern Web Control
+  Center, and 60s pre-shutdown multi-boot protection daemon for Linux.
 grade: stable
 # Classic confinement is required for system disk utilities accessing /dev, mount(),
 # BLKROSET ioctl, cryptsetup dm-crypt, losetup, and qemu-nbd directly on the host.
@@ -15,11 +15,17 @@ confinement: classic
 apps:
   unimount:
     command: usr/bin/unimount
+  unimount-webui:
+    command: usr/bin/unimount-webui
   unimount-gui:
     command: usr/bin/unimount-gui
     desktop: usr/share/applications/com.mosyans.UniMount.desktop
+    environment:
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:$SNAP/usr/lib:$LD_LIBRARY_PATH"
   unimount-setup:
     command: usr/bin/unimount-setup
+    environment:
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:$SNAP/usr/lib:$LD_LIBRARY_PATH"
   unimountd:
     command: usr/bin/unimountd --daemon
     daemon: simple
@@ -30,9 +36,14 @@ parts:
   unimount:
     plugin: dump
     source: .
+    stage-packages:
+      - libwebkit2gtk-4.1-0
+      - libgtk-3-0
+      - libayatana-appindicator3-1
     organize:
       bin/unimount: usr/bin/unimount
       bin/unimountd: usr/bin/unimountd
+      bin/unimount-webui: usr/bin/unimount-webui
       bin/unimount-gui: usr/bin/unimount-gui
       bin/unimount-setup: usr/bin/unimount-setup
       share/desktop/com.mosyans.UniMount.desktop: usr/share/applications/com.mosyans.UniMount.desktop

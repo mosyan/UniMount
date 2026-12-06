@@ -93,11 +93,18 @@ fn load_config_unlocked() -> UniMountConfig {
     }
 }
 
+#[cfg(test)]
+pub(crate) static TEST_ENV_MUTEX: Mutex<()> = Mutex::new(());
+
 fn save_config_unlocked(cfg: &UniMountConfig) -> Result<(), String> {
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     let sys = system_config_path();
+    if crate::security::is_root() {
+        atomic_write(&sys, &json).map_err(|e| format!("Failed saving system config: {}", e))?;
+        log("INFO", "UniMount configuration saved.");
+        return Ok(());
+    }
     if atomic_write(&sys, &json).is_ok() {
-        let _ = atomic_write(&user_config_path(), &json);
         log("INFO", "UniMount configuration saved.");
         return Ok(());
     }
@@ -296,6 +303,7 @@ mod tests {
 
     #[test]
     fn test_config_roundtrip_and_recent_images() {
+        let _env_guard = crate::config::TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         std::env::set_var("UNIMOUNT_DATA_DIR", dir.path());
         std::env::set_var("UNIMOUNT_USER_DATA_DIR", dir.path().join("user"));

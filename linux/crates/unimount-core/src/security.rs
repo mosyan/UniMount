@@ -45,10 +45,30 @@ pub fn csprng_fill(buf: &mut [u8]) {
     }
 }
 
+/// Resolve authorized GID for `/run/unimount/api.token` and `unimountd.sock`.
+/// Prefers the dedicated `unimount` system group if present, else the primary desktop user's GID (>= 1000).
+pub fn resolve_authorized_gid() -> Option<u32> {
+    if let Ok(group_txt) = fs::read_to_string("/etc/group") {
+        for line in group_txt.lines() {
+            let parts: Vec<&str> = line.split(':').collect();
+            if parts.len() >= 3 && parts[0] == "unimount" {
+                if let Ok(gid) = parts[2].parse::<u32>() {
+                    return Some(gid);
+                }
+            }
+        }
+    }
+    let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
+    if desktop_uid >= 1000 {
+        Some(desktop_gid)
+    } else {
+        None
+    }
+}
+
 /// Generate a fresh 256-bit random hex token and persist it to `/run/unimount/api.token`.
-/// Uses `0o644` inside `/run/unimount` (`0o755`) so local desktop users running `unimount-gui`
-/// or `unimount` CLI can authenticate to `unimountd`, while remote origins are blocked by
-/// loopback bind + `Host`/`Origin` allowlist + `X-UniMount-Token`.
+/// Hardened to mode `0o640` owned by `root:<authorized_gid>` (or `0o600` if no human desktop user/group)
+/// so unprivileged service accounts (`nobody`, `www-data`, guest UIDs) cannot read the token.
 pub fn generate_and_store_api_token() -> String {
     let run_dir = runtime_dir();
     let _ = fs::create_dir_all(&run_dir);
@@ -65,13 +85,21 @@ pub fn generate_and_store_api_token() -> String {
         hex.push_str(&format!("{:02x}", b));
     }
     let tok_path = api_token_path();
-    // Mode 0o644 allows local desktop user CLI/GUI to read the per-boot local token;
-    // unprivileged users cannot modify it (root-owned) and browsers cannot read filesystem paths.
-    if let Err(e) = atomic_write_mode(&tok_path, &hex, 0o644) {
+    let auth_gid = resolve_authorized_gid();
+    let mode = if auth_gid.is_some() { 0o640 } else { 0o600 };
+    if let Err(e) = atomic_write_mode(&tok_path, &hex, mode) {
         log(
             "ERROR",
             &format!("[SECURITY] Failed writing API token {}: {}", tok_path.display(), e),
         );
+    } else if is_root() {
+        if let Some(gid) = auth_gid {
+            if let Ok(cpath) = std::ffi::CString::new(tok_path.to_string_lossy().as_bytes()) {
+                unsafe {
+                    libc::chown(cpath.as_ptr(), 0, gid);
+                }
+            }
+        }
     }
     hex
 }
@@ -250,12 +278,61 @@ pub fn is_protected_linux_path(p: &Path) -> bool {
         return true;
     }
     const PROTECTED: &[&str] = &[
-        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/sbin",
-        "/sys", "/usr", "/var",
+        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root",
+        "/run", "/sbin", "/srv", "/sys", "/usr", "/var",
     ];
     PROTECTED
         .iter()
         .any(|&prefix| trimmed == prefix || trimmed.starts_with(&format!("{}/", prefix)))
+}
+
+/// Validate a caller-supplied output file path (e.g. `convert_image` destination).
+/// Prevents root arbitrary file overwrite attacks against system directories or symlinks.
+pub fn validate_user_output_path(p: &Path) -> Result<(), String> {
+    let raw = p.to_string_lossy();
+    if raw.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        return Err("Output path contains disallowed control characters.".to_string());
+    }
+    if !p.is_absolute() {
+        return Err("Output path must be an absolute path.".to_string());
+    }
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Output path cannot contain '..' traversal.".to_string());
+    }
+    if is_protected_linux_path(p) {
+        return Err(format!(
+            "SECURITY BLOCK: Refused writing output into protected system path: {}",
+            p.display()
+        ));
+    }
+    if let Ok(meta) = p.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            return Err("SECURITY BLOCK: Refused overwriting symlink output target.".to_string());
+        }
+    }
+    if let Some(parent) = p.parent() {
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            if is_protected_linux_path(&canon_parent) {
+                return Err(format!(
+                    "SECURITY BLOCK: Canonical parent '{}' resolves to protected system path.",
+                    canon_parent.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify an administrative script path is absolute, root-owned, and not group/world writable.
+pub fn is_trusted_root_script(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if !p.is_absolute() || !p.is_file() {
+        return false;
+    }
+    let Ok(meta) = fs::metadata(p) else {
+        return false;
+    };
+    meta.uid() == 0 && (meta.mode() & 0o022) == 0
 }
 
 /// Validate user-supplied Symlink Pin target path.
@@ -364,5 +441,27 @@ mod tests {
             "111111-222222-333333-444444-555555-666666-777777-888888"
         ));
         assert!(!validate_recovery_key("1234; rm -rf /"));
+    }
+
+    #[test]
+    fn test_validate_user_output_path_and_trusted_script() {
+        assert!(validate_user_output_path(Path::new("/etc/cron.d/pwn")).is_err());
+        assert!(validate_user_output_path(Path::new("/opt/evil.img")).is_err());
+        assert!(validate_user_output_path(Path::new("relative/out.qcow2")).is_err());
+        assert!(validate_user_output_path(Path::new("/tmp/../etc/passwd")).is_err());
+        let dir = tempdir().unwrap();
+        let good = dir.path().join("converted.qcow2");
+        assert!(validate_user_output_path(&good).is_ok());
+
+        let sym = dir.path().join("link.qcow2");
+        let _ = std::os::unix::fs::symlink("/etc/passwd", &sym);
+        assert!(validate_user_output_path(&sym).is_err());
+
+        // Relative or non-root temp scripts must never be trusted as root setup scripts
+        assert!(!is_trusted_root_script(Path::new("linux/packaging/install-deps.sh")));
+        let tmp_script = dir.path().join("fake.sh");
+        let _ = fs::write(&tmp_script, "#!/bin/sh\n");
+        let _ = fs::set_permissions(&tmp_script, fs::Permissions::from_mode(0o777));
+        assert!(!is_trusted_root_script(&tmp_script));
     }
 }

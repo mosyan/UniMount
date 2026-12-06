@@ -1,5 +1,6 @@
 const API_URL = window.location.protocol.startsWith('http') ? '/api' : 'http://127.0.0.1:19845/api';
 const IS_TAURI = Boolean(window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function');
+const IS_WEB_UI = !IS_TAURI && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
 let currentState = null;
 let currentTabId = 'disks';
 let _lastSeenEventId = null;
@@ -14,8 +15,8 @@ function getPlatform(data) {
   if (st && st.platform === 'windows') return 'windows';
   if (st && st.platform === 'linux') return 'linux';
   if (st && st.platform === 'macos') return 'macos';
-  if (IS_TAURI && /Windows/i.test(navigator.userAgent || '')) return 'windows';
-  if (IS_TAURI && /Linux/i.test(navigator.userAgent || '')) return 'linux';
+  if ((IS_TAURI || IS_WEB_UI) && /Windows/i.test(navigator.userAgent || '')) return 'windows';
+  if ((IS_TAURI || IS_WEB_UI) && /Linux/i.test(navigator.userAgent || '')) return 'linux';
   return 'macos';
 }
 
@@ -198,6 +199,22 @@ async function callApi(action, payload = {}) {
       return { success: false, message: String(e) };
     }
   }
+  if (IS_WEB_UI) {
+    try {
+      const resp = await fetch(API_URL, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...payload })
+      });
+      if (resp.status === 401) {
+        return { success: false, message: 'Session expired. Re-open via `unimount web`.' };
+      }
+      return await resp.json();
+    } catch (e) {
+      return { success: false, message: String(e) };
+    }
+  }
   return new Promise((resolve) => {
     const reqId = Date.now() + Math.floor(Math.random() * 1000);
     _pendingCallbacks[reqId] = resolve;
@@ -224,9 +241,24 @@ async function refreshStatus(forceEngines = false) {
         });
         if (data && data.success) {
           window.__UNIMOUNT_RECEIVE_STATE__(data);
+        } else if (data && data.message) {
+          showToast(data.message, 6000);
         }
       } catch (e) {
         console.error('UniMount Tauri status refresh failed:', e);
+      }
+      return;
+    }
+    if (IS_WEB_UI) {
+      try {
+        const data = await callApi('status', forceEngines ? { refresh_engines: true } : {});
+        if (data && data.success) {
+          window.__UNIMOUNT_RECEIVE_STATE__(data);
+        } else if (data && data.message) {
+          showToast(data.message, 6000);
+        }
+      } catch (e) {
+        console.error('UniMount Web UI status refresh failed:', e);
       }
       return;
     }
@@ -979,10 +1011,10 @@ function renderRules(data) {
             </div>
             <div class="linux-inline-controls">
               <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-                <input type="checkbox" id="fsck_${uidEsc}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck
+                <input type="checkbox" id="fsck_${uidEsc}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck (EXT)
               </label>
-              <input type="number" class="ui-input" id="uid_${uidEsc}" value="${r.linux_uid || 1000}" style="width:74px;" title="Linux UID">
-              <input type="number" class="ui-input" id="gid_${uidEsc}" value="${r.linux_gid || 1000}" style="width:74px;" title="Linux GID">
+              <input type="number" class="ui-input" id="uid_${uidEsc}" value="${escapeHtml(r.linux_uid ?? 0)}" min="0" style="width:74px;" title="Linux UID (0 = Auto)">
+              <input type="number" class="ui-input" id="gid_${uidEsc}" value="${escapeHtml(r.linux_gid ?? 0)}" min="0" style="width:74px;" title="Linux GID (0 = Auto)">
             </div>
           </div>
           ` : ''}
@@ -1261,6 +1293,8 @@ function renderGuardAndLogs(data) {
   if (hasStateChanged('guard', { g, isWin })) {
     document.getElementById('chkBootMount').checked = g.auto_mount_on_boot !== false;
     document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
+    const sleepEl = document.getElementById('chkSleepUnmount');
+    if (sleepEl) sleepEl.checked = Boolean(g.unmount_on_sleep);
     document.getElementById('chkAntiJunk').checked = isWin
       ? (g.anti_windows_junk !== false && g.anti_macos_junk !== false)
       : (g.anti_macos_junk !== false);
@@ -1311,7 +1345,9 @@ async function checkHealth(id, bsd) {
   showToast(`Inspecting filesystem health for ${devLabel}...`);
   const res = await callApi('health', { id });
   const isClean = Boolean(res.healthy || res.clean || res.status === 'clean');
-  const repairBtn = `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
+  const partObj = (currentState?.partitions || []).find(p => p.gpt_uuid === id || p.bsd_name === bsd);
+  const isHostOs = Boolean(partObj && partObj.is_host_os_drive);
+  const repairBtn = isHostOs ? '' : `<div style="margin-top:12px;display:flex;justify-content:flex-end;">
     <button class="btn btn-amber" onclick="repairDisk('${escapeJsAttr(id)}', '${escapeJsAttr(bsd)}')">${t('btn_repair_disk')}</button>
   </div>`;
 
@@ -1407,7 +1443,9 @@ async function openFinder(mp) {
     return;
   }
   const res = await callApi('open_finder', { mount_point: mp });
-  if (res && !res.success && res.message) {
+  if (res && res.delegated_to_client) {
+    showToast(`Mount point: ${res.mount_point || mp}`, 5000);
+  } else if (res && !res.success && res.message) {
     showToast(res.message);
   }
 }
@@ -1416,8 +1454,10 @@ async function savePartitionRule(gpt_uuid, filesystem) {
   const existingPart = (currentState?.partitions || []).find(p => p.gpt_uuid === gpt_uuid);
   const prev = (existingPart && existingPart.rule) || {};
   const modeVal = document.getElementById('mode_' + gpt_uuid).value;
-  const uidRaw = document.getElementById('uid_' + gpt_uuid) ? parseInt(document.getElementById('uid_' + gpt_uuid).value, 10) : 1000;
-  const gidRaw = document.getElementById('gid_' + gpt_uuid) ? parseInt(document.getElementById('gid_' + gpt_uuid).value, 10) : 1000;
+  const uidEl = document.getElementById('uid_' + gpt_uuid);
+  const gidEl = document.getElementById('gid_' + gpt_uuid);
+  const uidRaw = uidEl ? parseInt(uidEl.value, 10) : 0;
+  const gidRaw = gidEl ? parseInt(gidEl.value, 10) : 0;
 
   const rule = {
     ...prev,
@@ -1450,9 +1490,11 @@ async function savePartitionRule(gpt_uuid, filesystem) {
 
 async function saveGlobalToggles() {
   const antiJunk = document.getElementById('chkAntiJunk').checked;
+  const sleepEl = document.getElementById('chkSleepUnmount');
   const global_settings = {
     auto_mount_on_boot: document.getElementById('chkBootMount').checked,
     safe_unmount_on_shutdown: document.getElementById('chkShutdownUnmount').checked,
+    unmount_on_sleep: sleepEl ? sleepEl.checked : false,
     anti_macos_junk: antiJunk,
     anti_windows_junk: antiJunk,
     disable_spotlight_indexing: antiJunk
@@ -1571,6 +1613,10 @@ function openExternalUrl(url) {
     window.__TAURI__.core.invoke('open_external_url', { url }).catch(() => {});
     return;
   }
+  if (IS_WEB_UI) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
   document.title = 'OPEN_URL:' + url;
 }
 
@@ -1652,6 +1698,20 @@ async function pickImageFile() {
     } catch (e) {
       showToast('File dialog cancelled.');
     }
+    return;
+  }
+  if (IS_WEB_UI) {
+    const inp = document.getElementById('imagePathInput');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+    showToast(
+      currentLang === 'id'
+        ? 'Mode Web UI: Ketik atau tempel path lengkap file image (mis. /home/user/disk.iso).'
+        : 'Web UI mode: Enter or paste the full image file path (e.g. /home/user/disk.iso).',
+      4500
+    );
     return;
   }
   document.title = 'PICK_IMAGE_FILE';

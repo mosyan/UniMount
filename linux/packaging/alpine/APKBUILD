@@ -4,25 +4,40 @@ pkgver=1.0.0
 pkgrel=0
 pkgdesc="Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Crypto Unlocker & Disk Image Engine"
 url="https://github.com/mosyans/UniMount"
-arch="x86_64 aarch64"
+arch="x86_64 aarch64 x86 armv7"
 license="MIT"
-depends="fuse3 util-linux"
-makedepends="cargo rust pkgconf webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev"
-subpackages="$pkgname-openrc $pkgname-cli $pkgname-gui"
+depends="util-linux $pkgname-cli=$pkgver-r$pkgrel"
+makedepends="cargo rust pkgconf"
+subpackages="$pkgname-openrc $pkgname-cli"
+case "$CARCH" in
+	x86_64|aarch64)
+		makedepends="$makedepends webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev"
+		subpackages="$subpackages $pkgname-gui"
+		;;
+esac
 options="!check"
 
 build() {
 	cd "${UNIMOUNT_REPO_ROOT:-$startdir/../../..}/linux"
-	cargo build --release --workspace
+	case "$CARCH" in
+		x86_64|aarch64)
+			# Dynamic CRT required on Alpine musl when linking against system webkit2gtk-4.1 & gtk+3.0
+			RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --workspace
+			;;
+		*)
+			cargo build --release -p unimount-cli -p unimount-daemon
+			;;
+	esac
 }
 
 package() {
 	local root="${UNIMOUNT_REPO_ROOT:-$startdir/../../..}"
 	local bindir="${root}/linux/target/release"
 	install -Dm755 "${bindir}/unimountd" "${pkgdir}/usr/bin/unimountd"
+	install -Dm755 "${root}/linux/system/bin/unimount-webui" "${pkgdir}/usr/bin/unimount-webui"
 	install -Dm755 "${root}/linux/packaging/install-deps.sh" "${pkgdir}/usr/share/unimount/install-deps.sh"
 	install -Dm644 "${root}/linux/system/polkit/com.mosyans.unimount.policy" "${pkgdir}/usr/share/polkit-1/actions/com.mosyans.unimount.policy"
-	install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/etc/udev/rules.d/99-unimount.rules"
+	install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/usr/lib/udev/rules.d/99-unimount.rules"
 }
 
 openrc() {

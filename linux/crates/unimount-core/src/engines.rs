@@ -76,7 +76,7 @@ pub fn kernel_fs_available(fs_name: &str) -> bool {
     false
 }
 
-/// Detect the Linux init system (`systemd` | `openrc` | `runit` | `unknown`).
+/// Detect the Linux init system (`systemd` | `openrc` | `runit` | `sysvinit` | `unknown`).
 pub fn detect_init_system() -> &'static str {
     if Path::new("/run/systemd/system").is_dir() {
         "systemd"
@@ -84,6 +84,12 @@ pub fn detect_init_system() -> &'static str {
         "openrc"
     } else if Path::new("/run/runit").is_dir() || find_binary("sv").is_some() {
         "runit"
+    } else if Path::new("/etc/init.d").is_dir()
+        && (find_binary("update-rc.d").is_some()
+            || find_binary("chkconfig").is_some()
+            || find_binary("service").is_some())
+    {
+        "sysvinit"
     } else {
         "unknown"
     }
@@ -112,24 +118,29 @@ pub fn detect_daemon_status() -> Value {
     let systemd_installed = Path::new("/etc/systemd/system/unimountd.service").exists()
         || Path::new("/usr/lib/systemd/system/unimountd.service").exists()
         || Path::new("/lib/systemd/system/unimountd.service").exists();
-    let openrc_installed = Path::new("/etc/init.d/unimountd").exists();
+    let openrc_installed = Path::new("/etc/init.d/unimountd").exists() && init == "openrc";
+    let sysvinit_installed = Path::new("/etc/init.d/unimountd").exists() && init != "openrc";
     let runit_installed = Path::new("/etc/sv/unimountd/run").exists();
-    let service_installed = systemd_installed || openrc_installed || runit_installed;
+    let service_installed = systemd_installed || openrc_installed || sysvinit_installed || runit_installed;
 
     let mut running = false;
     let mut running_as_root = crate::security::is_root();
     let pid_path = crate::config::daemon_pid_path();
     if let Ok(raw) = fs::read_to_string(&pid_path) {
-        let mut lines = raw.lines();
-        if let Some(pid_str) = lines.next() {
+        if let Some(pid_str) = raw.lines().next() {
             if let Ok(pid) = pid_str.trim().parse::<i32>() {
                 if pid > 1 {
                     let alive = unsafe { libc::kill(pid, 0) == 0 }
                         || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
                     if alive {
                         running = true;
-                        if let Some(mode) = lines.next() {
-                            running_as_root = mode.trim() == "root" || mode.trim() == "system";
+                        let meta_path = crate::logging::runtime_dir().join("daemon.meta");
+                        if let Ok(meta) = fs::read_to_string(meta_path) {
+                            for line in meta.lines() {
+                                if let Some(m) = line.strip_prefix("mode=") {
+                                    running_as_root = m.trim() == "root" || m.trim() == "system";
+                                }
+                            }
                         }
                     }
                 }
@@ -151,6 +162,7 @@ pub fn detect_daemon_status() -> Value {
         "init_system": init,
         "systemd_installed": systemd_installed,
         "openrc_installed": openrc_installed,
+        "sysvinit_installed": sysvinit_installed,
         "runit_installed": runit_installed,
         "plist_installed": service_installed,
         "service_installed": service_installed,

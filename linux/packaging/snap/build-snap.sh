@@ -16,6 +16,7 @@ cp "${LINUX_DIR}/packaging/snap/snapcraft.yaml" "${WORK}/snap/snapcraft.yaml"
 sed -i "s|^version:.*|version: '${VERSION}'|" "${WORK}/snap/snapcraft.yaml"
 install -m755 "${BIN_DIR}/unimount" "${WORK}/bin/unimount"
 install -m755 "${BIN_DIR}/unimountd" "${WORK}/bin/unimountd"
+install -m755 "${LINUX_DIR}/system/bin/unimount-webui" "${WORK}/bin/unimount-webui"
 [[ -f "${BIN_DIR}/unimount-gui" ]] && install -m755 "${BIN_DIR}/unimount-gui" "${WORK}/bin/unimount-gui"
 [[ -f "${BIN_DIR}/unimount-setup" ]] && install -m755 "${BIN_DIR}/unimount-setup" "${WORK}/bin/unimount-setup"
 install -m644 "${LINUX_DIR}/system/desktop/com.mosyans.UniMount.desktop" "${WORK}/share/desktop/com.mosyans.UniMount.desktop"
@@ -27,6 +28,6 @@ if ! command -v snapcraft >/dev/null 2>&1; then
   exit 1
 fi
 
-(cd "${WORK}" && snapcraft pack --destructive-mode)
+(cd "${WORK}" && snapcraft --destructive-mode)
 mv "${WORK}"/*.snap "${OUT_DIR}/unimount_${VERSION}_${ARCH}.snap"
 echo "[SNAP] Built ${OUT_DIR}/unimount_${VERSION}_${ARCH}.snap"

@@ -7,8 +7,15 @@ use crate::models::BenchmarkResult;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::Instant;
+
+fn drop_page_cache(f: &File) {
+    unsafe {
+        libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+    }
+}
 
 const RW_BENCH_BYTES: usize = 64 * 1024 * 1024; // 64 MB
 const RO_BENCH_BYTES: usize = 16 * 1024 * 1024; // 16 MB
@@ -34,7 +41,7 @@ pub fn benchmark_partition(id: &str) -> Value {
 
     let tmp_path = Path::new(&part.mount_point).join(format!(".unimount_bench_{}.tmp", std::process::id()));
     let mut pattern = vec![0u8; CHUNK_SIZE];
-    for chunk in pattern.chunks_exact_mut(4) {
+    for chunk in pattern.as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(&0x55AA_5AA5u32.to_le_bytes());
     }
 
@@ -48,6 +55,7 @@ pub fn benchmark_partition(id: &str) -> Value {
             written += CHUNK_SIZE;
         }
         f.sync_all()?;
+        drop_page_cache(&f);
         Ok(())
     })();
 
@@ -67,6 +75,7 @@ pub fn benchmark_partition(id: &str) -> Value {
     let mut read_total = 0usize;
     let read_res: std::io::Result<()> = (|| {
         let mut f = File::open(&tmp_path)?;
+        drop_page_cache(&f);
         loop {
             let n = f.read(&mut read_buf)?;
             if n == 0 {
@@ -119,6 +128,7 @@ fn run_raw_ro_benchmark(device_node: &str, bsd_name: &str, mount_point: &str) ->
     let mut total = 0usize;
     match File::open(device_node) {
         Ok(mut f) => {
+            drop_page_cache(&f);
             while total < RO_BENCH_BYTES {
                 match f.read(&mut buf) {
                     Ok(0) => break,

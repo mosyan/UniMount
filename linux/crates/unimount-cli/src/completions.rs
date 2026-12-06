@@ -14,7 +14,7 @@ const BASH_COMPLETION: &str = r#"_unimount_completions() {
   local cur prev cmds
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock image bench benchmark profile debug-bundle rule guard logs engines setup completions about version help"
+  cmds="ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${cmds} --json --quiet --no-color" -- "${cur}") )
     return 0
@@ -58,6 +58,7 @@ _unimount() {
     'guard:Configure global Safety Guard toggles'
     'logs:View or follow daemon audit logs'
     'engines:Show detected kernel, FUSE3, and filesystem engines'
+    'web:Open Embedded Modern Web Control Center (Zero-WebKit2GTK UI)'
     'setup:Install filesystem dependencies and enable unimountd service'
     'completions:Print shell completion script (bash|zsh|fish|powershell)'
     'about:Show UniMount information'
@@ -69,7 +70,7 @@ _unimount "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c unimount -f
-for cmd in ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock image bench benchmark profile debug-bundle rule guard logs engines setup completions about version help
+for cmd in ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help
   complete -c unimount -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c unimount -n "__fish_seen_subcommand_from image" -a "mount unmount detach inspect convert ls list engines"
@@ -80,7 +81,7 @@ complete -c unimount -n "__fish_seen_subcommand_from completions" -a "bash zsh f
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName unimount -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('ls','list','status','info','mount','unmount','eject','mount-all','unmount-all','open','write-blocker','doctor','health','repair','locks','kill-eject','unlock','image','bench','benchmark','profile','debug-bundle','rule','guard','logs','engines','setup','completions','about','version','help')
+    $cmds = @('ls','list','status','info','mount','unmount','eject','mount-all','unmount-all','open','write-blocker','doctor','health','repair','locks','kill-eject','unlock','image','bench','benchmark','profile','debug-bundle','rule','guard','logs','engines','web','setup','completions','about','version','help')
     $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }

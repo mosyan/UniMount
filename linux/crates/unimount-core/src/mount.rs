@@ -31,9 +31,10 @@ use std::thread;
 use std::time::Duration;
 
 /// Linux `BLKROSET` ioctl (`_IO(0x12, 93)` = `0x125d`) — enforces kernel block-device read-only lock.
-const BLKROSET: libc::c_ulong = 0x125d;
+/// Uses `libc::Ioctl` so it compiles portably across glibc (`c_ulong`), musl (`c_int`), 32-bit, and 64-bit.
+const BLKROSET: libc::Ioctl = 0x125d as libc::Ioctl;
 /// Linux `BLKROGET` ioctl (`_IO(0x12, 94)` = `0x125e`) — reads kernel block-device read-only flag.
-const BLKROGET: libc::c_ulong = 0x125e;
+const BLKROGET: libc::Ioctl = 0x125e as libc::Ioctl;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SentinelEntry {
@@ -145,9 +146,24 @@ pub fn recover_from_unclean_shutdown() {
     );
 
     cleanup_zombie_fuse_mounts();
+    let active_mounts = read_active_mounts();
 
     for entry in entries {
         if entry.mode != "rw" {
+            continue;
+        }
+        // H6 Guard: NEVER run e2fsck on a device that is currently mounted!
+        let still_mounted = active_mounts.iter().any(|m| {
+            m.source == entry.device_node || m.mount_point == entry.mount_point
+        });
+        if still_mounted {
+            log(
+                "INFO",
+                &format!(
+                    "[CRASH-RECOVERY-GUARD] Skipping {} ({}) — currently mounted and active.",
+                    entry.device_node, entry.mount_point
+                ),
+            );
             continue;
         }
         let key = entry.gpt_uuid.to_uppercase();
@@ -268,14 +284,21 @@ pub fn syncfs_path(path: &str) -> bool {
 }
 
 /// Detect and lazily detach dead/zombie FUSE mount points returning `ENOTCONN` or `EIO`.
+/// Strictly restricted to UniMount-managed mount directories (never touches user sshfs/rclone/gvfs).
 pub fn cleanup_zombie_fuse_mounts() -> usize {
     if !is_root() {
         return 0;
     }
+    let mount_base = crate::linux_disk::default_mount_base();
+    let img_base = crate::engines::staging_base_dir("mounts");
     let mounts = read_active_mounts();
     let mut cleaned = 0usize;
     for m in mounts {
         if !m.fs_type.starts_with("fuse") {
+            continue;
+        }
+        let mp = Path::new(&m.mount_point);
+        if !mp.starts_with(&mount_base) && !mp.starts_with(&img_base) {
             continue;
         }
         if let Err(e) = fs::metadata(&m.mount_point) {
@@ -283,7 +306,7 @@ pub fn cleanup_zombie_fuse_mounts() -> usize {
             if raw == libc::ENOTCONN || raw == libc::EIO {
                 log(
                     "WARN",
-                    &format!("[ZOMBIE-FUSE] Detaching stale FUSE mount at {}", m.mount_point),
+                    &format!("[ZOMBIE-FUSE] Detaching stale UniMount FUSE mount at {}", m.mount_point),
                 );
                 let _ = Command::new("umount").args(["-l", &m.mount_point]).status();
                 let _ = fs::remove_dir(&m.mount_point);
@@ -333,17 +356,41 @@ pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
     (true, false, String::new())
 }
 
-/// Apply cross-OS Anti-Junk & Linux Indexer Guard (`.nomedia` / `.trackerignore`) on RW non-forensic mounts.
+/// Apply cross-OS Anti-Junk, Linux Indexer Guard (`.nomedia` / `.trackerignore`),
+/// and optional best-effort custom icon (KDE `.directory` / GNOME `gio`) on RW non-forensic mounts.
 fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti_junk: bool) {
-    if rule.write_blocker || !global_anti_junk || !rule.anti_macos_junk {
+    if rule.write_blocker {
         return;
     }
-    // Create lightweight indexer opt-out markers so Baloo/Tracker don't crawl foreign OS drives
-    if rule.disable_spotlight {
+    if global_anti_junk && rule.anti_macos_junk && rule.disable_spotlight {
         for marker in [".nomedia", ".trackerignore"] {
             let p = Path::new(mount_point).join(marker);
             if !p.exists() {
                 let _ = fs::write(&p, b"");
+            }
+        }
+    }
+    let icon = rule.custom_icon.trim();
+    if !icon.is_empty() && icon != "auto" {
+        let icon_name = match icon {
+            "windows" => "drive-harddisk-windows",
+            "linux" => "drive-harddisk-linux",
+            "macos" | "apple" => "drive-harddisk-mac",
+            "freebsd" => "drive-harddisk",
+            "usb" => "drive-removable-media-usb",
+            "ssd" => "drive-harddisk-solidstate",
+            other => other,
+        };
+        let safe_icon = sanitize_mount_option_value(icon_name);
+        if !safe_icon.is_empty() {
+            let dot_dir = Path::new(mount_point).join(".directory");
+            if !dot_dir.exists() {
+                let _ = fs::write(&dot_dir, format!("[Desktop Entry]\nIcon={}\n", safe_icon));
+            }
+            if let Some(gio) = find_binary("gio") {
+                let _ = Command::new(gio)
+                    .args(["set", "-t", "string", mount_point, "metadata::custom-icon-name", &safe_icon])
+                    .output();
             }
         }
     }
@@ -376,8 +423,19 @@ pub fn apply_symlink_pin(rule: &PartitionRule, mount_point: &str) {
     if let Some(parent) = expanded.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if expanded.symlink_metadata().is_ok() {
-        let _ = fs::remove_file(&expanded);
+    if let Ok(meta) = expanded.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&expanded);
+        } else {
+            log(
+                "WARN",
+                &format!(
+                    "[SYMLINK] SECURITY BLOCK: Refused replacing non-symlink file/dir at {:?}",
+                    expanded
+                ),
+            );
+            return;
+        }
     }
     if let Err(e) = symlink(mount_point, &expanded) {
         log(
@@ -579,8 +637,20 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
     }
 
     let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
-    let uid = if part.rule.linux_uid > 0 { part.rule.linux_uid } else { desktop_uid };
-    let gid = if part.rule.linux_gid > 0 { part.rule.linux_gid } else { desktop_gid };
+    let uid = if part.rule.linux_uid > 0 {
+        part.rule.linux_uid
+    } else if cfg.global_settings.default_linux_uid > 0 {
+        cfg.global_settings.default_linux_uid
+    } else {
+        desktop_uid
+    };
+    let gid = if part.rule.linux_gid > 0 {
+        part.rule.linux_gid
+    } else if cfg.global_settings.default_linux_gid > 0 {
+        cfg.global_settings.default_linux_gid
+    } else {
+        desktop_gid
+    };
     let is_ro = effective_mode == "ro";
 
     let mount_res = execute_linux_mount(&part, &mount_point, is_ro, write_blocked, uid, gid);
@@ -647,10 +717,12 @@ fn execute_linux_mount(
 
     // 1. Apple APFS -> prefer kernel `apfs` when RW is requested & installed, else `apfs-fuse` (strict R/O)
     if fs == "apfs" {
-        if !is_ro && !write_blocked && kernel_fs_available("apfs") {
-            if run_mount_cmd("apfs", "rw", dev, mount_point).is_ok() {
-                return Ok(("kernel:apfs".to_string(), false));
-            }
+        if !is_ro
+            && !write_blocked
+            && kernel_fs_available("apfs")
+            && run_mount_cmd("apfs", "rw", dev, mount_point).is_ok()
+        {
+            return Ok(("kernel:apfs".to_string(), false));
         }
         if let Some(apfs_fuse) = find_binary("apfs-fuse") {
             let mut args = vec!["-o".to_string(), format!("allow_other,uid={},gid={}", uid, gid)];
@@ -699,15 +771,17 @@ fn execute_linux_mount(
         return Err("missing engine: Kernel `ufs` module or `fuse-ufs` is not installed.".to_string());
     }
 
-    // 3. Windows NTFS -> Kernel `ntfs3` first, then `ntfs-3g` fallback
+    // 3. Windows NTFS -> Kernel `ntfs3` first (with Kernel 5.15-6.1 `windows_names` retry),
+    //    then `ntfs-3g` fallback (with FUSE3 `big_writes` retry for legacy/modern compatibility)
     if fs == "ntfs" {
         if kernel_fs_available("ntfs3") {
-            let mut opts = vec![
+            let base_opts = vec![
                 if is_ro { "ro" } else { "rw" }.to_string(),
                 format!("uid={}", uid),
                 format!("gid={}", gid),
                 "iocharset=utf8".to_string(),
             ];
+            let mut opts = base_opts.clone();
             if is_ro {
                 opts.push("noatime".to_string());
             } else {
@@ -716,36 +790,51 @@ fn execute_linux_mount(
             if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
                 return Ok(("kernel:ntfs3".to_string(), is_ro || write_blocked));
             }
+            // Retry without `windows_names` (unsupported on Kernel 5.15 - 6.1 ntfs3)
+            if !is_ro && run_mount_cmd("ntfs3", &base_opts.join(","), dev, mount_point).is_ok() {
+                return Ok(("kernel:ntfs3".to_string(), false));
+            }
         }
         if let Some(ntfs3g) = find_binary("ntfs-3g") {
-            let mut opts = vec![
+            let mut base_opts = vec![
                 if is_ro { "ro" } else { "rw" }.to_string(),
                 format!("uid={}", uid),
                 format!("gid={}", gid),
-                "big_writes".to_string(),
             ];
             if is_ro || write_blocked {
-                opts.push("norecover".to_string());
-                opts.push("noatime".to_string());
+                base_opts.push("norecover".to_string());
+                base_opts.push("noatime".to_string());
             } else {
-                opts.push("windows_names".to_string());
+                base_opts.push("windows_names".to_string());
             }
-            let out = Command::new(ntfs3g)
-                .args(["-o", &opts.join(","), dev, mount_point])
+            let mut opts_bw = base_opts.clone();
+            opts_bw.push("big_writes".to_string());
+
+            let out = Command::new(&ntfs3g)
+                .args(["-o", &opts_bw.join(","), dev, mount_point])
                 .output()
                 .map_err(|e| e.to_string())?;
             if out.status.success() {
                 return Ok(("ntfs-3g".to_string(), is_ro || write_blocked));
             }
+            // Retry without `big_writes` (deprecated/rejected on FUSE3 ntfs-3g builds)
+            let out2 = Command::new(&ntfs3g)
+                .args(["-o", &base_opts.join(","), dev, mount_point])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out2.status.success() {
+                return Ok(("ntfs-3g".to_string(), is_ro || write_blocked));
+            }
             return Err(format!(
                 "ntfs-3g failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                String::from_utf8_lossy(&out2.stderr).trim()
             ));
         }
         return Err("missing engine: Neither kernel `ntfs3` nor `ntfs-3g` is available.".to_string());
     }
 
     // 4. Native Linux Kernel filesystems (ext2/3/4, btrfs, xfs, f2fs, exfat, fat32/vfat, hfs+, befs)
+    //    with full Kernel 3.x / 4.x / 5.x compatibility fallbacks
     let kernel_type = match fs {
         "fat32" | "fat16" | "fat12" => "vfat",
         "hfs+" | "hfsx" => "hfsplus",
@@ -772,8 +861,45 @@ fn execute_linux_mount(
         opts.push(format!("gid={}", gid));
     }
 
-    run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point)?;
-    Ok((format!("kernel:{}", kernel_type), forced_ro))
+    match run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point) {
+        Ok(()) => Ok((format!("kernel:{}", kernel_type), forced_ro)),
+        Err(first_err) => {
+            // Legacy Kernel < 4.5 Btrfs: `nologreplay` not yet supported -> retry plain `ro,noatime`
+            if kernel_type == "btrfs"
+                && forced_ro
+                && run_mount_cmd("btrfs", "ro,noatime", dev, mount_point).is_ok()
+            {
+                return Ok(("kernel:btrfs".to_string(), true));
+            }
+            // Legacy Kernel < 5.7 exFAT: fall back to `mount.exfat-fuse` / `mount.exfat`
+            if kernel_type == "exfat" {
+                if let Some(exfat_fuse) = find_binary("mount.exfat-fuse").or_else(|| find_binary("mount.exfat")) {
+                    let f_opts = format!(
+                        "{},uid={},gid={}",
+                        if forced_ro { "ro,noatime" } else { "rw" },
+                        uid,
+                        gid
+                    );
+                    if let Ok(o) = Command::new(exfat_fuse)
+                        .args(["-o", &f_opts, dev, mount_point])
+                        .output()
+                    {
+                        if o.status.success() {
+                            return Ok(("exfat-fuse".to_string(), forced_ro));
+                        }
+                    }
+                }
+            }
+            // Journaled Apple HFS+: Linux kernel `hfsplus` refuses RW on journaled volumes -> safe-RO fallback
+            if kernel_type == "hfsplus" && !forced_ro && part.rule.safe_ro_fallback {
+                let ro_opts = format!("ro,noatime,uid={},gid={}", uid, gid);
+                if run_mount_cmd("hfsplus", &ro_opts, dev, mount_point).is_ok() {
+                    return Ok(("kernel:hfsplus (Journaled R/O)".to_string(), true));
+                }
+            }
+            Err(first_err)
+        }
+    }
 }
 
 fn run_mount_cmd(fs_type: &str, opts: &str, dev: &str, mount_point: &str) -> Result<(), String> {
@@ -801,6 +927,27 @@ fn run_mount_cmd(fs_type: &str, opts: &str, dev: &str, mount_point: &str) -> Res
     }
 }
 
+fn detect_zfs_pool_name(part: &PartitionInfo) -> Option<String> {
+    let lbl = part.fs_label.trim();
+    if !lbl.is_empty() && lbl.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return Some(lbl.to_string());
+    }
+    if let Some(zdb) = find_binary("zdb") {
+        if let Ok(out) = Command::new(zdb).args(["-l", &part.device_node]).output() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("name:") {
+                    let cleaned = rest.trim().trim_matches('\'').trim_matches('"').trim();
+                    if !cleaned.is_empty() {
+                        return Some(cleaned.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn mount_zfs_partition(part: &PartitionInfo, readonly: bool) -> Value {
     let Some(zpool) = find_binary("zpool") else {
         return json!({
@@ -809,22 +956,33 @@ fn mount_zfs_partition(part: &PartitionInfo, readonly: bool) -> Value {
             "message": "OpenZFS (`zpool`) is not installed."
         });
     };
+    let Some(pool_name) = detect_zfs_pool_name(part) else {
+        return json!({
+            "success": false,
+            "message": format!(
+                "Could not determine target OpenZFS pool name for {} (refused global `zpool import -a`).",
+                part.device_node
+            )
+        });
+    };
     let mut args = vec!["import", "-f"];
     if readonly {
         args.extend(["-o", "readonly=on"]);
     }
-    args.push("-a");
+    args.push(&pool_name);
     match Command::new(zpool).args(&args).output() {
         Ok(out) if out.status.success() => {
+            record_mount_sentinel(part, &format!("/{}", pool_name), if readonly { "ro" } else { "rw" });
             invalidate_partition_cache();
             json!({
                 "success": true,
-                "message": format!("SUKSES: Imported OpenZFS pool for {}", part.resolved_name)
+                "pool": pool_name,
+                "message": format!("SUKSES: Imported OpenZFS pool '{}' ({})", pool_name, if readonly { "R/O" } else { "R/W" })
             })
         }
         Ok(out) => json!({
             "success": false,
-            "message": format!("zpool import failed: {}", String::from_utf8_lossy(&out.stderr).trim())
+            "message": format!("zpool import '{}' failed: {}", pool_name, String::from_utf8_lossy(&out.stderr).trim())
         }),
         Err(e) => json!({ "success": false, "message": e.to_string() }),
     }
@@ -866,14 +1024,19 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         let _ = syncfs_path(&part.mount_point);
     }
 
-    // ZFS pool export
+    // ZFS pool export (target specific pool name, never global `-a` on single partition)
     if part.filesystem == "zfs" {
         if let Some(zpool) = find_binary("zpool") {
+            let pool_name = if !part.fs_label.is_empty() {
+                part.fs_label.as_str()
+            } else {
+                part.resolved_name.as_str()
+            };
             let mut args = vec!["export"];
             if force {
                 args.push("-f");
             }
-            args.push("-a");
+            args.push(pool_name);
             let _ = Command::new(zpool).args(&args).status();
         }
     }
@@ -920,15 +1083,28 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
     thread::sleep(Duration::from_millis(120));
     unsafe { libc::sync() };
 
-    let _ = fs::remove_dir(&part.mount_point);
+    // Only remove empty mount directories created inside UniMount's mount base (never delete user /etc/fstab dirs!)
+    let mount_base = crate::linux_disk::default_mount_base();
+    if Path::new(&part.mount_point).starts_with(&mount_base) {
+        let _ = fs::remove_dir(&part.mount_point);
+    }
     remove_symlink_pin(&part.rule);
     clear_mount_sentinel(&part.gpt_uuid);
 
-    // If this was a UniMount-unlocked dm-crypt mapper device, close it cleanly too
-    if part.device_node.starts_with("/dev/mapper/unimount_") {
-        if let Some(name) = part.device_node.strip_prefix("/dev/mapper/") {
+    // If this was a UniMount-unlocked dm-crypt mapper device (either /dev/mapper/unimount_* or /dev/dm-*), close it cleanly
+    let dm_name = part
+        .device_node
+        .strip_prefix("/dev/mapper/")
+        .map(|s| s.to_string())
+        .or_else(|| {
+            fs::read_to_string(format!("/sys/class/block/{}/dm/name", part.bsd_name))
+                .ok()
+                .map(|s| s.trim().to_string())
+        });
+    if let Some(name) = dm_name {
+        if name.starts_with("unimount_") {
             if let Some(cs) = find_binary("cryptsetup") {
-                let _ = Command::new(cs).args(["close", name]).status();
+                let _ = Command::new(cs).args(["close", &name]).status();
             }
         }
     }
@@ -1080,6 +1256,27 @@ pub fn mount_all_managed() -> Value {
     })
 }
 
+/// Returns true if a mounted partition is managed by UniMount (recorded in sentinel,
+/// mounted under UniMount's mount base, or backed by a `unimount_*` dm-crypt mapper)
+/// so we never forcibly unmount unrelated `/etc/fstab` drives.
+fn is_unimount_managed_mount(part: &PartitionInfo, sentinel_uuids: &HashSet<String>, mount_base: &Path) -> bool {
+    if sentinel_uuids.contains(&part.gpt_uuid.to_uppercase()) {
+        return true;
+    }
+    if !part.mount_point.is_empty() && Path::new(&part.mount_point).starts_with(mount_base) {
+        return true;
+    }
+    if part.device_node.starts_with("/dev/mapper/unimount_") {
+        return true;
+    }
+    if let Ok(dm_name) = fs::read_to_string(format!("/sys/class/block/{}/dm/name", part.bsd_name)) {
+        if dm_name.trim().starts_with("unimount_") {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     log(
         "INFO",
@@ -1090,14 +1287,26 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     // 1. Unmount all mounted images first
     let img_count = crate::images::unmount_all_images(shutdown_mode);
 
-    // 2. Unmount all non-Host-OS mounted partitions
+    // 2. Unmount ONLY UniMount-managed non-Host-OS partitions (protects unrelated /etc/fstab mounts!)
+    let sentinel_uuids: HashSet<String> = {
+        let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        load_sentinel_unlocked().keys().cloned().collect()
+    };
+    let mount_base = crate::linux_disk::default_mount_base();
     let parts = list_partitions(true);
     let mut unmounted = Vec::new();
     let mut errors = Vec::new();
+    let mut managed_zfs_pools: Vec<String> = Vec::new();
 
     for p in parts {
         if is_protected_from_bulk_ops(&p) || !p.mounted {
             continue;
+        }
+        if !is_unimount_managed_mount(&p, &sentinel_uuids, &mount_base) {
+            continue;
+        }
+        if p.filesystem == "zfs" && !p.fs_label.is_empty() {
+            managed_zfs_pools.push(p.fs_label.clone());
         }
         let res = unmount_partition(&p.gpt_uuid, shutdown_mode);
         if res["success"].as_bool() == Some(true) {
@@ -1107,10 +1316,14 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
         }
     }
 
-    // 3. Export OpenZFS pools on shutdown if configured
+    // 3. Export only UniMount-managed ZFS pools on shutdown
     if shutdown_mode {
-        if let Some(zpool) = find_binary("zpool") {
-            let _ = Command::new(zpool).args(["export", "-a"]).status();
+        if !managed_zfs_pools.is_empty() {
+            if let Some(zpool) = find_binary("zpool") {
+                for pool in managed_zfs_pools {
+                    let _ = Command::new(&zpool).args(["export", &pool]).status();
+                }
+            }
         }
         unsafe { libc::sync() };
         clear_all_mount_sentinels();
@@ -1136,6 +1349,7 @@ mod tests {
 
     #[test]
     fn test_crash_sentinel_record_and_clear() {
+        let _env_guard = crate::config::TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         std::env::set_var("UNIMOUNT_DATA_DIR", dir.path());
 

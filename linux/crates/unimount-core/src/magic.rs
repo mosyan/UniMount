@@ -267,7 +267,7 @@ mod tests {
 
         let mut iso_payload = vec![0u8; 0x8001];
         iso_payload.extend_from_slice(b"CD001");
-        iso_payload.extend_from_slice(&vec![0u8; 128]);
+        iso_payload.extend_from_slice(&[0u8; 128]);
 
         let mut dmg_payload = vec![0u8; 512];
         dmg_payload.extend_from_slice(b"koly");
@@ -275,14 +275,14 @@ mod tests {
 
         let mut gpt_payload = vec![0u8; 0x200];
         gpt_payload.extend_from_slice(b"EFI PART");
-        gpt_payload.extend_from_slice(&vec![0u8; 64]);
+        gpt_payload.extend_from_slice(&[0u8; 64]);
 
         let mut ext4_payload = vec![0u8; 0x438];
         ext4_payload.extend_from_slice(b"\x53\xEF");
-        ext4_payload.extend_from_slice(&vec![0u8; 64]);
+        ext4_payload.extend_from_slice(&[0u8; 64]);
 
         let mut vhdx_payload = b"vhdxfile".to_vec();
-        vhdx_payload.extend_from_slice(&vec![0u8; 64]);
+        vhdx_payload.extend_from_slice(&[0u8; 64]);
 
         let mut vhd_payload = b"conectix".to_vec();
         vhd_payload.extend_from_slice(&vec![0u8; 512]);

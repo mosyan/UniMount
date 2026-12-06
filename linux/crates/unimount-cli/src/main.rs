@@ -12,7 +12,7 @@ use std::time::Duration;
 use unimount_core::dispatcher::handle_action;
 use unimount_core::engines::find_binary;
 use unimount_core::logging::active_log_path;
-use unimount_core::security::read_api_token;
+use unimount_core::security::{read_api_token, zeroize_string};
 
 const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
@@ -176,9 +176,10 @@ COMMANDS:
   rule set <id> [--boot on|off] [--mode|--policy rw|ro|ask|ignore]
                 [--naming custom|auto_gparted] [--label NAME] [--icon ICON]
                 [--symlink PATH] [--ignore on|off] [--junk on|off] [--fsck on|off]
-  guard [--boot on|off] [--shutdown on|off] [--junk on|off]
+  guard [--boot on|off] [--shutdown on|off] [--sleep on|off] [--junk on|off]
   logs [--tail N] [-f | --follow]        Show or follow daemon audit logs
   engines                                Show kernel modules, FUSE3 & userspace drivers
+  web [--print-url]                      Open Embedded Modern Web Control Center (0-WebKit UI)
   setup [--optional]                     Install Linux filesystem tools & enable unimountd
   completions <bash|zsh|fish|powershell> Print shell completion script
   about | version | help                 Show metadata, version, or help
@@ -318,8 +319,8 @@ fn main() {
                 println!("No eligible partitions discovered.");
             } else {
                 println!(
-                    "{:<14} {:<18} {:<10} {:<10} {:<12} {}",
-                    "DEVICE", "NAME", "FS", "SIZE", "STATE", "MOUNT POINT"
+                    "{:<14} {:<18} {:<10} {:<10} {:<12} MOUNT POINT",
+                    "DEVICE", "NAME", "FS", "SIZE", "STATE"
                 );
                 for p in &filtered {
                     let dev = p["bsd_name"].as_str().unwrap_or("-");
@@ -590,6 +591,8 @@ fn main() {
                 payload["encryption_type"] = json!(t);
             }
             let res = call_api("unlock_encrypted", payload);
+            zeroize_string(&mut password);
+            zeroize_string(&mut recovery_key);
             print_result(&opts, &res)
         }
         "image" => handle_image_cmd(&opts, rest),
@@ -627,6 +630,73 @@ fn main() {
             let res = call_api("status", json!({ "refresh_engines": true }));
             println!("{}", serde_json::to_string_pretty(&res["engines"]).unwrap_or_default());
             EXIT_OK
+        }
+        "web" | "webui" | "ui" => {
+            let print_only = rest.iter().any(|a| a == "--print-url" || a == "--url");
+            // Mint a single-use 30-second launch ticket via authenticated POST /api so the
+            // persistent 256-bit api.token NEVER appears in browser argv (/proc/<pid>/cmdline)!
+            let ticket_res = call_api("issue_web_ticket", json!({}));
+            let Some(ticket) = ticket_res["ticket"].as_str().filter(|s| s.len() == 64) else {
+                eprintln!(
+                    "Could not obtain single-use Web UI ticket from unimountd ({}). Ensure `unimountd` service is running and your user can read /run/unimount/api.token.",
+                    ticket_res["message"].as_str().unwrap_or("daemon unreachable")
+                );
+                exit(EXIT_ERROR);
+            };
+            let url = format!(
+                "http://{}:{}/ui/?ticket={}",
+                unimount_core::API_HOST,
+                unimount_core::API_PORT,
+                ticket
+            );
+            if print_only {
+                println!("{}", url);
+                EXIT_OK
+            } else {
+                // Launch lightweight standalone app window on Chromium-family, else any browser / xdg-open
+                let app_browsers = [
+                    "chromium",
+                    "chromium-browser",
+                    "google-chrome",
+                    "google-chrome-stable",
+                    "brave-browser",
+                    "vivaldi",
+                    "microsoft-edge",
+                ];
+                let mut launched = false;
+                for b in app_browsers {
+                    if let Some(bin) = find_binary(b) {
+                        if Command::new(&bin)
+                            .arg(format!("--app={}", url))
+                            .arg("--window-size=1180,760")
+                            .spawn()
+                            .is_ok()
+                        {
+                            launched = true;
+                            println!("Opened UniMount Web Control Center in {} app window.", b);
+                            break;
+                        }
+                    }
+                }
+                if !launched {
+                    for b in ["firefox", "firefox-esr", "falkon", "midori", "epiphany", "xdg-open"] {
+                        if let Some(bin) = find_binary(b) {
+                            if Command::new(&bin).arg(&url).spawn().is_ok() {
+                                launched = true;
+                                println!("Opened UniMount Web Control Center via {}.", b);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if launched {
+                    EXIT_OK
+                } else {
+                    println!("No graphical browser found. Open this URL locally (or via SSH port forward -L 19845:127.0.0.1:19845):");
+                    println!("{}", url);
+                    EXIT_OK
+                }
+            }
         }
         "setup" => {
             let include_optional = rest.iter().any(|a| a == "--optional");
@@ -863,6 +933,9 @@ fn handle_guard_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
             }
             "--shutdown" => {
                 gs.insert("safe_unmount_on_shutdown".to_string(), json!(b));
+            }
+            "--sleep" => {
+                gs.insert("unmount_on_sleep".to_string(), json!(b));
             }
             "--junk" => {
                 gs.insert("anti_macos_junk".to_string(), json!(b));

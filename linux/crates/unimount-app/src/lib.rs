@@ -7,9 +7,10 @@
 mod tray;
 
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, WindowEvent};
@@ -21,6 +22,30 @@ use unimount_core::linux_disk::default_mount_base;
 use unimount_core::security::{is_safe_http_url, read_api_token};
 
 static INITIAL_FILE_ARG: Mutex<Option<String>> = Mutex::new(None);
+static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn shared_http_agent() -> &'static ureq::Agent {
+    HTTP_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(2))
+            .timeout(Duration::from_secs(60))
+            .build()
+    })
+}
+
+fn validate_openable_dir(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    let p = Path::new(trimmed);
+    if !p.is_absolute() || trimmed.starts_with('-') {
+        return Err("Refused non-absolute directory path.".to_string());
+    }
+    let canon = std::fs::canonicalize(p).map_err(|_| format!("Directory does not exist: {}", trimmed))?;
+    if !canon.is_dir() {
+        return Err(format!("Path is not a directory: {}", canon.display()));
+    }
+    Ok(canon)
+}
 
 pub fn call_daemon_api(action: &str, mut payload: Value) -> Value {
     if let Some(obj) = payload.as_object_mut() {
@@ -30,12 +55,9 @@ pub fn call_daemon_api(action: &str, mut payload: Value) -> Value {
     }
 
     let url = format!("http://{}:{}/api", unimount_core::API_HOST, unimount_core::API_PORT);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(2))
-        .timeout(Duration::from_secs(60))
-        .build();
-
-    let mut req = agent.post(&url).set("Content-Type", "application/json");
+    let mut req = shared_http_agent()
+        .post(&url)
+        .set("Content-Type", "application/json");
     if let Some(tok) = read_api_token() {
         req = req.set("X-UniMount-Token", &tok);
     }
@@ -90,8 +112,10 @@ async fn api_call(app: AppHandle, action: String, payload: Value) -> Result<Valu
 
     if res["delegated_to_client"].as_bool() == Some(true) {
         if let Some(mp) = res["mount_point"].as_str() {
-            if let Some(xdg) = find_binary("xdg-open") {
-                let _ = Command::new(xdg).arg(mp).spawn();
+            if let Ok(safe_dir) = validate_openable_dir(mp) {
+                if let Some(xdg) = find_binary("xdg-open") {
+                    let _ = Command::new(xdg).arg(safe_dir).spawn();
+                }
             }
         }
     }
@@ -108,19 +132,22 @@ async fn api_call(app: AppHandle, action: String, payload: Value) -> Result<Valu
 
 #[tauri::command]
 async fn pick_image_file(app: AppHandle) -> Result<Option<String>, String> {
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter(
-            "Disk Images & Archives",
-            &[
-                "iso", "img", "raw", "dd", "qcow2", "vmdk", "vdi", "vhd", "vhdx", "dmg",
-                "sparseimage", "squashfs", "erofs", "appimage", "wim", "esd", "zip", "tar",
-                "gz", "xz", "zst", "bz2", "7z", "rar", "e01", "ex01", "aff", "chd", "ova",
-                "ipsw", "hc", "tc", "bin",
-            ],
-        )
-        .blocking_pick_file();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter(
+                "Disk Images & Archives",
+                &[
+                    "iso", "img", "raw", "dd", "qcow2", "vmdk", "vdi", "vhd", "vhdx", "dmg",
+                    "sparseimage", "squashfs", "erofs", "appimage", "wim", "esd", "zip", "tar",
+                    "gz", "xz", "zst", "bz2", "7z", "rar", "e01", "ex01", "aff", "chd", "ova",
+                    "ipsw", "hc", "tc", "bin",
+                ],
+            )
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     Ok(picked.and_then(|fp| fp.into_path().ok().map(|p| p.to_string_lossy().to_string())))
 }
@@ -137,15 +164,12 @@ async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_in_explorer(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
-    if !p.is_dir() {
-        return Err(format!("Directory does not exist: {}", path));
-    }
+    let safe_dir = validate_openable_dir(&path)?;
     let Some(xdg) = find_binary("xdg-open") else {
         return Err("xdg-open is not installed.".to_string());
     };
     Command::new(xdg)
-        .arg(&path)
+        .arg(safe_dir)
         .spawn()
         .map_err(|e| format!("Failed opening File Manager: {}", e))?;
     Ok(())
@@ -218,7 +242,9 @@ pub fn run() {
             if let Ok(menu) = build_app_menu(app.handle()) {
                 let _ = app.set_menu(menu);
             }
-            let _ = tray::setup_tray(app);
+            if tray::setup_tray(app).is_ok() {
+                TRAY_ACTIVE.store(true, Ordering::SeqCst);
+            }
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -260,7 +286,7 @@ pub fn run() {
                 t if t.starts_with("tab_") => {
                     let tab = &t[4..];
                     if let Some(w) = win {
-                        let _ = w.eval(&format!(
+                        let _ = w.eval(format!(
                             "if (typeof switchTab === 'function') switchTab('{}');",
                             tab
                         ));
@@ -270,9 +296,13 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
+            // Only hide-to-tray when a system tray icon is actually active; otherwise close cleanly
+            // (prevents invisible trapped process on GNOME Wayland without AppIndicator or Flatpak)
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if TRAY_ACTIVE.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .run(tauri::generate_context!())

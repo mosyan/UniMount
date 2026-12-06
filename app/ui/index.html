@@ -270,6 +270,17 @@
               </label>
 
               <label class="toggle-row">
+                <div class="toggle-row-text" data-i18n-html="guard_chk_sleep">
+                  <strong>Safe Auto-Unmount on Sleep / Suspend</strong>
+                  <span>Flushes RW buffers &amp; unmounts managed volumes before system suspend</span>
+                </div>
+                <div class="switch-wrap">
+                  <input type="checkbox" id="chkSleepUnmount" onchange="saveGlobalToggles()">
+                  <span class="switch-slider"></span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
                 <div class="toggle-row-text" data-i18n-html="guard_chk_antijunk">
                   <strong>Anti-macOS Junk &amp; Spotlight Protection</strong>
                   <span>Blocks <code>.Spotlight-V100</code>, <code>.Trashes</code>, and <code>._*</code> AppleDouble files</span>

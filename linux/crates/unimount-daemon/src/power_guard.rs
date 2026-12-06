@@ -1,27 +1,32 @@
-//! Linux Shutdown & Sleep Guard (POSIX Signals + `systemd-logind`/`elogind` D-Bus Monitor)
+//! Linux Shutdown & Sleep Guard (POSIX Signals + `systemd-logind`/`elogind` D-Bus Monitor + Inhibitor Lock)
 
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use unimount_core::config::load_config;
 use unimount_core::engines::find_binary;
 use unimount_core::logging::log;
 use unimount_core::mount::{flush_active_rw_volumes, unmount_all_managed};
+use unimount_core::security::is_root;
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_UNMOUNT_DONE: AtomicBool = AtomicBool::new(false);
+static DBUS_MONITOR_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static INHIBIT_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 extern "C" fn handle_unix_signal(_sig: libc::c_int) {
     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
 }
 
-/// Register POSIX `SIGTERM`, `SIGINT`, and `SIGHUP` handlers for graceful daemon shutdown.
+/// Register POSIX `SIGTERM` and `SIGINT` handlers for graceful daemon shutdown.
+/// Explicitly ignores `SIGHUP` so terminal disconnects or init reloads do not kill the daemon.
 pub fn install_signal_handlers(shutdown_flag: Arc<AtomicBool>) {
     unsafe {
         libc::signal(libc::SIGTERM, handle_unix_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, handle_unix_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGHUP, handle_unix_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
 
     thread::spawn(move || {
@@ -39,6 +44,74 @@ pub fn install_signal_handlers(shutdown_flag: Arc<AtomicBool>) {
     });
 }
 
+/// Execute safe shutdown unmount at most once (prevents double-unmount race between
+/// `PrepareForShutdown` D-Bus signal and main teardown).
+pub fn execute_shutdown_unmount_once() {
+    if SHUTDOWN_UNMOUNT_DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let cfg = load_config();
+    if is_root() && cfg.global_settings.safe_unmount_on_shutdown {
+        log("INFO", "[POWER-GUARD] Executing Safe Shutdown Unmount Guard...");
+        let res = unmount_all_managed(true);
+        log(
+            "INFO",
+            &format!("[POWER-GUARD] {}", res["message"].as_str().unwrap_or("Done.")),
+        );
+    }
+    release_inhibit_lock();
+}
+
+/// Hold a `systemd-inhibit --mode=delay` lock (when available) so logind delays shutdown/sleep
+/// while UniMount flushes and safely unmounts cross-OS RW volumes.
+fn acquire_inhibit_lock() {
+    let Some(inhibit) = find_binary("systemd-inhibit") else {
+        return;
+    };
+    if let Ok(child) = Command::new(inhibit)
+        .args([
+            "--what=shutdown:sleep",
+            "--mode=delay",
+            "--who=UniMount",
+            "--why=Flushing cross-OS filesystem buffers before power transition",
+            "cat",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Ok(mut slot) = INHIBIT_CHILD.lock() {
+            *slot = Some(child);
+        }
+        log(
+            "INFO",
+            "[POWER-GUARD] Acquired systemd-inhibit delay lock for shutdown/sleep.",
+        );
+    }
+}
+
+/// Release the delay inhibitor lock so the kernel/logind can proceed with sleep or shutdown.
+pub fn release_inhibit_lock() {
+    if let Ok(mut slot) = INHIBIT_CHILD.lock() {
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Terminate background `dbus-monitor` and `systemd-inhibit` helpers cleanly on daemon exit.
+pub fn cleanup_power_guard_children() {
+    release_inhibit_lock();
+    if let Ok(mut slot) = DBUS_MONITOR_CHILD.lock() {
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Monitor `org.freedesktop.login1.Manager` (`PrepareForSleep` & `PrepareForShutdown`)
 /// via `dbus-monitor --system` (zero heavy D-Bus dependencies) to trigger immediate RW buffer
 /// flush / safe unmount before suspend or shutdown.
@@ -46,6 +119,8 @@ pub fn spawn_logind_power_monitor(shutdown_flag: Arc<AtomicBool>) {
     let Some(dbus_monitor) = find_binary("dbus-monitor") else {
         return;
     };
+
+    acquire_inhibit_lock();
 
     thread::spawn(move || {
         let child = Command::new(dbus_monitor)
@@ -62,8 +137,12 @@ pub fn spawn_logind_power_monitor(shutdown_flag: Arc<AtomicBool>) {
             return;
         };
         let Some(stdout) = proc_child.stdout.take() else {
+            let _ = proc_child.kill();
             return;
         };
+        if let Ok(mut slot) = DBUS_MONITOR_CHILD.lock() {
+            *slot = Some(proc_child);
+        }
 
         log(
             "INFO",
@@ -75,7 +154,6 @@ pub fn spawn_logind_power_monitor(shutdown_flag: Arc<AtomicBool>) {
 
         for line in reader.lines().map_while(Result::ok) {
             if shutdown_flag.load(Ordering::Relaxed) {
-                let _ = proc_child.kill();
                 break;
             }
             if line.contains("member=PrepareForSleep") {
@@ -94,21 +172,25 @@ pub fn spawn_logind_power_monitor(shutdown_flag: Arc<AtomicBool>) {
                         if cfg.global_settings.unmount_on_sleep {
                             let _ = unmount_all_managed(true);
                         }
+                        release_inhibit_lock();
                     } else if ev == "shutdown" {
                         log(
                             "INFO",
                             "[POWER-GUARD] PrepareForShutdown received — flushing & safely unmounting...",
                         );
-                        if cfg.global_settings.safe_unmount_on_shutdown {
-                            let _ = unmount_all_managed(true);
-                        }
+                        execute_shutdown_unmount_once();
                         shutdown_flag.store(true, Ordering::SeqCst);
                     }
                     pending_event = None;
                 } else if line.contains("boolean false") {
+                    // System resumed from sleep — re-acquire delay inhibitor lock
+                    if ev == "sleep" {
+                        acquire_inhibit_lock();
+                    }
                     pending_event = None;
                 }
             }
         }
+        cleanup_power_guard_children();
     });
 }

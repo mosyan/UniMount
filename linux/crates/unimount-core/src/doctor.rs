@@ -223,6 +223,21 @@ pub fn repair_partition(id: &str) -> Value {
         }
     }
 
+    // DATA-SAFETY GUARD: Never run `ntfsfix -d` on a hibernated Windows Fast Startup volume
+    if part.filesystem == "ntfs" {
+        let (_, hibernated, msg) = probe_ntfs_rw_safety(&part.device_node);
+        if hibernated {
+            return json!({
+                "success": false,
+                "hibernated": true,
+                "message": format!(
+                    "ABORTED REPAIR: {} ({})! Boot Windows and perform a full shutdown (`shutdown /s /t 0`) or disable Fast Startup before repairing.",
+                    msg, part.resolved_name
+                )
+            });
+        }
+    }
+
     let (tool_name, args): (&str, Vec<&str>) = match part.filesystem.as_str() {
         "ntfs" => ("ntfsfix", vec!["-d", &part.device_node]),
         "ext2" | "ext3" | "ext4" => ("e2fsck", vec!["-p", &part.device_node]),
