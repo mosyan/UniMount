@@ -14,7 +14,7 @@ const BASH_COMPLETION: &str = r#"_unimount_completions() {
   local cur prev cmds
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock rescue lvm btrfs fstab image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help"
+  cmds="ls list status tui prompt notify-watch info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock gaming flatpak-bridge trim rescue lvm btrfs fstab zfs oci hash raid clone alerts remote virtiofs image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${cmds} --json --quiet --no-color" -- "${cur}") )
     return 0
@@ -35,7 +35,10 @@ _unimount() {
   local -a commands
   commands=(
     'ls:List discovered partitions'
-    'status:Show full daemon, engine, and partition status'
+    'status:Show full daemon, engine, and partition status (--waybar for Waybar JSON)'
+    'tui:Launch built-in interactive ratatui Terminal UI (SSH-ready)'
+    'prompt:Ultra-fast (<2ms) shell prompt segment for Starship/Powerlevel10k/tmux'
+    'notify-watch:Monitor hotplug disks and show interactive desktop notifications'
     'info:Show detailed metadata for a partition'
     'mount:Mount a partition (--rw or --ro)'
     'unmount:Safely unmount a partition (--force)'
@@ -54,7 +57,18 @@ _unimount() {
     'lvm:List or activate LVM2 Volume Groups'
     'btrfs:List, mount, or clone Btrfs subvolumes & Snapper/Timeshift snapshots'
     'fstab:Sync Per-UUID rules safely into /etc/fstab with findmnt --verify'
-    'image:Mount, CoW overlay, inspect, convert, or unmount disk images'
+    'gaming:1-Click Steam/Proton NTFS Game Library Guard'
+    'flatpak-bridge:Bridge Flatpak sandbox permission to mounted drive'
+    'trim:Safe SSD fstrim optimizer'
+    'zfs:OpenZFS Native Encryption & Boot Environment Inspector'
+    'oci:Docker/Podman/OCI Container Layer Inspector'
+    'hash:Live Chain-of-Custody dual hasher (SHA-256 + BLAKE3)'
+    'raid:mdadm Software RAID Forensic R/O Reassembler'
+    'clone:GNU ddrescue bad-sector cloning & live RO mount'
+    'alerts:Show live kernel /dev/kmsg storage panic alerts'
+    'remote:SSHFS, NBD, iSCSI & Ceph RBD remote storage'
+    'virtiofs:1-Click QEMU/KVM virtiofsd socket bridge'
+    'image:Mount, CoW/RAM overlay, inspect, convert, or unmount disk images'
     'bench:Run 64MB RW or 16MB zero-write raw RO I/O benchmark'
     'profile:Switch Mount Profile (normal | forensic | minimalist)'
     'debug-bundle:Export diagnostic .zip bundle'
@@ -74,7 +88,7 @@ _unimount "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c unimount -f
-for cmd in ls list status info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock rescue lvm btrfs fstab image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help
+for cmd in ls list status tui prompt notify-watch info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock gaming flatpak-bridge trim rescue lvm btrfs fstab zfs oci hash raid clone alerts remote virtiofs image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help
   complete -c unimount -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c unimount -n "__fish_seen_subcommand_from image" -a "mount unmount detach inspect convert ls list engines"
@@ -85,7 +99,7 @@ complete -c unimount -n "__fish_seen_subcommand_from completions" -a "bash zsh f
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName unimount -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('ls','list','status','info','mount','unmount','eject','mount-all','unmount-all','open','write-blocker','doctor','health','repair','locks','kill-eject','unlock','rescue','lvm','btrfs','fstab','image','bench','benchmark','profile','debug-bundle','rule','guard','logs','engines','web','setup','completions','about','version','help')
+    $cmds = @('ls','list','status','tui','prompt','notify-watch','info','mount','unmount','eject','mount-all','unmount-all','open','write-blocker','doctor','health','repair','locks','kill-eject','unlock','gaming','flatpak-bridge','trim','rescue','lvm','btrfs','fstab','zfs','oci','hash','raid','clone','alerts','remote','virtiofs','image','bench','benchmark','profile','debug-bundle','rule','guard','logs','engines','web','setup','completions','about','version','help')
     $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }

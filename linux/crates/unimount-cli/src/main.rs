@@ -4,6 +4,8 @@
 //! with macOS `bin/unimount` and Windows `unimount-cli`.
 
 mod completions;
+mod notify;
+mod tui;
 
 use serde_json::{json, Value};
 use std::io::{self, IsTerminal, Read};
@@ -149,7 +151,10 @@ GLOBAL FLAGS:
 
 COMMANDS:
   ls | list [--all]                      List discovered partitions (--all includes ignored)
-  status                                 Show daemon, profile, engine, and partition summary
+  status [--waybar]                      Show daemon/engine/partition summary or Waybar JSON
+  tui                                    Launch built-in interactive ratatui Terminal UI (SSH-ready)
+  prompt [--format starship|tmux|json]   Ultra-fast (<2ms) shell prompt status segment
+  notify-watch                           Watch USB/disk hotplug & pop interactive desktop notifications
   info <id>                              Inspect detailed metadata for one partition
   mount <id> [--rw | --ro]               Mount partition (respects Write-Blocker & Dirty Guard)
   unmount | eject <id> [--force]         Safely flush and unmount partition
@@ -310,6 +315,50 @@ fn main() {
             }
         }
         "status" => {
+            if rest.iter().any(|a| a == "--waybar") {
+                let st = unimount_core::prompt_state::read_prompt_state().unwrap_or_else(|| {
+                    let res = call_api("status", json!({}));
+                    unimount_core::prompt_state::PromptState {
+                        profile: res["mount_profile"].as_str().unwrap_or("normal").to_string(),
+                        mounted_count: res["partitions"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter(|p| {
+                                        p["mounted"].as_bool().unwrap_or(false)
+                                            && !p["is_host_os_drive"].as_bool().unwrap_or(false)
+                                    })
+                                    .count()
+                            })
+                            .unwrap_or(0)
+                            + res["mounted_images"].as_array().map(|a| a.len()).unwrap_or(0),
+                        write_blocked_count: res["partitions"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter(|p| p["rule"]["write_blocker"].as_bool().unwrap_or(false))
+                                    .count()
+                            })
+                            .unwrap_or(0),
+                        cow_overlay_count: res["mounted_images"]
+                            .as_array()
+                            .map(|arr| arr.iter().filter(|i| i["overlay"].as_bool().unwrap_or(false)).count())
+                            .unwrap_or(0),
+                        alert_count: res["storage_alerts"].as_array().map(|a| a.len()).unwrap_or(0),
+                        usb_bottleneck_count: 0,
+                        max_temp_c: res["partitions"]
+                            .as_array()
+                            .and_then(|arr| arr.iter().filter_map(|p| p["smart_temp_c"].as_i64()).max())
+                            .map(|t| t as i32),
+                    }
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string(&unimount_core::prompt_state::format_waybar_json(&st))
+                        .unwrap_or_else(|_| "{}".to_string())
+                );
+                return;
+            }
             let res = call_api("status", json!({}));
             if opts.json_out {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
@@ -326,6 +375,40 @@ fn main() {
             }
             EXIT_OK
         }
+        "tui" => match tui::run_tui(call_api) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                eprintln!("TUI error: {}", e);
+                EXIT_ERROR
+            }
+        },
+        "prompt" => {
+            let mut fmt = "starship";
+            for i in 0..rest.len() {
+                if rest[i] == "--format" && i + 1 < rest.len() {
+                    fmt = rest[i + 1].as_str();
+                } else if rest[i] == "--tmux" {
+                    fmt = "tmux";
+                }
+            }
+            if opts.json_out {
+                fmt = "json";
+            }
+            if let Some(st) = unimount_core::prompt_state::read_prompt_state() {
+                let out = unimount_core::prompt_state::format_prompt_segment(&st, fmt);
+                if !out.is_empty() {
+                    println!("{}", out);
+                }
+            }
+            EXIT_OK
+        }
+        "notify-watch" => match notify::run_hotplug_notifier(call_api) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                eprintln!("Notifier error: {}", e);
+                EXIT_MISSING_ENG
+            }
+        },
         "ls" | "list" => {
             let show_all = rest.iter().any(|a| a == "--all" || a == "-a");
             let res = call_api("status", json!({}));

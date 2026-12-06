@@ -42,6 +42,16 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
     let partitions = list_partitions(refresh_engines);
     let mounted_images = list_mounted_images();
     let recent_logs = read_recent_logs(80);
+    let alerts = crate::forensics::list_storage_alerts();
+
+    // Update sub-2ms `/run/unimount/prompt.state` for Starship/Powerlevel10k/tmux/Waybar
+    let p_state = crate::prompt_state::compute_prompt_state(
+        &cfg.global_settings.mount_profile,
+        &partitions,
+        &mounted_images,
+        alerts.len(),
+    );
+    crate::prompt_state::write_prompt_state(&p_state);
 
     json!({
         "success": true,
@@ -60,7 +70,7 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "lvm_vgs": crate::storage_linux::list_lvm_vgs(),
         "rescue_sessions": crate::rescue::list_rescue_sessions(),
         "mdadm_arrays": crate::forensics::list_mdadm_arrays(),
-        "storage_alerts": crate::forensics::list_storage_alerts(),
+        "storage_alerts": alerts,
         "clone_jobs": crate::forensics::list_clone_jobs(),
         "remote_mounts": crate::remote::list_remote_mounts(),
         "virtiofs_bridges": crate::virtiofs::list_virtiofs_bridges(),

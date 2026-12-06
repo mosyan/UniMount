@@ -88,6 +88,11 @@ fn run_daemon() {
                     &format!("[BOOT] {}", res["message"].as_str().unwrap_or("Done.")),
                 );
             }
+            unimount_core::prompt_state::refresh_prompt_state();
+        });
+    } else {
+        thread::spawn(|| {
+            unimount_core::prompt_state::refresh_prompt_state();
         });
     }
 

@@ -24,6 +24,7 @@ pub mod magic;
 pub mod models;
 pub mod mount;
 pub mod naming;
+pub mod prompt_state;
 pub mod remote;
 pub mod rescue;
 pub mod security;

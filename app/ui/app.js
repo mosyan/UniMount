@@ -498,8 +498,22 @@ function renderHeaderStatus(data) {
       }
     }
   } else if (isLin) {
+    const alerts = data.storage_alerts || [];
+    let linBanner = '';
+    if (alerts.length > 0) {
+      const latest = alerts[alerts.length - 1];
+      linBanner += `
+        <div class="alert-banner" style="border-color:var(--accent-red,#ef4444);margin-bottom:10px;">
+          <div>
+            <strong>🚨 Kernel Storage Alert (/dev/kmsg) — ${alerts.length} Event(s) Detected</strong>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Latest [${escapeHtml(latest.category || 'KERNEL')}]: <span class="mono">${escapeHtml((latest.message || '').slice(0, 140))}</span></div>
+          </div>
+          <button class="btn btn-danger-soft" onclick="openStorageAlertsModal()">Inspect Alerts</button>
+        </div>
+      `;
+    }
     if (!daemonActive || !sys.service_installed) {
-      banner.innerHTML = `
+      linBanner += `
         <div class="alert-banner">
           <div>
             <strong>${currentLang === 'id' ? 'UniMount Linux Daemon (unimountd) Belum Aktif sebagai Root' : 'UniMount Linux Daemon (unimountd) Not Running as Root'}</strong>
@@ -510,9 +524,8 @@ function renderHeaderStatus(data) {
           <button class="btn btn-primary" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install Tools & Aktifkan Daemon' : 'Install Tools & Enable Daemon'}</button>
         </div>
       `;
-    } else {
-      banner.innerHTML = '';
     }
+    banner.innerHTML = linBanner;
     const btnSetup = document.getElementById('btnEngineSetup');
     const qemuOk = Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed);
     if (engineSetupBox) {
@@ -742,6 +755,32 @@ function renderPartitions(data) {
     const smartBadge = (p.smart_temp_c !== null && p.smart_temp_c !== undefined)
       ? `<span class="smart-mini-badge" title="S.M.A.R.T. Temperature${p.smart_health ? ' · ' + escapeHtml(p.smart_health) : ''}">🌡 ${p.smart_temp_c}°C</span>`
       : '';
+    const usbBadge = (isLinuxPlatform(data) && p.usb_bottleneck)
+      ? `<span class="smart-mini-badge" style="border-color:var(--accent-amber,#f59e0b);color:var(--accent-amber,#f59e0b);" title="USB 2.0 Bottleneck Detected (${escapeHtml(String(p.usb_speed_mbps || 480))} Mbps) — Connect to a USB 3.x port for full NVMe/SSD speed">⚡ USB 2.0</span>`
+      : '';
+    const luksTokensBadge = (isLinuxPlatform(data) && Array.isArray(p.luks_tokens) && p.luks_tokens.length > 0)
+      ? `<span class="engine-mini-badge" title="LUKS2 Hardware Token Enrolled: ${escapeHtml(p.luks_tokens.join(', '))}">🔑 ${escapeHtml(p.luks_tokens.map(tk => tk.replace('systemd-', '').toUpperCase()).join('/'))}</span>`
+      : '';
+    if (isLinuxPlatform(data) && !isHostOs) {
+      const linExtras = [];
+      if (['ext4', 'ext3', 'btrfs', 'xfs', 'f2fs'].includes(p.filesystem) && !p.encrypted) {
+        linExtras.push(`<button class="btn btn-secondary" title="1-Click Linux OS Rescue & Chroot Mount" onclick="mountLinuxRescue('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}')">🚑 Rescue</button>`);
+      }
+      if (p.filesystem === 'btrfs') {
+        linExtras.push(`<button class="btn btn-secondary" title="Btrfs Subvolumes, Snapper & Timeshift Time-Travel" onclick="openBtrfsSubvolsModal('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}')">🌿 Subvols</button>`);
+      }
+      if (p.filesystem === 'ntfs') {
+        linExtras.push(`<button class="btn btn-secondary" title="Configure Steam & Proton NTFS Library Guard (compatdata symlink)" onclick="setupSteamNtfs('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}')">🎮 Steam Guard</button>`);
+      }
+      if (p.mounted && p.read_write) {
+        linExtras.push(`<button class="btn btn-secondary" title="Safe SSD TRIM (fstrim -v)" onclick="runLinuxFstrim('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}')">✂️ fstrim</button>`);
+      }
+      if (p.mounted) {
+        linExtras.push(`<button class="btn btn-secondary" title="Expose mounted partition to QEMU/KVM via virtiofsd" onclick="openVirtiofsModal('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}')">🖥 virtiofs</button>`);
+      }
+      linExtras.push(`<button class="btn btn-secondary" title="Forensic Chain-of-Custody BLAKE3 + SHA-256 Hash" onclick="runForensicHash('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}', ${isWriteBlocked})">🔐 Hash</button>`);
+      secondaryRowHtml += linExtras.join('');
+    }
     const isDirtySb = p.superblock_state === 'dirty' || p.superblock_state === 'hibernated';
     const dirtyWarningHtml = isDirtySb ? `
       <div class="dirty-warning-strip">
@@ -758,6 +797,8 @@ function renderPartitions(data) {
           </div>
           <div class="part-head-badges">
             ${engineBadge}
+            ${luksTokensBadge}
+            ${usbBadge}
             ${smartBadge}
             <span class="fs-badge ${fsClass}">${fsUpper}</span>
             ${isHostOs
@@ -1018,6 +1059,28 @@ function renderRules(data) {
             </div>
           </div>
           ` : ''}
+          ${isLin ? `
+          <label class="toggle-row">
+            <div class="toggle-row-text">
+              <strong>ID-Mapped Mount (Kernel 5.12+ — No <code>chown</code>)</strong>
+              <span>Maps foreign Linux UIDs to your current desktop user transparently without modifying disk permissions</span>
+            </div>
+            <div class="switch-wrap">
+              <input type="checkbox" id="idmap_${uidEsc}" ${r.idmap_current_user === true ? 'checked' : ''}>
+              <span class="switch-slider"></span>
+            </div>
+          </label>
+          <label class="toggle-row">
+            <div class="toggle-row-text">
+              <strong>SELinux Container Context (<code>container_file_t</code>)</strong>
+              <span>Applies SELinux mount context on Enforcing Fedora/RHEL/CentOS hosts for Docker/Podman bind mounts</span>
+            </div>
+            <div class="switch-wrap">
+              <input type="checkbox" id="selinux_${uidEsc}" ${r.selinux_container_context === true ? 'checked' : ''}>
+              <span class="switch-slider"></span>
+            </div>
+          </label>
+          ` : ''}
         </div>
 
         <div class="rule-card-footer">
@@ -1030,7 +1093,16 @@ function renderRules(data) {
 
 function renderEngines(data) {
   const eng = data.engines || {};
-  if (!hasStateChanged('engines', eng)) return;
+  const isLin = isLinuxPlatform(data);
+  const linToolkitState = isLin ? {
+    lvm: (data.lvm_vgs || []).length,
+    rescue: (data.rescue_sessions || []).length,
+    mdadm: (data.mdadm_arrays || []).length,
+    alerts: (data.storage_alerts || []).length,
+    remotes: (data.remote_mounts || []).length,
+    virtio: (data.virtiofs_bridges || []).length
+  } : null;
+  if (!hasStateChanged('engines', { eng, linToolkitState })) return;
   const grid = document.getElementById('engineGrid');
 
   const cards = isWindowsPlatform(data) ? [
@@ -1258,6 +1330,10 @@ function renderEngines(data) {
       ${c.actionBtn ? `<div>${c.actionBtn}</div>` : ''}
     </div>
   `).join('');
+
+  if (isLin) {
+    renderLinuxToolkitPanel(data);
+  }
 }
 
 let _cachedLogs = [];
@@ -1477,6 +1553,8 @@ async function savePartitionRule(gpt_uuid, filesystem) {
     run_fsck_premount: document.getElementById('fsck_' + gpt_uuid) ? document.getElementById('fsck_' + gpt_uuid).checked : false,
     linux_uid: Number.isFinite(uidRaw) ? uidRaw : 1000,
     linux_gid: Number.isFinite(gidRaw) ? gidRaw : 1000,
+    idmap_current_user: document.getElementById('idmap_' + gpt_uuid) ? document.getElementById('idmap_' + gpt_uuid).checked : Boolean(prev.idmap_current_user),
+    selinux_container_context: document.getElementById('selinux_' + gpt_uuid) ? document.getElementById('selinux_' + gpt_uuid).checked : Boolean(prev.selinux_container_context),
     write_blocker: Boolean(prev.write_blocker),
     symlink_path: prev.symlink_path || null,
     notes: prev.notes || ''
@@ -1737,7 +1815,9 @@ async function mountSelectedImage() {
   showToast('Mounting: ' + filePath + '...');
   const res = mode === 'cow'
     ? await callApi('mount_image_overlay', { file_path: filePath })
-    : await callApi('mount_image', { file_path: filePath, mode });
+    : mode === 'ram_overlay'
+      ? await callApi('mount_image_ram_overlay', { file_path: filePath })
+      : await callApi('mount_image', { file_path: filePath, mode });
   if (res.success) {
     showToast(res.message || 'Image mounted!');
   } else if (res.requires_password) {
@@ -1843,6 +1923,15 @@ function renderImagesTab(data) {
   const ie = data.image_engines || {};
   const isWin = isWindowsPlatform(data);
   const isLin = isLinuxPlatform(data);
+  if (isLin) {
+    const modeSel = document.getElementById('imageModeSelect');
+    if (modeSel && !modeSel.querySelector('option[value="ram_overlay"]')) {
+      const opt = document.createElement('option');
+      opt.value = 'ram_overlay';
+      opt.textContent = 'RAM-Overlay (tmpfs Live ISO)';
+      modeSel.appendChild(opt);
+    }
+  }
   const categories = isWin ? [
     {
       title: 'Native VirtDisk + VM Disks',
@@ -1877,8 +1966,8 @@ function renderImagesTab(data) {
       title: 'Native Loop + Zero-Copy VM Disks',
       ready: Boolean(ie.losetup),
       badge: ie.qemu_nbd ? 'losetup + QEMU-NBD Ready' : 'losetup Ready (qemu-nbd Optional)',
-      tags: ['.iso', '.img', '.raw', '.dd', '.qcow2', '.vmdk', '.vdi', '.vhd', '.vhdx', '.dmg'],
-      note: ie.qemu_nbd ? 'Kernel losetup --partscan & qemu-nbd active (Native CoW qcow2 Overlay Ready).' : 'Kernel losetup active. Install qemu-utils (qemu-nbd + qemu-img) for zero-copy VM disks & CoW.'
+      tags: ['.iso', '.img', '.raw', '.dd', '.simg', '.qcow2', '.vmdk', '.vdi', '.vhd', '.vhdx', '.dmg'],
+      note: ie.qemu_nbd ? 'Kernel losetup --partscan, Android Sparse (.simg), Live ISO RAM-Overlay & qemu-nbd active (Native CoW qcow2 Overlay Ready).' : 'Kernel losetup, Android Sparse (.simg) & Live ISO RAM-Overlay active. Install qemu-utils for zero-copy VM disks & CoW.'
     },
     {
       title: 'Archives & Linux RootFS',
@@ -1992,7 +2081,11 @@ function openUnlockModal(target, label, encType) {
             <option value="ro">Read-Only (Safe Mode)</option>
           </select>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;flex-wrap:wrap;">
+          ${(isLinuxPlatform() && (encType || '').toLowerCase().includes('luks')) ? `
+          <button type="button" class="btn btn-secondary" onclick="submitUnlockEncryptedToken('${escapeJsAttr(target)}', '${escapeJsAttr(encType)}')">
+            🔑 Unlock via TPM2 / FIDO2 Token
+          </button>` : ''}
           <button type="button" class="btn btn-primary" onclick="submitUnlockEncrypted('${escapeJsAttr(target)}', '${escapeJsAttr(encType)}')">
             ${t('btn_unlock_mount')}
           </button>
@@ -2215,4 +2308,420 @@ async function saveSymlinkPin(uuid) {
   const res = await callApi('set_symlink_pin', { gpt_uuid: uuid, symlink_path: sym });
   showToast((res && res.message) || 'Symlink updated.');
   await refreshStatus();
+}
+
+// ============================================================================
+// Linux-Exclusive Control Center Toolkit (Phases E–J — Strictly Linux-Only)
+// ============================================================================
+
+function renderLinuxToolkitPanel(data) {
+  const tabEngines = document.getElementById('tab-engines');
+  if (!tabEngines) return;
+  let host = document.getElementById('linuxExclusiveToolkit');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'linuxExclusiveToolkit';
+    host.style.marginTop = '20px';
+    tabEngines.appendChild(host);
+  }
+  const lvmCount = (data.lvm_vgs || []).length;
+  const rescueCount = (data.rescue_sessions || []).length;
+  const raidCount = (data.mdadm_arrays || []).length;
+  const remoteCount = (data.remote_mounts || []).length;
+  const virtioCount = (data.virtiofs_bridges || []).length;
+  const alertCount = (data.storage_alerts || []).length;
+
+  host.innerHTML = `
+    <div class="settings-card">
+      <div class="settings-card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <h3>🐧 Linux-Exclusive Power &amp; Forensics Toolkit</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11.5px;">
+          <span class="pill"><span class="dot ${lvmCount > 0 ? 'green' : 'gray'}"></span> LVM2 VGs: ${lvmCount}</span>
+          <span class="pill"><span class="dot ${rescueCount > 0 ? 'amber' : 'gray'}"></span> Rescue: ${rescueCount}</span>
+          <span class="pill"><span class="dot ${raidCount > 0 ? 'green' : 'gray'}"></span> mdadm: ${raidCount}</span>
+          <span class="pill"><span class="dot ${remoteCount > 0 ? 'green' : 'gray'}"></span> Remotes: ${remoteCount}</span>
+          <span class="pill"><span class="dot ${virtioCount > 0 ? 'green' : 'gray'}"></span> virtiofs: ${virtioCount}</span>
+          <span class="pill"><span class="dot ${alertCount > 0 ? 'amber' : 'green'}"></span> kmsg Alerts: ${alertCount}</span>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 16px;">
+        <button class="btn btn-secondary btn-sm" onclick="activateLinuxLvm()">📦 Activate LVM2 VGs</button>
+        <button class="btn btn-secondary btn-sm" onclick="assembleLinuxRaidRo()">🛡 Forensic mdadm RAID (R/O)</button>
+        <button class="btn btn-secondary btn-sm" onclick="openSafeFstabModal()">📝 Safe /etc/fstab Sync</button>
+        <button class="btn btn-secondary btn-sm" onclick="openZfsModal()">💎 OpenZFS Boot Envs</button>
+        <button class="btn btn-secondary btn-sm" onclick="openOciModal()">🐳 Docker / Podman OCI</button>
+        <button class="btn btn-secondary btn-sm" onclick="openRemoteStorageModal()">🌐 Remote (SSHFS/NBD/iSCSI/RBD)</button>
+        <button class="btn btn-secondary btn-sm" onclick="openFlatpakBridgeModal()">📱 Flatpak FS Bridge</button>
+        <button class="btn btn-secondary btn-sm" onclick="openStorageAlertsModal()">🚨 Kernel /dev/kmsg Alerts</button>
+        <button class="btn btn-secondary btn-sm" onclick="openLinuxCliSnippetsModal()">⌨️ TUI / Waybar / Starship</button>
+      </div>
+    </div>
+  `;
+}
+
+async function submitUnlockEncryptedToken(target, encType) {
+  const mode = document.getElementById('unlockModeSelect')?.value || 'rw';
+  showToast('Unlocking LUKS2 volume via hardware token (TPM2 / FIDO2)...');
+  const res = await callApi('unlock_encrypted', {
+    target,
+    password: '',
+    recovery_key: '',
+    mode,
+    encryption_type: encType,
+    token_mode: 'token_only'
+  });
+  if (res && res.success) {
+    closeModal();
+    showToast(res.message || 'Unlocked via Hardware Token!');
+    await refreshStatus();
+  } else {
+    openModal('Hardware Token Unlock', 'LUKS2 TOKEN', 'warn', `<p>${escapeHtml((res && res.message) || 'Hardware token unlock failed.')}</p>`);
+  }
+}
+
+async function mountLinuxRescue(id, name) {
+  showToast(`Mounting Linux OS Rescue hierarchy for ${name}...`);
+  const res = await callApi('mount_rescue', { id });
+  if (res && res.success) {
+    const chrootCmd = `sudo chroot ${res.root_mount || ''}`;
+    openModal(
+      `1-Click OS Rescue — ${name}`,
+      'RESCUE READY',
+      'ok',
+      `<p>${escapeHtml(res.message || 'OS Rescue hierarchy mounted.')}</p>
+       <div class="modal-pre">${escapeHtml(chrootCmd)}\n\n# Or via CLI:\nsudo unimount rescue ${escapeHtml(id)}</div>
+       <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+         <button class="btn btn-danger-soft" onclick="cleanupLinuxRescue('${escapeJsAttr(id)}')">Cleanup Rescue Mounts</button>
+       </div>`
+    );
+  } else {
+    openModal(`OS Rescue — ${name}`, 'INFO', 'warn', `<p>${escapeHtml((res && res.message) || 'Failed to mount OS Rescue.')}</p>`);
+  }
+  await refreshStatus();
+}
+
+async function cleanupLinuxRescue(id) {
+  closeModal();
+  showToast('Cleaning up OS Rescue mounts...');
+  const res = await callApi('cleanup_rescue', { id });
+  showToast((res && res.message) || 'Rescue cleanup done.');
+  await refreshStatus();
+}
+
+async function openBtrfsSubvolsModal(id, name) {
+  showToast(`Scanning Btrfs subvolumes & Snapper/Timeshift snapshots on ${name}...`);
+  const res = await callApi('btrfs_list', { id });
+  const subvols = (res && res.subvolumes) || [];
+  if (!res || !res.success || subvols.length === 0) {
+    openModal(`Btrfs Subvolumes — ${name}`, 'BTRFS', 'info', `<p>${escapeHtml((res && res.message) || 'No Btrfs subvolumes detected.')}</p>`);
+    return;
+  }
+  const rows = subvols.map(sv => {
+    const path = sv.path || '';
+    const desc = sv.description ? ` — ${sv.description}` : '';
+    const badge = sv.source ? `[${sv.source.toUpperCase()}] ` : '';
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle,rgba(255,255,255,0.08));">
+        <div style="min-width:0;">
+          <div class="mono" style="font-size:12px;font-weight:600;">${escapeHtml(badge + path)}</div>
+          ${desc ? `<div style="font-size:11px;color:var(--text-secondary);">${escapeHtml(desc)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button class="btn btn-secondary btn-sm" onclick="mountBtrfsSubvol('${escapeJsAttr(id)}', '${escapeJsAttr(path)}', 'ro')">Mount R/O</button>
+          <button class="btn btn-primary btn-sm" onclick="cloneBtrfsSnap('${escapeJsAttr(id)}', '${escapeJsAttr(path)}')">Clone</button>
+        </div>
+      </div>`;
+  }).join('');
+  openModal(
+    `Btrfs Time-Travel — ${name}`,
+    `${subvols.length} SUBVOL(S)`,
+    'ok',
+    `<div style="max-height:360px;overflow:auto;">${rows}</div>`
+  );
+}
+
+async function mountBtrfsSubvol(id, subvol, mode) {
+  showToast(`Mounting Btrfs subvolume ${subvol} (${mode})...`);
+  const res = await callApi('btrfs_mount', { id, subvol, mode });
+  showToast((res && res.message) || 'Subvolume mount processed.');
+  await refreshStatus();
+}
+
+async function cloneBtrfsSnap(id, snapshot) {
+  const safeSuffix = 'restore_' + Math.floor(Date.now() / 1000);
+  showToast(`Cloning Btrfs snapshot ${snapshot} -> ${safeSuffix}...`);
+  const res = await callApi('btrfs_clone', { id, snapshot, new_name: safeSuffix });
+  showToast((res && res.message) || 'Snapshot cloned.');
+  await refreshStatus();
+}
+
+async function setupSteamNtfs(id, name) {
+  showToast(`Applying Steam & Proton NTFS Guard on ${name}...`);
+  const res = await callApi('setup_steam_ntfs', { id });
+  openModal(
+    `Steam & Proton NTFS Guard — ${name}`,
+    res && res.success ? 'READY' : 'INFO',
+    res && res.success ? 'ok' : 'warn',
+    `<p>${escapeHtml((res && res.message) || 'Done.')}</p>`
+  );
+  await refreshStatus();
+}
+
+async function runLinuxFstrim(id, name) {
+  showToast(`Running safe SSD fstrim on ${name}...`);
+  const res = await callApi('fstrim_partition', { id });
+  openModal(
+    `Safe SSD TRIM (fstrim) — ${name}`,
+    res && res.success ? 'TRIMMED' : 'INFO',
+    res && res.success ? 'ok' : 'warn',
+    `<p>${escapeHtml((res && res.message) || 'Done.')}</p>
+     ${res && res.output ? `<div class="modal-pre">${escapeHtml(res.output)}</div>` : ''}`
+  );
+}
+
+async function runForensicHash(id, name, isWriteBlocked) {
+  showToast(`Computing Chain-of-Custody BLAKE3 + SHA-256 on ${name}...`, 10000);
+  const res = await callApi('hash_device', { id, require_blkroset: Boolean(isWriteBlocked), save_report: true });
+  if (res && res.success) {
+    const out = [
+      `Device:  ${res.device || id}`,
+      `Bytes:   ${res.bytes_hashed ?? '-'}`,
+      `BLKRO:   ${res.blkroset_verified ? 'VERIFIED (0-Bit Read-Only)' : 'Unlocked'}`,
+      `SHA-256: ${res.sha256 || '-'}`,
+      `BLAKE3:  ${res.blake3 || '-'}`,
+      res.report_path ? `Report:  ${res.report_path}` : ''
+    ].filter(Boolean).join('\n');
+    openModal(`Chain-of-Custody Hash — ${name}`, 'VERIFIED', 'ok', `<div class="modal-pre">${escapeHtml(out)}</div>`);
+  } else {
+    openModal(`Chain-of-Custody Hash — ${name}`, 'BLOCKED / INFO', 'warn', `<p>${escapeHtml((res && res.message) || 'Hash failed. Enable Write-Blocker first for strict forensic mode.')}</p>`);
+  }
+}
+
+async function openVirtiofsModal(id, name) {
+  showToast(`Starting virtiofsd bridge for ${name}...`);
+  const res = await callApi('virtiofs_start', { id });
+  if (res && res.success) {
+    const snippet = [
+      `# Socket: ${res.socket_path || ''}`,
+      `# Tag:    ${res.tag || ''}`,
+      '',
+      '# QEMU CLI Snippet:',
+      res.qemu_args || '',
+      '',
+      '# libvirt XML Snippet:',
+      res.libvirt_xml || ''
+    ].join('\n');
+    openModal(
+      `QEMU/KVM virtiofs Bridge — ${name}`,
+      'ACTIVE',
+      'ok',
+      `<div class="modal-pre">${escapeHtml(snippet)}</div>
+       <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+         <button class="btn btn-danger-soft" onclick="stopVirtiofsBridge('${escapeJsAttr(res.tag || id)}')">Stop virtiofsd Bridge</button>
+       </div>`
+    );
+  } else {
+    openModal(`virtiofs Bridge — ${name}`, 'INFO', 'warn', `<p>${escapeHtml((res && res.message) || 'Install virtiofsd to share mounted drives with QEMU/KVM guests.')}</p>`);
+  }
+  await refreshStatus();
+}
+
+async function stopVirtiofsBridge(target) {
+  closeModal();
+  const res = await callApi('virtiofs_stop', { target });
+  showToast((res && res.message) || 'virtiofsd stopped.');
+  await refreshStatus();
+}
+
+async function activateLinuxLvm() {
+  showToast('Scanning & activating LVM2 Volume Groups (vgchange -ay)...');
+  const res = await callApi('lvm_activate', {});
+  openModal('LVM2 Volume Groups', res && res.success ? 'ACTIVE' : 'INFO', res && res.success ? 'ok' : 'warn', `<p>${escapeHtml((res && res.message) || 'Done.')}</p>`);
+  await refreshStatus(true);
+}
+
+async function assembleLinuxRaidRo() {
+  showToast('Assembling Linux mdadm RAID arrays in Forensic Read-Only mode...');
+  const res = await callApi('raid_assemble_ro', {});
+  openModal('Forensic mdadm RAID (R/O)', res && res.success ? 'ASSEMBLED' : 'INFO', res && res.success ? 'ok' : 'warn', `<p>${escapeHtml((res && res.message) || 'Done.')}</p>`);
+  await refreshStatus(true);
+}
+
+async function openSafeFstabModal() {
+  showToast('Running Safe /etc/fstab Dry-Run & findmnt --verify...');
+  const res = await callApi('fstab_sync', { dry_run: true, lazy: false });
+  openModal(
+    'Safe /etc/fstab Generator (nofail + findmnt --verify)',
+    res && res.success ? 'DRY-RUN OK' : 'INFO',
+    res && res.success ? 'ok' : 'warn',
+    `<p>${escapeHtml((res && res.message) || 'Preview generated.')}</p>
+     <div class="modal-pre">${escapeHtml((res && res.preview) || '# No managed partitions configured for boot auto-mount.')}</div>
+     <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+       <button class="btn btn-secondary" onclick="runSafeFstabRollback()">↩ Rollback Backup</button>
+       <button class="btn btn-secondary" onclick="runSafeFstabApply(true)">Apply (Lazy Automount)</button>
+       <button class="btn btn-primary" onclick="runSafeFstabApply(false)">Apply Safe /etc/fstab</button>
+     </div>`
+  );
+}
+
+async function runSafeFstabApply(lazy) {
+  const res = await callApi('fstab_sync', { dry_run: false, lazy: Boolean(lazy) });
+  closeModal();
+  showToast((res && res.message) || '/etc/fstab updated.');
+}
+
+async function runSafeFstabRollback() {
+  const res = await callApi('fstab_rollback', {});
+  closeModal();
+  showToast((res && res.message) || '/etc/fstab restored from backup.');
+}
+
+async function openZfsModal() {
+  showToast('Inspecting OpenZFS Datasets & Boot Environments...');
+  const res = await callApi('zfs_datasets', {});
+  const list = (res && res.datasets) || [];
+  if (!res || !res.success || list.length === 0) {
+    openModal('OpenZFS Boot Environments', 'ZFS', 'info', `<p>${escapeHtml((res && res.message) || 'No ZFS datasets or zfs binary detected on this host.')}</p>`);
+    return;
+  }
+  const rows = list.map(d => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle,rgba(255,255,255,0.08));">
+      <div>
+        <div class="mono" style="font-size:12px;font-weight:600;">${escapeHtml(d.name || '')}</div>
+        <div style="font-size:11px;color:var(--text-secondary);">canmount=${escapeHtml(d.canmount || '-')} · key=${escapeHtml(d.keystatus || '-')} · ${escapeHtml(d.mountpoint || '-')}</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" onclick="mountZfsDataset('${escapeJsAttr(d.name || '')}', 'ro')">Mount R/O</button>
+    </div>`).join('');
+  openModal('OpenZFS Boot Environments', `${list.length} DATASET(S)`, 'ok', `<div style="max-height:360px;overflow:auto;">${rows}</div>`);
+}
+
+async function mountZfsDataset(dataset, mode) {
+  const res = await callApi('zfs_unlock_mount', { dataset, password: '', mode });
+  showToast((res && res.message) || 'ZFS mount processed.');
+  await refreshStatus();
+}
+
+async function openOciModal() {
+  showToast('Scanning Docker & Podman overlay2 layers...');
+  const res = await callApi('oci_list', {});
+  const layers = (res && res.layers) || [];
+  const rows = layers.length === 0
+    ? '<p>No local Docker (/var/lib/docker/overlay2) or Podman overlay directories detected. You can also mount any OCI/Docker `.tar` archive directly from the Images tab.</p>'
+    : layers.slice(0, 40).map(l => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle,rgba(255,255,255,0.08));">
+        <div class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;">[${escapeHtml(l.runtime || 'OCI')}] ${escapeHtml(l.id || l.path || '')}</div>
+        <button class="btn btn-secondary btn-sm" onclick="mountOciLayer('${escapeJsAttr(l.path || l.id || '')}')">Mount R/O</button>
+      </div>`).join('');
+  openModal('Docker / Podman OCI Inspector (Strict R/O)', `${layers.length} LAYER(S)`, 'info', `<div style="max-height:360px;overflow:auto;">${rows}</div>`);
+}
+
+async function mountOciLayer(target) {
+  const res = await callApi('oci_mount', { target });
+  showToast((res && res.message) || 'OCI layer mounted R/O.');
+  await refreshStatus();
+}
+
+function openRemoteStorageModal() {
+  const remotes = (currentState && currentState.remote_mounts) || [];
+  const activeHtml = remotes.length === 0
+    ? '<p style="font-size:12px;color:var(--text-secondary);">No active SSHFS / NBD / iSCSI / Ceph RBD mounts.</p>'
+    : remotes.map(r => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle,rgba(255,255,255,0.08));">
+        <div class="mono" style="font-size:11.5px;">[${escapeHtml((r.kind || '').toUpperCase())}] ${escapeHtml(r.source || '')} → ${escapeHtml(r.mount_point || '')}</div>
+        <button class="btn btn-danger-soft btn-sm" onclick="unmountRemoteMount('${escapeJsAttr(r.id || r.mount_point || '')}')">Unmount</button>
+      </div>`).join('');
+  openModal(
+    'Remote Storage (SSHFS / NBD / iSCSI / Ceph RBD)',
+    `${remotes.length} ACTIVE`,
+    'info',
+    `${activeHtml}
+     <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
+       <input type="text" id="remoteSshfsSpec" class="ui-input mono" style="flex:1;" placeholder="user@host:/remote/path (SSHFS)" />
+       <button class="btn btn-primary btn-sm" onclick="submitRemoteSshfs()">Mount SSHFS</button>
+     </div>
+     <div style="margin-top:8px;font-size:11.5px;color:var(--text-secondary);">CLI also supports <code>unimount remote nbd</code>, <code>unimount iscsi discover/login</code>, and <code>unimount rbd map</code>.</div>`
+  );
+}
+
+async function submitRemoteSshfs() {
+  const spec = (document.getElementById('remoteSshfsSpec')?.value || '').trim();
+  if (!spec) {
+    showToast('Enter user@host:/path first.');
+    return;
+  }
+  showToast(`Mounting SSHFS ${spec}...`);
+  const res = await callApi('remote_mount_sshfs', { spec, mode: 'rw' });
+  closeModal();
+  showToast((res && res.message) || 'SSHFS complete.');
+  await refreshStatus();
+}
+
+async function unmountRemoteMount(target) {
+  closeModal();
+  const res = await callApi('remote_unmount', { target });
+  showToast((res && res.message) || 'Remote unmounted.');
+  await refreshStatus();
+}
+
+function openFlatpakBridgeModal() {
+  const mounted = (currentState?.partitions || []).filter(p => p.mounted && !p.is_host_os_drive);
+  const opts = mounted.map(p => `<option value="${escapeHtml(p.mount_point)}">${escapeHtml(p.resolved_name)} (${escapeHtml(p.mount_point)})</option>`).join('');
+  openModal(
+    'Flatpak Permission Bridge',
+    'FLATPAK OVERRIDE',
+    'info',
+    `<p style="font-size:12px;color:var(--text-secondary);">Expose a UniMount mount point to sandboxed Flatpak apps (Steam, Heroic, Lutris, VLC) via <code>flatpak override --user --filesystem=&lt;path&gt;</code>.</p>
+     <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+       <select id="flatpakMpSelect" class="ui-select">${opts || '<option value="">No external drives currently mounted</option>'}</select>
+       <input type="text" id="flatpakAppIdInput" class="ui-input mono" placeholder="Optional App ID (blank = all Flatpaks, or com.valvesoftware.Steam)" />
+       <div style="display:flex;justify-content:flex-end;">
+         <button class="btn btn-primary btn-sm" onclick="submitFlatpakBridge()">Apply Flatpak Override</button>
+       </div>
+     </div>`
+  );
+}
+
+async function submitFlatpakBridge() {
+  const mount_point = document.getElementById('flatpakMpSelect')?.value || '';
+  const app_id = (document.getElementById('flatpakAppIdInput')?.value || '').trim() || null;
+  if (!mount_point) {
+    showToast('Mount an external partition first.');
+    return;
+  }
+  const res = await callApi('bridge_flatpak', { mount_point, app_id });
+  closeModal();
+  showToast((res && res.message) || 'Flatpak permission applied.');
+}
+
+function openStorageAlertsModal() {
+  const alerts = (currentState && currentState.storage_alerts) || [];
+  const body = alerts.length === 0
+    ? '<p>✅ Zero kernel storage panic / I/O errors detected in <code>/dev/kmsg</code>.</p>'
+    : `<div class="modal-pre">${escapeHtml(alerts.map(a => `[${a.timestamp || ''}] [${a.severity || 'WARN'}] [${a.category || 'KERNEL'}] ${a.message || ''}`).join('\n'))}</div>`;
+  openModal('Real-Time Kernel /dev/kmsg Storage Alerts', `${alerts.length} EVENT(S)`, alerts.length > 0 ? 'warn' : 'ok', body);
+}
+
+function openLinuxCliSnippetsModal() {
+  const snippet = [
+    '# 1. Interactive Keyboard TUI (SSH / TTY / Hyprland / i3)',
+    'unimount tui',
+    '',
+    '# 2. Waybar Custom Module (~/.config/waybar/config)',
+    '"custom/unimount": {',
+    '  "exec": "unimount status --waybar",',
+    '  "return-type": "json",',
+    '  "interval": 5,',
+    '  "on-click": "unimount web"',
+    '}',
+    '',
+    '# 3. Ultra-Fast (< 2ms) Starship Prompt (~/.config/starship.toml)',
+    '[custom.unimount]',
+    'command = "unimount prompt"',
+    'when = "test -f /run/unimount/prompt.state"',
+    'style = "bold cyan"',
+    '',
+    '# 4. Interactive Hotplug Desktop Notifier (Hyprland / Sway / i3)',
+    'unimount notify-watch'
+  ].join('\n');
+  openModal('Linux Power-User Integrations (TUI / Waybar / Starship)', 'CLI & WM', 'ok', `<div class="modal-pre">${escapeHtml(snippet)}</div>`);
 }
