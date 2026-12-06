@@ -5,8 +5,9 @@ use crate::linux_disk::resolve_partition;
 use crate::logging::log;
 use crate::models::BenchmarkResult;
 use serde_json::{json, Value};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::Instant;
@@ -39,27 +40,50 @@ pub fn benchmark_partition(id: &str) -> Value {
         return serde_json::to_value(res).unwrap_or_else(|_| json!({ "success": false }));
     }
 
-    let tmp_path = Path::new(&part.mount_point).join(format!(".unimount_bench_{}.tmp", std::process::id()));
+    let tmp_path = Path::new(&part.mount_point).join(format!(
+        ".unimount_bench_{}_{:016x}.tmp",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
     let mut pattern = vec![0u8; CHUNK_SIZE];
-    for chunk in pattern.as_chunks_mut::<4>().0 {
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    for chunk in pattern.chunks_exact_mut(4) {
         chunk.copy_from_slice(&0x55AA_5AA5u32.to_le_bytes());
     }
+
+    // Open exclusively with O_CREAT | O_EXCL | O_NOFOLLOW (prevents root symlink overwrite LPE!)
+    let mut bench_file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp_path)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            return json!({
+                "success": false,
+                "message": format!("Failed creating benchmark file on {}: {}", part.mount_point, e)
+            });
+        }
+    };
 
     // 1. Sequential Write (64 MB + fsync)
     let w_start = Instant::now();
     let write_res: std::io::Result<()> = (|| {
-        let mut f = File::create(&tmp_path)?;
         let mut written = 0usize;
         while written < RW_BENCH_BYTES {
-            f.write_all(&pattern)?;
+            bench_file.write_all(&pattern)?;
             written += CHUNK_SIZE;
         }
-        f.sync_all()?;
-        drop_page_cache(&f);
+        bench_file.sync_all()?;
+        drop_page_cache(&bench_file);
         Ok(())
     })();
 
     if let Err(e) = write_res {
+        drop(bench_file);
         let _ = fs::remove_file(&tmp_path);
         return json!({
             "success": false,
@@ -69,15 +93,15 @@ pub fn benchmark_partition(id: &str) -> Value {
     let w_secs = w_start.elapsed().as_secs_f64().max(0.001);
     let write_mbps = (RW_BENCH_BYTES as f64 / (1024.0 * 1024.0)) / w_secs;
 
-    // 2. Sequential Read (64 MB)
+    // 2. Sequential Read (64 MB) reusing the same O_NOFOLLOW FD (zero TOCTOU!)
     let r_start = Instant::now();
     let mut read_buf = vec![0u8; CHUNK_SIZE];
     let mut read_total = 0usize;
     let read_res: std::io::Result<()> = (|| {
-        let mut f = File::open(&tmp_path)?;
-        drop_page_cache(&f);
+        bench_file.seek(SeekFrom::Start(0))?;
+        drop_page_cache(&bench_file);
         loop {
-            let n = f.read(&mut read_buf)?;
+            let n = bench_file.read(&mut read_buf)?;
             if n == 0 {
                 break;
             }
@@ -87,6 +111,7 @@ pub fn benchmark_partition(id: &str) -> Value {
     })();
 
     // Always clean up temp benchmark file
+    drop(bench_file);
     let _ = fs::remove_file(&tmp_path);
 
     if let Err(e) = read_res {

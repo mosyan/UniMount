@@ -183,13 +183,25 @@ fn unlock_and_mount_zfs_inner(root_dataset: &str, passphrase: &str, readonly: bo
         }
     }
 
+    let cfg = crate::config::load_config();
+    let effective_ro = readonly || cfg.global_settings.mount_profile == "forensic";
+
     // 2. Mount hierarchy safely under `<mount_base>/ZFS_<sanitized_root>` (never colliding with host `/`)
     let base_dir = default_mount_base().join(format!("ZFS_{}", sanitize_volume_name(&ds.replace('/', "_"))));
     let _ = fs::create_dir_all(&base_dir);
     let mut mounted_paths = Vec::new();
+    let mut errors = Vec::new();
 
     for d in &targets {
         if d.mounted || d.canmount == "off" || d.mountpoint == "none" || d.mountpoint == "legacy" {
+            continue;
+        }
+        // Reject path traversal in ZFS mountpoint property
+        if std::path::Path::new(&d.mountpoint)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            errors.push(format!("Blocked unsafe mountpoint '{}' on {}", d.mountpoint, d.name));
             continue;
         }
         let rel = if d.mountpoint == "/" {
@@ -204,21 +216,35 @@ fn unlock_and_mount_zfs_inner(root_dataset: &str, passphrase: &str, readonly: bo
         };
         let _ = fs::create_dir_all(&target_mp);
         let mp_str = target_mp.to_string_lossy().to_string();
-        let opts = if readonly { "zfsutil,ro" } else { "zfsutil,rw" };
+        let opts = if effective_ro { "zfsutil,ro" } else { "zfsutil,rw" };
 
-        let ok = Command::new("mount")
+        // CRITICAL: NEVER fall back to bare `zfs mount <name>`, which would mount a foreign BE
+        // directly over the live Host OS root `/`! Always mount explicitly inside `base_dir`.
+        match Command::new("mount")
             .args(["-t", "zfs", "-o", opts, &d.name, &mp_str])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            || Command::new(&zfs)
-                .args(["mount", &d.name])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-        if ok {
-            mounted_paths.push(format!("{} -> {}", d.name, mp_str));
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                mounted_paths.push(format!("{} -> {}", d.name, mp_str));
+            }
+            Ok(o) => {
+                errors.push(format!("{}: {}", d.name, String::from_utf8_lossy(&o.stderr).trim()));
+            }
+            Err(e) => errors.push(format!("{}: {}", d.name, e)),
         }
+    }
+
+    if mounted_paths.is_empty() {
+        let _ = fs::remove_dir(&base_dir);
+        return json!({
+            "success": false,
+            "errors": errors,
+            "message": format!(
+                "Failed mounting ZFS hierarchy '{}': {}",
+                ds,
+                if errors.is_empty() { "no mountable datasets".to_string() } else { errors.join("; ") }
+            )
+        });
     }
 
     invalidate_partition_cache();

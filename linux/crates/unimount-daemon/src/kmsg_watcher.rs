@@ -21,12 +21,19 @@ pub fn spawn_kmsg_watcher(shutdown: Arc<AtomicBool>) {
     }
 
     thread::spawn(move || {
-        let Ok(mut f) = OpenOptions::new()
+        let mut f = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open("/dev/kmsg")
-        else {
-            return;
+        {
+            Ok(file) => file,
+            Err(e) => {
+                log(
+                    "WARN",
+                    &format!("[KMSG] Cannot open /dev/kmsg ({}); kernel storage panic watcher disabled.", e),
+                );
+                return;
+            }
         };
         // Jump to current kernel ring-buffer tail so we monitor live runtime anomalies
         let _ = f.seek(SeekFrom::End(0));
@@ -49,9 +56,13 @@ pub fn spawn_kmsg_watcher(shutdown: Arc<AtomicBool>) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(500));
                 }
-                Err(_) => {
-                    // EPIPE happens if ring buffer wrapped; keep reading cleanly
-                    thread::sleep(Duration::from_millis(750));
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted || e.raw_os_error() == Some(libc::EPIPE) => {
+                    // EPIPE happens if kernel ring buffer wrapped; keep reading cleanly
+                    thread::sleep(Duration::from_millis(500));
+                }
+                Err(e) => {
+                    log("WARN", &format!("[KMSG] Stopping watcher after permanent read error: {}", e));
+                    break;
                 }
             }
         }

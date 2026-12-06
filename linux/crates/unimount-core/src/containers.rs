@@ -5,7 +5,7 @@
 //! 1. Live overlay2/overlay layers under `/var/lib/docker/overlay2` or `/var/lib/containers/storage/overlay`
 //! 2. Exported Docker / OCI image tarballs (`docker save` / `podman save` with `manifest.json`)
 
-use crate::config::{load_mounted_images_raw, save_mounted_images};
+use crate::config::update_mounted_images;
 use crate::engines::{find_binary, staging_base_dir};
 use crate::linux_disk::default_mount_base;
 use crate::logging::log;
@@ -152,7 +152,7 @@ pub fn mount_container_target(target: &str) -> Value {
     let mp_str = mount_dir.to_string_lossy().to_string();
     let src_str = src_dir.to_string_lossy().to_string();
 
-    // Strict Read-Only bind mount (2-step Linux mount --bind + remount,ro,bind)
+    // Strict Read-Only bind mount (2-step Linux mount --bind + --make-rslave + remount,ro,bind)
     let bound = Command::new("mount")
         .args(["--bind", &src_str, &mp_str])
         .status()
@@ -162,29 +162,37 @@ pub fn mount_container_target(target: &str) -> Value {
         let _ = fs::remove_dir(&mount_dir);
         return json!({ "success": false, "message": format!("Failed bind-mounting container layer {}", src_str) });
     }
-    let _ = Command::new("mount")
+    let _ = Command::new("mount").args(["--make-rslave", &mp_str]).status();
+    let ro_ok = Command::new("mount")
         .args(["-o", "remount,ro,bind", &mp_str])
-        .status();
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ro_ok {
+        let _ = Command::new("umount").arg(&mp_str).status();
+        let _ = fs::remove_dir(&mount_dir);
+        return json!({ "success": false, "message": format!("Failed enforcing Read-Only bind remount on container layer {}", src_str) });
+    }
 
     let id = format!("oci_{}_{}", short_id, rand::random::<u16>());
-    let mut items = load_mounted_images_raw();
-    items.push(MountedImage {
-        id: id.clone(),
-        file_path: src_str,
-        file_name: format!("container:{}", short_id),
-        format: "oci".to_string(),
-        engine,
-        mount_point: mp_str.clone(),
-        dev_node: None,
-        staging_dir: None,
-        pid: None,
-        mode: "ro".to_string(),
-        overlay: false,
-        overlay_path: None,
-        sub_mounts: Vec::new(),
-        mounted_at: Utc::now().to_rfc3339(),
+    update_mounted_images(|items| {
+        items.push(MountedImage {
+            id: id.clone(),
+            file_path: src_str,
+            file_name: format!("container:{}", short_id),
+            format: "oci".to_string(),
+            engine,
+            mount_point: mp_str.clone(),
+            dev_node: None,
+            staging_dir: None,
+            pid: None,
+            mode: "ro".to_string(),
+            overlay: false,
+            overlay_path: None,
+            sub_mounts: Vec::new(),
+            mounted_at: Utc::now().to_rfc3339(),
+        });
     });
-    save_mounted_images(&items);
     log("INFO", &format!("[OCI] Mounted container layer {} Read-Only at {}", short_id, mp_str));
 
     json!({
@@ -213,30 +221,48 @@ fn mount_oci_tarball(tar_path: &Path) -> Value {
         return json!({ "success": false, "message": e.to_string() });
     }
 
-    let extracted = Command::new(&tar_bin)
-        .args(["-xf", &tar_path.to_string_lossy(), "-C", &raw_dir.to_string_lossy()])
-        .status()
-        .map(|s| s.success())
+    let tar_is_bsdtar = Path::new(&tar_bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s == "bsdtar")
         .unwrap_or(false);
+    let safe_tar_extract = |archive: &Path, dest: &Path| -> bool {
+        let mut args: Vec<String> = vec![
+            "-xf".to_string(),
+            archive.to_string_lossy().to_string(),
+            "-C".to_string(),
+            dest.to_string_lossy().to_string(),
+            "--no-same-owner".to_string(),
+            "--no-same-permissions".to_string(),
+        ];
+        if tar_is_bsdtar {
+            args.push("--secure".to_string());
+        } else {
+            args.push("--no-overwrite-dir".to_string());
+        }
+        Command::new(&tar_bin)
+            .args(&args)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+
+    let extracted = safe_tar_extract(tar_path, &raw_dir);
     if !extracted {
         let _ = fs::remove_dir_all(&stage);
         return json!({ "success": false, "message": format!("Failed unpacking OCI/Docker tarball {:?}", tar_path) });
     }
+    strip_escaping_symlinks(&raw_dir, &raw_dir);
 
-    // If Docker `manifest.json` is present, stack each layer in order into `rootfs/`
+    // If Docker `manifest.json` is present, stack each layer in order into `rootfs/`,
+    // stripping any absolute or escaping symlinks between layers to block cross-layer traversal!
     let mut layer_count = 0usize;
     if let Ok(manifest) = fs::read_to_string(raw_dir.join("manifest.json")) {
         for layer_rel in parse_docker_manifest_layers(&manifest) {
             let layer_file = raw_dir.join(&layer_rel);
             if layer_file.is_file() {
-                let _ = Command::new(&tar_bin)
-                    .args([
-                        "-xf",
-                        &layer_file.to_string_lossy(),
-                        "-C",
-                        &rootfs_dir.to_string_lossy(),
-                    ])
-                    .status();
+                let _ = safe_tar_extract(&layer_file, &rootfs_dir);
+                strip_escaping_symlinks(&rootfs_dir, &rootfs_dir);
                 layer_count += 1;
             }
         }
@@ -244,24 +270,24 @@ fn mount_oci_tarball(tar_path: &Path) -> Value {
 
     let final_mp = if layer_count > 0 { rootfs_dir } else { raw_dir };
     let mp_str = final_mp.to_string_lossy().to_string();
-    let mut items = load_mounted_images_raw();
-    items.push(MountedImage {
-        id: id.clone(),
-        file_path: tar_path.to_string_lossy().to_string(),
-        file_name: fname.clone(),
-        format: "oci".to_string(),
-        engine: "oci-layer-inspector".to_string(),
-        mount_point: mp_str.clone(),
-        dev_node: None,
-        staging_dir: Some(stage.to_string_lossy().to_string()),
-        pid: None,
-        mode: "ro".to_string(),
-        overlay: false,
-        overlay_path: None,
-        sub_mounts: Vec::new(),
-        mounted_at: Utc::now().to_rfc3339(),
+    update_mounted_images(|items| {
+        items.push(MountedImage {
+            id: id.clone(),
+            file_path: tar_path.to_string_lossy().to_string(),
+            file_name: fname.clone(),
+            format: "oci".to_string(),
+            engine: "oci-layer-inspector".to_string(),
+            mount_point: mp_str.clone(),
+            dev_node: None,
+            staging_dir: Some(stage.to_string_lossy().to_string()),
+            pid: None,
+            mode: "ro".to_string(),
+            overlay: false,
+            overlay_path: None,
+            sub_mounts: Vec::new(),
+            mounted_at: Utc::now().to_rfc3339(),
+        });
     });
-    save_mounted_images(&items);
     log("INFO", &format!("[OCI] Unpacked {} ({} layer(s)) at {}", fname, layer_count, mp_str));
 
     json!({
@@ -273,6 +299,46 @@ fn mount_oci_tarball(tar_path: &Path) -> Value {
     })
 }
 
+/// Recursively remove any symlinks pointing outside `root` (or absolute targets) inside an
+/// extracted untrusted OCI/Docker layer so subsequent layers cannot follow them onto the Host OS.
+fn strip_escaping_symlinks(root: &Path, dir: &Path) {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = p.symlink_metadata() else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let unsafe_link = match fs::read_link(&p) {
+                Ok(target) => {
+                    if target.is_absolute() {
+                        true
+                    } else {
+                        let resolved = p.parent().unwrap_or(root).join(&target);
+                        match fs::canonicalize(&resolved) {
+                            Ok(c) => !c.starts_with(&canon_root),
+                            Err(_) => target
+                                .components()
+                                .any(|c| matches!(c, std::path::Component::ParentDir)),
+                        }
+                    }
+                }
+                Err(_) => true,
+            };
+            if unsafe_link {
+                let _ = fs::remove_file(&p);
+            }
+        } else if meta.is_dir() {
+            strip_escaping_symlinks(&canon_root, &p);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +348,25 @@ mod tests {
         let sample = r#"[{"Config":"abc.json","RepoTags":["alpine:latest"],"Layers":["layer1/layer.tar","../evil.tar","layer2/layer.tar"]}]"#;
         let layers = parse_docker_manifest_layers(sample);
         assert_eq!(layers, vec!["layer1/layer.tar", "layer2/layer.tar"]);
+    }
+
+    #[test]
+    fn test_strip_escaping_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let inner = root.path().join("etc");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("safe.txt"), "ok").unwrap();
+
+        let safe_link = root.path().join("good_link");
+        let abs_escape = root.path().join("abs_evil");
+        let rel_escape = inner.join("rel_evil");
+        std::os::unix::fs::symlink("etc/safe.txt", &safe_link).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &abs_escape).unwrap();
+        std::os::unix::fs::symlink("../../../../etc/passwd", &rel_escape).unwrap();
+
+        strip_escaping_symlinks(root.path(), root.path());
+        assert!(safe_link.symlink_metadata().is_ok());
+        assert!(abs_escape.symlink_metadata().is_err());
+        assert!(rel_escape.symlink_metadata().is_err());
     }
 }

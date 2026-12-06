@@ -277,6 +277,14 @@ pub fn is_protected_linux_path(p: &Path) -> bool {
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
         return true;
     }
+    // Permit UniMount user external mount directories strictly beneath `/run/media/<user>/<vol>/...`
+    // while keeping `/run/unimount`, `/run/systemd`, `/run/media` itself, and `/run/media/<user>` protected.
+    if let Some(rest) = trimmed.strip_prefix("/run/media/") {
+        let segs: Vec<&str> = rest.split('/').filter(|x| !x.is_empty()).collect();
+        if segs.len() >= 2 {
+            return false;
+        }
+    }
     const PROTECTED: &[&str] = &[
         "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root",
         "/run", "/sbin", "/srv", "/sys", "/usr", "/var",
@@ -356,6 +364,22 @@ pub fn validate_symlink_pin_path(raw: &str, expanded: &Path) -> Result<(), Strin
             expanded.display()
         ));
     }
+    // Canonicalize nearest existing ancestor to block symlink-redirected escapes into `/etc`, `/usr`, etc.
+    let mut anc = expanded.parent();
+    while let Some(a) = anc {
+        if a.exists() {
+            if let Ok(canon) = fs::canonicalize(a) {
+                if is_protected_linux_path(&canon) {
+                    return Err(format!(
+                        "SECURITY BLOCK: Symlink pin ancestor '{}' resolves to protected system directory.",
+                        canon.display()
+                    ));
+                }
+            }
+            break;
+        }
+        anc = a.parent();
+    }
     Ok(())
 }
 
@@ -367,7 +391,12 @@ pub fn safe_remove_managed_dir(target: &Path) -> Result<(), String> {
     }
     let canonical_target = fs::canonicalize(target).map_err(|e| e.to_string())?;
     let base = system_data_dir();
-    let allowed_roots = [base.join("staging"), base.join("mounts"), base.join("cow")];
+    let allowed_roots = [
+        base.join("staging"),
+        base.join("mounts"),
+        base.join("cow"),
+        base.join("overlays"),
+    ];
 
     let is_inside_managed = allowed_roots.iter().any(|root| {
         if let Ok(canon_root) = fs::canonicalize(root) {
@@ -420,11 +449,27 @@ mod tests {
         assert!(is_protected_linux_path(Path::new("/etc/fstab")));
         assert!(is_protected_linux_path(Path::new("/boot/efi")));
         assert!(is_protected_linux_path(Path::new("/usr/bin/sh")));
+        assert!(is_protected_linux_path(Path::new("/run")));
+        assert!(is_protected_linux_path(Path::new("/run/media")));
+        assert!(is_protected_linux_path(Path::new("/run/media/alice")));
+        assert!(is_protected_linux_path(Path::new("/run/unimount/api.token")));
+        assert!(!is_protected_linux_path(Path::new("/run/media/alice/BackupUSB/out.img")));
         assert!(!is_protected_linux_path(Path::new("/home/alice/mnt/windows")));
 
         assert!(validate_symlink_pin_path("/etc/evil", Path::new("/etc/evil")).is_err());
         assert!(validate_symlink_pin_path("/home/alice/../etc/x", Path::new("/home/alice/../etc/x")).is_err());
         assert!(validate_symlink_pin_path("/home/alice/mnt/win11", Path::new("/home/alice/mnt/win11")).is_ok());
+
+        // Symlink ancestor redirecting into `/etc` must be blocked even when leaf does not exist yet
+        let sym_tmp = tempdir().unwrap();
+        let sym_dir = sym_tmp.path().join("esc");
+        let _ = std::os::unix::fs::symlink("/etc", &sym_dir);
+        let escaped_target = sym_dir.join("new_sub").join("pin");
+        assert!(validate_symlink_pin_path(
+            &escaped_target.to_string_lossy(),
+            &escaped_target
+        )
+        .is_err());
 
         let outside = tempdir().unwrap();
         assert!(safe_remove_managed_dir(outside.path()).is_err());

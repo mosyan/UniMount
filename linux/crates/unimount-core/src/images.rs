@@ -4,6 +4,7 @@
 
 use crate::config::{
     load_config, load_mounted_images_raw, record_recent_image, save_mounted_images,
+    update_mounted_images,
 };
 use crate::engines::{find_binary, kernel_fs_available, staging_base_dir};
 use crate::logging::log;
@@ -21,7 +22,12 @@ use std::process::Command;
 pub fn list_mounted_images() -> Vec<MountedImage> {
     let mut items = load_mounted_images_raw();
     let before = items.len();
-    items.retain(|i| Path::new(&i.mount_point).exists());
+    let active_mps: std::collections::HashSet<String> = crate::linux_disk::read_active_mounts()
+        .into_iter()
+        .map(|m| m.mount_point)
+        .collect();
+    // Retain if either directory exists OR still present in /proc/self/mountinfo (e.g. ENOTCONN zombie FUSE)
+    items.retain(|i| Path::new(&i.mount_point).exists() || active_mps.contains(&i.mount_point));
     if items.len() != before {
         save_mounted_images(&items);
     }
@@ -193,6 +199,7 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
             Err(e) => return json!({ "success": false, "message": e.to_string() }),
         };
         let loop_dev = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        settle_block_partitions(&loop_dev);
         match mount_block_or_partitions(&loop_dev, &mount_dir, readonly) {
             Ok((mp, subs)) => {
                 return register_mounted_image(MountedImage {
@@ -387,8 +394,13 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
     }
 
     // 4a. Android Sparse Image (`system.img` / `vendor.img` — EROFS/F2FS/EXT4) via `simg2img`
-    if fmt == "android_sparse" && is_root() {
+    if fmt == "android_sparse" {
+        if !is_root() {
+            let _ = safe_remove_managed_dir(&mount_dir);
+            return json!({ "success": false, "requires_root": true, "message": "Root privileges required to loop-mount Android sparse images." });
+        }
         let Some(simg2img) = find_binary("simg2img") else {
+            let _ = safe_remove_managed_dir(&mount_dir);
             return json!({
                 "success": false,
                 "missing_engine": true,
@@ -405,11 +417,12 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
             .unwrap_or(false)
         {
             if let Ok(o) = Command::new("losetup")
-                .args(["--find", "--show", "--read-only", &raw_img.to_string_lossy()])
+                .args(["--find", "--show", "--partscan", "--read-only", &raw_img.to_string_lossy()])
                 .output()
             {
                 if o.status.success() {
                     let loop_dev = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    settle_block_partitions(&loop_dev);
                     if let Ok((mp, subs)) = mount_block_or_partitions(&loop_dev, &mount_dir, true) {
                         return register_mounted_image(MountedImage {
                             id,
@@ -596,7 +609,15 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
     let _ = fs::create_dir_all(&staging_dir);
     let extracted = if let Some(bt) = find_binary("bsdtar") {
         Command::new(bt)
-            .args(["-xf", file_path, "-C", &staging_dir.to_string_lossy()])
+            .args([
+                "-xf",
+                file_path,
+                "-C",
+                &staging_dir.to_string_lossy(),
+                "--no-same-owner",
+                "--no-same-permissions",
+                "--secure",
+            ])
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
@@ -608,7 +629,14 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
             .unwrap_or(false)
     } else if matches!(fmt, "tar" | "tar.gz" | "tar.xz" | "tar.zst" | "tar.bz2") {
         Command::new("tar")
-            .args(["-xf", file_path, "-C", &staging_dir.to_string_lossy()])
+            .args([
+                "-xf",
+                file_path,
+                "-C",
+                &staging_dir.to_string_lossy(),
+                "--no-same-owner",
+                "--no-same-permissions",
+            ])
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
@@ -887,9 +915,9 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
 
 fn register_mounted_image(item: MountedImage) -> Value {
     record_recent_image(&item.file_path, &item.format);
-    let mut items = load_mounted_images_raw();
-    items.push(item.clone());
-    save_mounted_images(&items);
+    update_mounted_images(|items| {
+        items.push(item.clone());
+    });
     log(
         "INFO",
         &format!(
@@ -910,14 +938,17 @@ fn register_mounted_image(item: MountedImage) -> Value {
 }
 
 pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
-    let mut items = load_mounted_images_raw();
-    let Some(idx) = items.iter().position(|i| {
+    unmount_image_inner(target, overlay_action, false)
+}
+
+pub fn unmount_image_inner(target: &str, overlay_action: Option<&str>, force_shutdown: bool) -> Value {
+    let items = load_mounted_images_raw();
+    let Some(item) = items.iter().find(|i| {
         i.id == target || i.mount_point == target || i.file_name == target || i.file_path == target
-    }) else {
+    }).cloned() else {
         return json!({ "success": false, "message": format!("Mounted image '{}' not found.", target) });
     };
 
-    let item = items[idx].clone();
     let cfg = load_config();
     let forensic = cfg.global_settings.mount_profile == "forensic";
     let action = if forensic {
@@ -926,12 +957,17 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
         overlay_action.unwrap_or("discard")
     };
 
+    // Guard: volatile RAM overlays (`overlayfs+tmpfs` with `overlay_path == None`) cannot commit to backing source
+    if item.overlay && item.overlay_path.is_none() && action == "commit" {
+        return json!({
+            "success": false,
+            "message": "Volatile RAM overlays (tmpfs) cannot be committed to the original source. Choose Discard (changes stay only in RAM)."
+        });
+    }
+
     let _ = syncfs_path(&item.mount_point);
     crate::virtiofs::stop_virtiofs_for_path(&item.mount_point);
 
-    // Unmount all sub-mounts & primary mount point, verifying none remain active in /proc/self/mountinfo!
-    // Note: for `dislocker`, the primary mount_point is loop-mounted from inside `sub_mounts[0]`,
-    // so unmount `mount_point` FIRST before detaching the backing dislocker FUSE directory.
     let mut busy_mps: Vec<String> = Vec::new();
     let unmount_one = |mp: &str| -> bool {
         let _ = syncfs_path(mp);
@@ -941,9 +977,13 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
                 ok = Command::new(fm).args(["-u", mp]).status().map(|s| s.success()).unwrap_or(false);
             }
         }
+        if !ok && force_shutdown {
+            ok = Command::new("umount").args(["-l", mp]).status().map(|s| s.success()).unwrap_or(false);
+        }
         ok || !is_path_mounted(mp)
     };
 
+    let is_pure_extract = matches!(item.engine.as_str(), "staging-extract" | "oci-layer-inspector");
     if item.engine == "dislocker" || item.engine == "overlayfs+tmpfs" {
         if is_path_mounted(&item.mount_point) && !unmount_one(&item.mount_point) {
             busy_mps.push(item.mount_point.clone());
@@ -961,7 +1001,7 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
                 busy_mps.push(sub.clone());
             }
         }
-        if item.staging_dir.is_none()
+        if !is_pure_extract
             && is_path_mounted(&item.mount_point)
             && !unmount_one(&item.mount_point)
         {
@@ -997,6 +1037,8 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
         } else if dev.starts_with("/dev/nbd") {
             if let Some(qemu_nbd) = find_binary("qemu-nbd") {
                 let _ = Command::new(qemu_nbd).args(["--disconnect", dev]).status();
+                // Wait briefly for qemu-nbd to release QEMU file lock before potential `qemu-img commit`
+                std::thread::sleep(std::time::Duration::from_millis(250));
             }
         } else if let Some(mapper) = dev.strip_prefix("/dev/mapper/") {
             if mapper.starts_with("unimount_") {
@@ -1004,6 +1046,17 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
                     let _ = Command::new(cs).args(["close", mapper]).status();
                 }
             }
+        }
+    }
+
+    // If this was a physical partition CoW Sandbox (`cowpart_*`), restore kernel BLKROSET=0
+    // unless global Forensic profile or per-partition write_blocker requires it to remain locked!
+    if item.mode == "cow-sandbox" && item.file_path.starts_with("/dev/") && !forensic {
+        let keep_ro = crate::linux_disk::resolve_partition(&item.file_path)
+            .map(|p| p.rule.write_blocker)
+            .unwrap_or(false);
+        if !keep_ro {
+            let _ = crate::mount::set_block_device_readonly(&item.file_path, false);
         }
     }
 
@@ -1017,13 +1070,20 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
                         "message": format!("qemu-img missing; preserved uncommitted CoW overlay at {}", ov_path)
                     });
                 };
-                let ok = Command::new(qemu_img)
+                let mut ok = Command::new(&qemu_img)
                     .args(["commit", ov_path])
                     .status()
                     .map(|s| s.success())
                     .unwrap_or(false);
                 if !ok {
-                    // CRITICAL DATA-LOSS GUARD (C2): Keep overlay file intact if commit fails!
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    ok = Command::new(&qemu_img)
+                        .args(["commit", ov_path])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                }
+                if !ok {
                     return json!({
                         "success": false,
                         "overlay_path": ov_path,
@@ -1039,20 +1099,25 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
         }
     }
 
-    // Use non-recursive `remove_dir` on mount points (never `remove_dir_all` on mount dirs!).
-    // Only use sandboxed `safe_remove_managed_dir` on pure extraction `staging_dir`.
     for sub in &item.sub_mounts {
         let _ = fs::remove_dir(sub);
     }
-    if item.staging_dir.is_none() {
+    let mp_inside_staging = item
+        .staging_dir
+        .as_deref()
+        .map(|st| Path::new(&item.mount_point).starts_with(Path::new(st)))
+        .unwrap_or(false);
+    if !mp_inside_staging {
         let _ = fs::remove_dir(&item.mount_point);
     }
     if let Some(st) = &item.staging_dir {
         let _ = safe_remove_managed_dir(Path::new(st));
     }
 
-    items.remove(idx);
-    save_mounted_images(&items);
+    let remove_id = item.id.clone();
+    update_mounted_images(|list| {
+        list.retain(|x| x.id != remove_id);
+    });
     log("INFO", &format!("[IMAGE] Unmounted {}{}", item.file_name, overlay_msg));
     json!({
         "success": true,
@@ -1071,7 +1136,7 @@ pub fn unmount_all_images(shutdown_mode: bool) -> usize {
     let mut count = 0;
     for item in items {
         let action = if shutdown_mode { Some("discard") } else { None };
-        let res = unmount_image(&item.id, action);
+        let res = unmount_image_inner(&item.id, action, shutdown_mode);
         if res["success"].as_bool() == Some(true) {
             count += 1;
         }
@@ -1161,7 +1226,21 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
 
     let out_file = output_path
         .map(PathBuf::from)
-        .unwrap_or_else(|| path.with_extension(&fmt));
+        .unwrap_or_else(|| {
+            let candidate = path.with_extension(&fmt);
+            if candidate == path {
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("converted");
+                path.with_file_name(format!("{}_converted.{}", stem, fmt))
+            } else {
+                candidate
+            }
+        });
+
+    if let (Ok(c_src), Ok(c_dst)) = (fs::canonicalize(path), fs::canonicalize(&out_file)) {
+        if c_src == c_dst {
+            return json!({ "success": false, "message": "Refused converting image in-place over itself; specify a distinct output path." });
+        }
+    }
 
     // SECURITY GUARD (C1): Prevent root arbitrary file overwrite via output_path
     if let Err(e) = crate::security::validate_user_output_path(&out_file) {
@@ -1184,7 +1263,7 @@ pub fn convert_image(file_path: &str, target_format: &str, output_path: Option<&
                 if uid >= 1000 {
                     if let Ok(cpath) = std::ffi::CString::new(out_file.to_string_lossy().as_bytes()) {
                         unsafe {
-                            libc::chown(cpath.as_ptr(), uid, gid);
+                            libc::lchown(cpath.as_ptr(), uid, gid);
                         }
                     }
                 }

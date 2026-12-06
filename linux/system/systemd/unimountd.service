@@ -19,13 +19,12 @@ RuntimeDirectory=unimount
 RuntimeDirectoryMode=0755
 StateDirectory=unimount
 StateDirectoryMode=0755
-# Safe daemon hardening directives compatible with kernel mount/dm-crypt/FUSE operations
-ProtectClock=yes
-ProtectHostname=yes
-ProtectKernelLogs=yes
+# Mount daemon MUST run in the host shared mount namespace so mounts under
+# /run/media/<user>/ propagate to the desktop and /dev/kmsg remains readable
+# for the real-time kernel storage panic watcher (never use ProtectKernelLogs
+# or ProtectClock here, as systemd implicitly creates a private slave mount NS).
 LockPersonality=yes
 RestrictRealtime=yes
-SystemCallArchitectures=native
 StandardOutput=journal
 StandardError=journal
 

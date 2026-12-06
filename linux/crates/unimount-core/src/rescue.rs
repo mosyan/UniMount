@@ -53,10 +53,26 @@ fn rescue_base_dir() -> PathBuf {
 
 pub fn list_rescue_sessions() -> Vec<RescueSession> {
     let p = rescue_sessions_path();
-    fs::read_to_string(p)
+    let raw = fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<RescueSession>>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return raw;
+    }
+    let active_mps: HashSet<String> = read_active_mounts()
+        .into_iter()
+        .map(|m| m.mount_point)
+        .collect();
+    let pruned: Vec<RescueSession> = raw
+        .iter()
+        .filter(|s| active_mps.contains(&s.rescue_root))
+        .cloned()
+        .collect();
+    if pruned.len() != raw.len() {
+        save_rescue_sessions(&pruned);
+    }
+    pruned
 }
 
 fn save_rescue_sessions(sessions: &[RescueSession]) {
@@ -117,7 +133,7 @@ pub fn parse_target_fstab_entries(content: &str) -> Vec<FstabEntry> {
 
         entries.push(FstabEntry {
             spec: spec.to_string(),
-            mount_point: mp,
+            mount_point: mp.trim_end_matches('/').to_string(),
             fs_type,
             options: options.to_string(),
         });
@@ -142,9 +158,13 @@ fn resolve_fstab_spec(spec: &str) -> Option<String> {
             .args(["-L", label.trim_matches('"')])
             .output()
             .ok()?
-    } else if spec.starts_with("PARTUUID=") || spec.starts_with("PARTLABEL=") {
+    } else if let Some((k, v)) = spec
+        .split_once('=')
+        .filter(|(k, _)| *k == "PARTUUID" || *k == "PARTLABEL")
+    {
+        let clean_spec = format!("{}={}", k, v.trim_matches('"'));
         Command::new(&blkid)
-            .args(["-t", spec, "-o", "device"])
+            .args(["-t", &clean_spec, "-o", "device"])
             .output()
             .ok()?
     } else {
@@ -297,6 +317,16 @@ pub fn mount_os_rescue(id: &str) -> Value {
             }
             let dest = rescue_root.join(entry.mount_point.trim_start_matches('/'));
             let _ = fs::create_dir_all(&dest);
+            // Verify target sub-mount path does not escape `rescue_root` via symlink inside foreign rootfs
+            if let (Ok(canon_root), Ok(canon_dest)) = (fs::canonicalize(&rescue_root), fs::canonicalize(&dest)) {
+                if !canon_dest.starts_with(&canon_root) {
+                    log(
+                        "WARN",
+                        &format!("[RESCUE] Blocked symlink-escaping sub-mount target {:?}", dest),
+                    );
+                    continue;
+                }
+            }
             let dest_str = dest.to_string_lossy().to_string();
 
             let mut m_args: Vec<String> = Vec::new();
@@ -323,7 +353,9 @@ pub fn mount_os_rescue(id: &str) -> Value {
         }
     }
 
-    // 3. Bind-mount Linux kernel virtual filesystems required for `grub-install`, `update-initramfs`, `pacman`, `apt`
+    // 3. Bind-mount Linux kernel virtual filesystems required for `grub-install`, `update-initramfs`, `pacman`, `apt`.
+    // CRITICAL: Immediately apply `mount --make-rslave` after every `--bind` so unmounting `<root>/dev/pts` or
+    // `<root>/sys/firmware/efi/efivars` on cleanup NEVER propagates back to unmount the live Host OS!
     for vfs in ["/dev", "/dev/pts", "/proc", "/sys", "/run"] {
         let src = Path::new(vfs);
         if !src.exists() {
@@ -338,11 +370,12 @@ pub fn mount_os_rescue(id: &str) -> Value {
             .map(|s| s.success())
             .unwrap_or(false)
         {
+            let _ = Command::new("mount").args(["--make-rslave", &dest_str]).status();
             mount_stack.push(dest_str);
         }
     }
 
-    // 4. Optional efivarfs bind for UEFI `grub-install` / `efibootmgr`
+    // 4. Optional efivarfs bind for UEFI `grub-install` / `efibootmgr` (strictly rslave!)
     let efivars = Path::new("/sys/firmware/efi/efivars");
     if efivars.is_dir() {
         let dest = rescue_root.join("sys/firmware/efi/efivars");
@@ -354,6 +387,7 @@ pub fn mount_os_rescue(id: &str) -> Value {
                 .map(|s| s.success())
                 .unwrap_or(false)
             {
+                let _ = Command::new("mount").args(["--make-rslave", &dest_str]).status();
                 mount_stack.push(dest_str);
             }
         }

@@ -54,11 +54,16 @@ pub fn atomic_write_mode(path: &Path, content: &str, mode: u32) -> std::io::Resu
     );
     let tmp_path = path.with_file_name(tmp_name);
     {
+        use std::os::unix::io::AsRawFd;
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(mode)
             .open(&tmp_path)?;
+        // Enforce exact mode regardless of process umask (e.g. restrictive systemd UMask=0077)
+        unsafe {
+            libc::fchmod(f.as_raw_fd(), mode as libc::mode_t);
+        }
         f.write_all(content.as_bytes())?;
         let _ = f.sync_all();
     }
@@ -153,6 +158,28 @@ pub fn save_mounted_images(items: &[MountedImage]) {
     if let Ok(json) = serde_json::to_string_pretty(items) {
         let _ = atomic_write(&mounted_images_path(), &json);
     }
+}
+
+/// Atomic Read-Modify-Write on `mounted_images.json` under `IMAGES_MUTEX` to prevent lost updates.
+pub fn update_mounted_images<F, R>(f: F) -> R
+where
+    F: FnOnce(&mut Vec<MountedImage>) -> R,
+{
+    let _guard = IMAGES_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let path = mounted_images_path();
+    let mut items = if path.exists() {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<MountedImage>>(&s).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let res = f(&mut items);
+    if let Ok(json) = serde_json::to_string_pretty(&items) {
+        let _ = atomic_write(&path, &json);
+    }
+    res
 }
 
 pub fn record_recent_image(file_path: &str, format: &str) {

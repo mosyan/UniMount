@@ -170,13 +170,21 @@ pub fn hash_block_device(target: &str, require_blkroset: bool, save_report: bool
     let (dev_path, label, gpt_uuid, is_block) = if let Some(part) = resolve_partition(target) {
         (part.device_node, part.resolved_name, part.gpt_uuid, true)
     } else if Path::new(target).exists() {
-        let is_blk = target.starts_with("/dev/");
-        let name = Path::new(target)
+        use std::os::unix::fs::FileTypeExt;
+        let Ok(meta) = fs::metadata(target) else {
+            return json!({ "success": false, "message": format!("Cannot inspect target '{}'.", target) });
+        };
+        if meta.is_dir() {
+            return json!({ "success": false, "message": format!("Target '{}' is a directory, not a file or block device.", target) });
+        }
+        let is_blk = meta.file_type().is_block_device();
+        let canon = fs::canonicalize(target).unwrap_or_else(|_| std::path::PathBuf::from(target));
+        let name = canon
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("target")
             .to_string();
-        (target.to_string(), name, String::new(), is_blk)
+        (canon.to_string_lossy().to_string(), name, String::new(), is_blk)
     } else {
         return json!({ "success": false, "message": format!("Target '{}' not found.", target) });
     };
@@ -258,10 +266,10 @@ pub fn hash_block_device(target: &str, require_blkroset: bool, save_report: bool
             if out_f.write_all(pretty.as_bytes()).is_ok() {
                 let _ = out_f.sync_all();
                 if is_root() && desktop_uid >= 1000 {
-                    if let Ok(cpath) = std::ffi::CString::new(out_path.to_string_lossy().as_bytes()) {
-                        unsafe {
-                            libc::chown(cpath.as_ptr(), desktop_uid, desktop_gid);
-                        }
+                    use std::os::unix::io::AsRawFd;
+                    // fchown on the open O_NOFOLLOW FD prevents TOCTOU symlink-swap attacks
+                    unsafe {
+                        libc::fchown(out_f.as_raw_fd(), desktop_uid, desktop_gid);
                     }
                 }
                 report_path_str = Some(out_path.to_string_lossy().to_string());
@@ -379,10 +387,14 @@ pub fn stop_raid_array(md_dev: &str) -> Value {
         return json!({ "success": false, "requires_root": true, "message": "Root privileges required to stop mdadm array." });
     }
     let clean = md_dev.trim();
-    let full = if clean.starts_with("/dev/md") {
-        clean.to_string()
-    } else if clean.starts_with("md") && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        format!("/dev/{}", clean)
+    let suffix = clean
+        .strip_prefix("/dev/")
+        .unwrap_or(clean);
+    let full = if suffix.starts_with("md")
+        && suffix.len() >= 3
+        && suffix.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        format!("/dev/{}", suffix)
     } else {
         return json!({ "success": false, "message": "Invalid mdadm array device (expected /dev/mdX)." });
     };
@@ -421,6 +433,12 @@ pub fn start_ddrescue_clone(id: &str, output_path: &str, auto_mount_ro: bool) ->
     };
     if part.is_host_os_drive {
         return json!({ "success": false, "message": "PROTECTED: Refused live cloning of running Host OS partition." });
+    }
+    if part.mounted && part.read_write {
+        return json!({
+            "success": false,
+            "message": format!("{} is currently mounted Read-Write. Unmount or switch to Read-Only before ddrescue cloning to guarantee a consistent image.", part.resolved_name)
+        });
     }
     let out_p = Path::new(output_path.trim());
     if let Err(reason) = validate_user_output_path(out_p) {
@@ -471,7 +489,8 @@ pub fn start_ddrescue_clone(id: &str, output_path: &str, auto_mount_ro: bool) ->
                     for p in [&dst, &mapfile] {
                         if let Ok(cp) = std::ffi::CString::new(p.as_bytes()) {
                             unsafe {
-                                libc::chown(cp.as_ptr(), desktop_uid, desktop_gid);
+                                // lchown never follows symlinks
+                                libc::lchown(cp.as_ptr(), desktop_uid, desktop_gid);
                             }
                         }
                     }

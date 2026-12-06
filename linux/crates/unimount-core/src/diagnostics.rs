@@ -81,17 +81,19 @@ pub fn export_debug_bundle(status_snapshot: &Value) -> Value {
         let _ = zip.write_all(logs.as_bytes());
     }
 
-    if let Err(e) = zip.finish() {
-        return json!({ "success": false, "message": format!("Failed finalizing zip: {}", e) });
-    }
+    let finished_file = match zip.finish() {
+        Ok(f) => f,
+        Err(e) => return json!({ "success": false, "message": format!("Failed finalizing zip: {}", e) }),
+    };
 
     if is_root() && desktop_uid >= 1000 {
-        if let Ok(cpath) = std::ffi::CString::new(zip_path.to_string_lossy().as_bytes()) {
-            unsafe {
-                libc::chown(cpath.as_ptr(), desktop_uid, desktop_gid);
-            }
+        use std::os::unix::io::AsRawFd;
+        // fchown on the open O_CREAT|O_EXCL|O_NOFOLLOW FD prevents TOCTOU symlink-swap attacks
+        unsafe {
+            libc::fchown(finished_file.as_raw_fd(), desktop_uid, desktop_gid);
         }
     }
+    drop(finished_file);
 
     let path_str = zip_path.to_string_lossy().to_string();
     log("INFO", &format!("[DIAG] Exported debug bundle to {}", path_str));
