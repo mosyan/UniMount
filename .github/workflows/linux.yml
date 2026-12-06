@@ -182,6 +182,8 @@ jobs:
           apk add alpine-sdk bash cargo rust pkgconf util-linux webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev
           adduser -D builder && addgroup builder abuild
           chown -R builder:builder linux
+          su - builder -c "abuild-keygen -a -n"
+          cp /home/builder/.abuild/*.rsa.pub /etc/apk/keys/
           su - builder -c "cd $PWD && ABUILD_NO_DEPS=1 bash linux/packaging/alpine/build-alpine.sh 1.0.0"
       - uses: actions/upload-artifact@v4
         with:

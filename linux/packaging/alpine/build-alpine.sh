@@ -16,12 +16,14 @@ if command -v abuild >/dev/null 2>&1; then
   if [[ "${CI:-}" == "true" || "${ABUILD_NO_DEPS:-0}" == "1" ]]; then
     ABUILD_FLAGS="-d"
   fi
-  (cd "${WORK}" && abuild-keygen -a -n && UNIMOUNT_REPO_ROOT="${REPO_ROOT}" REPODEST="${OUT_DIR}" abuild ${ABUILD_FLAGS})
+  (cd "${WORK}" && (ls ~/.abuild/*.rsa.pub >/dev/null 2>&1 || abuild-keygen -a -n) && UNIMOUNT_REPO_ROOT="${REPO_ROOT}" REPODEST="${OUT_DIR}" abuild ${ABUILD_FLAGS})
   echo "[ALPINE] Built .apk packages in ${OUT_DIR}"
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker run --rm -v "${REPO_ROOT}:/src" alpine:latest sh -c "
     apk add alpine-sdk bash cargo rust pkgconf util-linux webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev &&
     adduser -D builder && addgroup builder abuild &&
+    su - builder -c 'abuild-keygen -a -n' &&
+    cp /home/builder/.abuild/*.rsa.pub /etc/apk/keys/ &&
     su - builder -c 'ABUILD_NO_DEPS=1 bash /src/linux/packaging/alpine/build-alpine.sh ${VERSION}'
   "
 else
