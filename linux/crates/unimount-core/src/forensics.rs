@@ -199,6 +199,7 @@ pub fn hash_block_device(target: &str, require_blkroset: bool, save_report: bool
         return json!({
             "success": false,
             "write_blocked": false,
+            "blkroset_required": true,
             "message": format!(
                 "FORENSIC GUARD: Kernel BLKROSET is NOT active on {}. Enable Write-Blocker (`unimount write-blocker {} on`) first, or pass --allow-unlocked.",
                 dev_path, target

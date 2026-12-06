@@ -1413,6 +1413,20 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
     let work_dir = ram_dir.join("work");
     let _ = fs::create_dir_all(&upper_dir);
     let _ = fs::create_dir_all(&work_dir);
+    if desktop_uid >= 1000 {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&upper_dir, fs::Permissions::from_mode(0o775));
+        if let Ok(cp) = std::ffi::CString::new(upper_dir.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::lchown(cp.as_ptr(), desktop_uid, desktop_gid);
+            }
+        }
+        if let Ok(cp) = std::ffi::CString::new(mount_dir.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::lchown(cp.as_ptr(), desktop_uid, desktop_gid);
+            }
+        }
+    }
 
     let ov_opts = format!(
         "lowerdir={},upperdir={},workdir={}",

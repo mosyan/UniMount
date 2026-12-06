@@ -199,6 +199,9 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
             Err(e) => return json!({ "success": false, "message": e.to_string() }),
         };
         let loop_dev = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !readonly {
+            let _ = crate::mount::set_block_device_readonly(&loop_dev, false);
+        }
         settle_block_partitions(&loop_dev);
         match mount_block_or_partitions(&loop_dev, &mount_dir, readonly) {
             Ok((mp, subs)) => {
@@ -761,6 +764,23 @@ pub fn mount_image_ram_overlay(file_path: &str) -> Value {
     let work_dir = ram_dir.join("work");
     let _ = fs::create_dir_all(&upper_dir);
     let _ = fs::create_dir_all(&work_dir);
+    // Grant desktop user write ownership on the volatile tmpfs upperdir so non-root users
+    // can write/modify files inside RAM-Overlay even when lowerdir is a root-owned SquashFS/ISO!
+    let (desktop_uid, desktop_gid, _, _) = crate::security::resolve_desktop_user();
+    if desktop_uid >= 1000 {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&upper_dir, fs::Permissions::from_mode(0o775));
+        if let Ok(cp) = std::ffi::CString::new(upper_dir.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::lchown(cp.as_ptr(), desktop_uid, desktop_gid);
+            }
+        }
+        if let Ok(cp) = std::ffi::CString::new(mount_dir.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::lchown(cp.as_ptr(), desktop_uid, desktop_gid);
+            }
+        }
+    }
 
     let ov_opts = format!(
         "lowerdir={},upperdir={},workdir={}",

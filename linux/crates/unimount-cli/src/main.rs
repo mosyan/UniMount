@@ -118,7 +118,9 @@ fn exit_code_for_response(res: &Value) -> i32 {
     if res["success"].as_bool() == Some(true) {
         return EXIT_OK;
     }
-    if res["write_blocked"].as_bool() == Some(true) {
+    if res["write_blocked"].as_bool() == Some(true)
+        || res["blkroset_required"].as_bool() == Some(true)
+    {
         return EXIT_WRITE_BLOCKED;
     }
     if res["locked"].as_bool() == Some(true)
