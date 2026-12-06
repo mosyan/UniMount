@@ -1,4 +1,4 @@
-name: UniMount Linux Native CI & Multi-Distro Packaging
+name: UniMount Linux Native CI & Multi-Distro / Multi-Arch Packaging
 
 on:
   push:
@@ -16,13 +16,88 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-core-and-native-pkgs:
-    name: Linux Native Build (.deb, .rpm, .AppImage, .tar.gz, .tar.xz, .run, .sh)
-    runs-on: ubuntu-24.04
+  # ============================================================================
+  # TIER 2: Zero-GLIBC Static `musl` Core + Embedded Web UI (4 Architectures!)
+  # Works from Linux Kernel 3.10/4.x+ through 7.x on 32-bit & 64-bit distros
+  # ============================================================================
+  build-static-musl-core:
+    name: Static musl Core + Web UI (${{ matrix.arch }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+            target: x86_64-unknown-linux-musl
+          - arch: i686
+            deb_arch: i386
+            rpm_arch: i686
+            target: i686-unknown-linux-musl
+          - arch: aarch64
+            deb_arch: arm64
+            rpm_arch: aarch64
+            target: aarch64-unknown-linux-musl
+          - arch: armv7
+            deb_arch: armhf
+            rpm_arch: armv7hl
+            target: armv7-unknown-linux-musleabihf
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Tauri v2 Linux & packaging dependencies
+      - name: Install packaging tools (rpm, musl cross-linkers)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y rpm dpkg-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux -> target
+          key: musl-${{ matrix.target }}
+
+      - name: Build static musl unimount & unimountd (with Embedded Web UI)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-gnueabihf-gcc
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p unimount-cli -p unimount-daemon --manifest-path linux/Cargo.toml
+          file linux/target/${{ matrix.target }}/release/unimount linux/target/${{ matrix.target }}/release/unimountd
+
+      - name: Package static core (.deb, .rpm, .tar.xz, .tar.gz, .run)
+        run: |
+          chmod +x linux/packaging/*.sh linux/packaging/*/*.sh
+          # Build host CLI briefly if cross-compiling so shell completion generation succeeds
+          if [ "${{ matrix.arch }}" != "x86_64" ] && [ "${{ matrix.arch }}" != "i686" ]; then
+            cargo build --release -p unimount-cli --manifest-path linux/Cargo.toml
+          fi
+          CORE_DIR="linux/target/${{ matrix.target }}/release"
+          CORE_ONLY=1 bash linux/packaging/tarball/build-tarball.sh 1.0.0 ${{ matrix.arch }} "${CORE_DIR}"
+          CORE_ONLY=1 bash linux/packaging/run/build-run.sh 1.0.0 ${{ matrix.arch }}
+          bash linux/packaging/deb/build-deb.sh 1.0.0 ${{ matrix.deb_arch }} "${CORE_DIR}" "/nonexistent"
+          bash linux/packaging/rpm/build-rpm.sh 1.0.0 ${{ matrix.rpm_arch }} "${CORE_DIR}" "/nonexistent"
+          ./linux/packaging/out/UniMount-1.0.0-linux-${{ matrix.arch }}-static.run --verify
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-Linux-StaticCore-${{ matrix.arch }}
+          path: linux/packaging/out/*
+
+  # ============================================================================
+  # TIER 1: Modern 64-Bit Desktop Edition (Ubuntu 22.04 / glibc 2.35 baseline!)
+  # Combines static musl core + Tauri v2 GUI + Setup Wizard
+  # ============================================================================
+  build-modern-desktop-pkgs:
+    name: Modern 64-Bit Desktop (.deb, .rpm, .AppImage, .tar.xz, .run, .sh)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux & packaging dependencies (glibc 2.35 baseline)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y \
@@ -32,33 +107,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: linux -> target
+          key: desktop-ubuntu22
 
       - name: Run Rust unit tests & clippy
         run: |
           cargo test --workspace --manifest-path linux/Cargo.toml
           cargo clippy --workspace --manifest-path linux/Cargo.toml -- -D warnings
 
-      - name: Build release binaries & native packages
+      - name: Build static musl core + Tauri v2 GUI & native packages
         run: |
           chmod +x linux/packaging/*.sh linux/packaging/*/*.sh
           SKIP_TESTS=1 bash linux/packaging/build-linux.sh 1.0.0 x86_64
 
-      - name: Build AppImage via appimagetool
+      - name: Build AppImage via linuxdeploy + appimagetool
         run: |
           curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
-          chmod +x /tmp/appimagetool
-          PATH="/tmp:${PATH}" bash linux/packaging/appimage/build-appimage.sh 1.0.0 x86_64
+          curl -fsSL https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /tmp/linuxdeploy || true
+          chmod +x /tmp/appimagetool /tmp/linuxdeploy 2>/dev/null || true
+          PATH="/tmp:${PATH}" bash linux/packaging/appimage/build-appimage.sh 1.0.0 x86_64 linux/target/x86_64-unknown-linux-musl/release linux/target/release
 
-      - name: Verify self-extracting .run integrity & CLI smoke tests
+      - name: Verify self-extracting .run integrity & split .deb metadata
         run: |
           ./linux/packaging/out/UniMount-1.0.0-linux-x86_64.run --verify
+          ./linux/packaging/out/UniMount-1.0.0-linux-x86_64-static.run --verify
           dpkg-deb --info linux/packaging/out/unimount_1.0.0_amd64.deb
+          dpkg-deb --info linux/packaging/out/unimount-core_1.0.0_amd64.deb
 
-      - name: Upload Linux release artifacts
+      - name: Upload Modern Linux desktop artifacts
         uses: actions/upload-artifact@v4
         with:
           name: UniMount-Linux-x86_64-CorePackages
@@ -66,14 +146,13 @@ jobs:
 
   build-arch-pkg:
     name: Arch Linux (.pkg.tar.zst)
-    runs-on: ubuntu-24.04
-    needs: build-core-and-native-pkgs
+    runs-on: ubuntu-22.04
+    needs: build-modern-desktop-pkgs
     container:
       image: archlinux:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Download compiled binaries
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: UniMount-Linux-x86_64-CorePackages
           path: /tmp/artifacts
@@ -93,7 +172,7 @@ jobs:
 
   build-alpine-apk:
     name: Alpine Linux (.apk musl + OpenRC)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     container:
       image: alpine:3.21
     steps:
@@ -111,14 +190,13 @@ jobs:
 
   build-void-xbps:
     name: Void Linux (.xbps + runit)
-    runs-on: ubuntu-24.04
-    needs: build-core-and-native-pkgs
+    runs-on: ubuntu-22.04
+    needs: build-modern-desktop-pkgs
     container:
       image: ghcr.io/void-linux/void-glibc-full:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Download compiled binaries
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: UniMount-Linux-x86_64-CorePackages
           path: /tmp/artifacts
@@ -136,8 +214,8 @@ jobs:
 
   build-flatpak:
     name: Flatpak Bundle (.flatpak)
-    runs-on: ubuntu-24.04
-    needs: build-core-and-native-pkgs
+    runs-on: ubuntu-22.04
+    needs: build-modern-desktop-pkgs
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -158,3 +236,27 @@ jobs:
         with:
           name: UniMount-Linux-Flatpak
           path: linux/packaging/out/*.flatpak
+
+  build-snap:
+    name: Snap Package (.snap)
+    runs-on: ubuntu-22.04
+    needs: build-modern-desktop-pkgs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: UniMount-Linux-x86_64-CorePackages
+          path: /tmp/artifacts
+      - name: Build Snapcraft package
+        run: |
+          mkdir -p linux/target/release
+          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
+          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
+          sudo snap install snapcraft --classic || true
+          bash linux/packaging/snap/build-snap.sh 1.0.0 x86_64 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UniMount-Linux-Snap
+          path: linux/packaging/out/*.snap
+          if-no-files-found: ignore
