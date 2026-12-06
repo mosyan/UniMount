@@ -26,6 +26,10 @@ ureq = { version = "2.10", default-features = false, features = ["json"] }
 tiny_http = "0.12"
 rpassword = "7.3"
 tempfile = "3.13"
+sha2 = "0.10"
+blake3 = { version = "1.5", default-features = false, features = ["std", "pure"] }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+crossterm = "0.28"
 
 [profile.release]
 opt-level = "s"

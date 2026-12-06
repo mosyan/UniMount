@@ -15,3 +15,5 @@ serde_json.workspace = true
 ureq.workspace = true
 rpassword.workspace = true
 libc.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true

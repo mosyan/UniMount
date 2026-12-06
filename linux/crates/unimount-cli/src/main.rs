@@ -175,6 +175,12 @@ COMMANDS:
   zfs <ls | unlock <dataset> [--ro] [--stdin]>
                                          ZFS Native Encryption & Boot Environment Inspector
   oci <ls | mount <layer_id|image.tar>>  Docker / Podman / OCI Layer Inspector (R/O)
+  hash <id|path> [--save] [--allow-unlocked]
+                                         Chain-of-Custody dual hasher (SHA-256 + BLAKE3)
+  raid <ls | assemble-ro | stop <md>>    mdadm Software RAID Forensic R/O Reassembler
+  clone <id> --out <file.img> [--mount-ro]
+                                         GNU ddrescue bad-sector cloning & live RO mount
+  alerts                                 Show live Linux kernel /dev/kmsg storage alerts
   image mount <file> [--rw|--ro|--overlay|--cow|--ram-overlay]
   image unmount | detach <id|mp|name> [--discard|--commit]
   image inspect <file>                   Inspect 64KB+512B magic signature & disk metadata
@@ -653,6 +659,14 @@ fn main() {
         "fstab" => handle_fstab_cmd(&opts, rest),
         "zfs" => handle_zfs_cmd(&opts, rest),
         "oci" => handle_oci_cmd(&opts, rest),
+        "hash" => handle_hash_cmd(&opts, rest),
+        "raid" => handle_raid_cmd(&opts, rest),
+        "clone" => handle_clone_cmd(&opts, rest),
+        "alerts" => {
+            let res = call_api("storage_alerts", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
         "image" => handle_image_cmd(&opts, rest),
         "bench" | "benchmark" => {
             let Some(id) = rest.first() else {
@@ -1262,4 +1276,83 @@ fn handle_oci_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
             EXIT_INVALID_ARGS
         }
     }
+}
+
+fn handle_hash_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let Some(target) = rest.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("Usage: unimount hash <id|path> [--save] [--allow-unlocked]");
+        return EXIT_INVALID_ARGS;
+    };
+    let save = rest.iter().any(|a| a == "--save");
+    let require_wb = !rest.iter().any(|a| a == "--allow-unlocked");
+    let res = call_api(
+        "hash_device",
+        json!({ "id": target, "require_blkroset": require_wb, "save_report": save }),
+    );
+    if !opts.json_out && res["success"].as_bool() == Some(true) {
+        println!("SHA-256 : {}", res["sha256"].as_str().unwrap_or("-"));
+        println!("BLAKE3  : {}", res["blake3"].as_str().unwrap_or("-"));
+        if let Some(rp) = res["report_path"].as_str() {
+            println!("Report  : {}", rp);
+        }
+    }
+    print_result(opts, &res)
+}
+
+fn handle_raid_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("raid_list", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
+        "assemble-ro" | "assemble" => {
+            let res = call_api("raid_assemble_ro", json!({}));
+            print_result(opts, &res)
+        }
+        "stop" => {
+            let Some(dev) = rest.get(1) else {
+                eprintln!("Usage: unimount raid stop <md0|/dev/md0>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_api("raid_stop", json!({ "device": dev }));
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Usage: unimount raid <ls | assemble-ro | stop <md>>");
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_clone_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    if rest.first().map(|s| s.as_str()) == Some("ls") {
+        let res = call_api("ddrescue_jobs", json!({}));
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        return EXIT_OK;
+    }
+    let Some(id) = rest.first() else {
+        eprintln!("Usage: unimount clone <id> --out <file.img> [--mount-ro] | unimount clone ls");
+        return EXIT_INVALID_ARGS;
+    };
+    let mut out_path: Option<String> = None;
+    let mut i = 1;
+    while i < rest.len() {
+        if matches!(rest[i].as_str(), "--out" | "-o") && i + 1 < rest.len() {
+            i += 1;
+            out_path = Some(rest[i].clone());
+        }
+        i += 1;
+    }
+    let Some(out) = out_path else {
+        eprintln!("Missing required `--out <output.img>` flag.");
+        return EXIT_INVALID_ARGS;
+    };
+    let mount_ro = rest.iter().any(|a| a == "--mount-ro");
+    let res = call_api(
+        "ddrescue_clone",
+        json!({ "id": id, "output_path": out, "auto_mount_ro": mount_ro }),
+    );
+    print_result(opts, &res)
 }

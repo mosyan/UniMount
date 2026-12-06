@@ -59,6 +59,9 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "recent_images": cfg.recent_images,
         "lvm_vgs": crate::storage_linux::list_lvm_vgs(),
         "rescue_sessions": crate::rescue::list_rescue_sessions(),
+        "mdadm_arrays": crate::forensics::list_mdadm_arrays(),
+        "storage_alerts": crate::forensics::list_storage_alerts(),
+        "clone_jobs": crate::forensics::list_clone_jobs(),
         "recent_logs": recent_logs
     })
 }
@@ -78,6 +81,9 @@ pub fn is_readonly_action(action: &str) -> bool {
             | "btrfs_list"
             | "zfs_datasets"
             | "oci_list"
+            | "raid_list"
+            | "ddrescue_jobs"
+            | "storage_alerts"
     )
 }
 
@@ -208,6 +214,38 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let target = payload["target"].as_str().unwrap_or("");
             crate::containers::mount_container_target(target)
         }
+        "hash_device" => {
+            let target = payload["id"]
+                .as_str()
+                .or_else(|| payload["target"].as_str())
+                .unwrap_or("");
+            let require_wb = payload["require_blkroset"].as_bool().unwrap_or(true);
+            let save = payload["save_report"].as_bool().unwrap_or(false);
+            crate::forensics::hash_block_device(target, require_wb, save)
+        }
+        "raid_list" => json!({
+            "success": true,
+            "arrays": crate::forensics::list_mdadm_arrays()
+        }),
+        "raid_assemble_ro" => crate::forensics::assemble_raid_forensic_ro(),
+        "raid_stop" => {
+            let md = payload["device"].as_str().or_else(|| payload["id"].as_str()).unwrap_or("");
+            crate::forensics::stop_raid_array(md)
+        }
+        "ddrescue_clone" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let out = payload["output_path"].as_str().unwrap_or("");
+            let mount_ro = payload["auto_mount_ro"].as_bool().unwrap_or(false);
+            crate::forensics::start_ddrescue_clone(id, out, mount_ro)
+        }
+        "ddrescue_jobs" => json!({
+            "success": true,
+            "jobs": crate::forensics::list_clone_jobs()
+        }),
+        "storage_alerts" => json!({
+            "success": true,
+            "alerts": crate::forensics::list_storage_alerts()
+        }),
         "unmount_image" => {
             let id = payload["id"].as_str().unwrap_or("");
             let ov = payload["overlay_action"].as_str();
