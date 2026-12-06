@@ -1,5 +1,5 @@
 name: unimount
-base: core24
+base: core22
 version: '1.0.0'
 summary: Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine
 description: |
@@ -20,8 +20,12 @@ apps:
   unimount-gui:
     command: usr/bin/unimount-gui
     desktop: usr/share/applications/com.mosyans.UniMount.desktop
+    environment:
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:$SNAP/usr/lib:$LD_LIBRARY_PATH"
   unimount-setup:
     command: usr/bin/unimount-setup
+    environment:
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:$SNAP/usr/lib:$LD_LIBRARY_PATH"
   unimountd:
     command: usr/bin/unimountd --daemon
     daemon: simple

@@ -2,23 +2,31 @@
 
 use crate::engines::{detect_distro_id, detect_init_system};
 use crate::logging::{log, read_recent_logs};
-use crate::security::resolve_desktop_user;
+use crate::security::{is_root, resolve_desktop_user};
 use chrono::Local;
 use serde_json::{json, Value};
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 pub fn export_debug_bundle(status_snapshot: &Value) -> Value {
-    let (_, _, _, home_dir) = resolve_desktop_user();
+    let (desktop_uid, desktop_gid, _, home_dir) = resolve_desktop_user();
     let desktop = home_dir.join("Desktop");
     let out_dir = if desktop.is_dir() { desktop } else { home_dir };
     let ts = Local::now().format("%Y%m%d_%H%M%S");
-    let zip_path = out_dir.join(format!("UniMount-Linux-Debug-{}.zip", ts));
+    let zip_path = out_dir.join(format!("UniMount-Linux-Debug-{}_{}.zip", ts, rand::random::<u16>()));
 
-    let file = match File::create(&zip_path) {
+    // SECURITY: create_new + O_NOFOLLOW + mode 0640 prevents root symlink overwrite attacks
+    let file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&zip_path)
+    {
         Ok(f) => f,
         Err(e) => {
             return json!({
@@ -75,6 +83,14 @@ pub fn export_debug_bundle(status_snapshot: &Value) -> Value {
 
     if let Err(e) = zip.finish() {
         return json!({ "success": false, "message": format!("Failed finalizing zip: {}", e) });
+    }
+
+    if is_root() && desktop_uid >= 1000 {
+        if let Ok(cpath) = std::ffi::CString::new(zip_path.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::chown(cpath.as_ptr(), desktop_uid, desktop_gid);
+            }
+        }
     }
 
     let path_str = zip_path.to_string_lossy().to_string();

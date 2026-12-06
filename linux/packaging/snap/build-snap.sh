@@ -28,6 +28,6 @@ if ! command -v snapcraft >/dev/null 2>&1; then
   exit 1
 fi
 
-(cd "${WORK}" && snapcraft pack --destructive-mode)
+(cd "${WORK}" && snapcraft --destructive-mode)
 mv "${WORK}"/*.snap "${OUT_DIR}/unimount_${VERSION}_${ARCH}.snap"
 echo "[SNAP] Built ${OUT_DIR}/unimount_${VERSION}_${ARCH}.snap"

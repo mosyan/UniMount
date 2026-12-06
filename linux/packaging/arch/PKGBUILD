@@ -28,6 +28,7 @@ package() {
   local bindir="${root}/linux/target/release"
   install -Dm755 "${bindir}/unimount" "${pkgdir}/usr/bin/unimount"
   install -Dm755 "${bindir}/unimountd" "${pkgdir}/usr/bin/unimountd"
+  install -Dm755 "${root}/linux/system/bin/unimount-webui" "${pkgdir}/usr/bin/unimount-webui"
   [[ -f "${bindir}/unimount-gui" ]] && install -Dm755 "${bindir}/unimount-gui" "${pkgdir}/usr/bin/unimount-gui"
   [[ -f "${bindir}/unimount-setup" ]] && install -Dm755 "${bindir}/unimount-setup" "${pkgdir}/usr/bin/unimount-setup"
 
@@ -36,7 +37,7 @@ package() {
   install -Dm644 "${root}/linux/system/desktop/com.mosyans.UniMount.desktop" "${pkgdir}/usr/share/applications/com.mosyans.UniMount.desktop"
   install -Dm644 "${root}/linux/system/desktop/com.mosyans.UniMount.metainfo.xml" "${pkgdir}/usr/share/metainfo/com.mosyans.UniMount.metainfo.xml"
   install -Dm644 "${root}/linux/system/mime/unimount-images.xml" "${pkgdir}/usr/share/mime/packages/unimount-images.xml"
-  install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/etc/udev/rules.d/99-unimount.rules"
+  install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/usr/lib/udev/rules.d/99-unimount.rules"
   install -Dm755 "${root}/linux/packaging/install-deps.sh" "${pkgdir}/usr/share/unimount/install-deps.sh"
   install -Dm644 "${root}/linux/crates/unimount-app/icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png"
   install -Dm644 "${root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"

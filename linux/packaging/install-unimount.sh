@@ -19,7 +19,14 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --gui) MODE="gui" ;;
     --cli|--headless) MODE="cli" ;;
-    --prefix) shift; PREFIX="${1:-/usr/local}" ;;
+    --prefix)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --prefix requires a directory argument." >&2
+        exit 2
+      fi
+      shift
+      PREFIX="$1"
+      ;;
     --optional) INCLUDE_OPTIONAL=1 ;;
     --no-daemon) ENABLE_DAEMON=0 ;;
     --no-cli) INSTALL_CLI=0 ;;
@@ -34,6 +41,31 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+# SECURITY: Validate PREFIX strictly (prevents su/sed command injection & protected path clobbering)
+validate_prefix() {
+  p="$1"
+  case "$p" in
+    ""|*[!A-Za-z0-9/_.-]*|*".."*|/*[!A-Za-z0-9/_.-]*)
+      echo "ERROR: Invalid --prefix '${p}'. Only absolute paths with [A-Za-z0-9/_.-] and no '..' are allowed." >&2
+      exit 2
+      ;;
+    /*) ;;
+    *)
+      echo "ERROR: --prefix must be an absolute path starting with '/'." >&2
+      exit 2
+      ;;
+  esac
+  case "$p" in
+    /|/etc|/etc/*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/boot|/boot/*|/root|/root/*|/run|/run/*|/bin|/sbin|/lib|/lib64)
+      echo "ERROR: Refused unsafe --prefix '${p}'." >&2
+      exit 2
+      ;;
+  esac
+}
+PREFIX="$(printf '%s' "$PREFIX" | sed 's|/*$||')"
+[ -n "$PREFIX" ] || PREFIX="/usr/local"
+validate_prefix "$PREFIX"
 
 can_run_native_gui() {
   bin="$1"
@@ -51,7 +83,14 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     exec sh "${SCRIPT_DIR}/uninstall-unimount.sh" --prefix "$PREFIX"
   fi
   if [ "$(id -u)" -ne 0 ]; then
-    exec sudo sh "$0" --uninstall --prefix "$PREFIX"
+    if command -v sudo >/dev/null 2>&1; then
+      exec sudo sh "$0" --uninstall --prefix "$PREFIX"
+    elif command -v pkexec >/dev/null 2>&1; then
+      exec pkexec sh "$0" --uninstall --prefix "$PREFIX"
+    else
+      echo "ERROR: Root privileges required to uninstall. Run as root or with sudo." >&2
+      exit 1
+    fi
   fi
   command -v systemctl >/dev/null 2>&1 && systemctl disable --now unimountd.service 2>/dev/null || true
   command -v rc-service >/dev/null 2>&1 && rc-service unimountd stop 2>/dev/null || true
@@ -86,7 +125,7 @@ if [ "$(id -u)" -ne 0 ]; then
   elif command -v pkexec >/dev/null 2>&1; then
     exec pkexec sh "$0" "$@"
   elif command -v su >/dev/null 2>&1; then
-    exec su -c "sh '$0' --cli --prefix '$PREFIX'"
+    exec su root -s /bin/sh -c 'exec sh "$0" "$@"' "$0" "$@"
   else
     echo "ERROR: Root privileges required. Run as root or with sudo." >&2
     exit 1
@@ -163,7 +202,15 @@ if [ -n "$SYS_SRC" ]; then
     [ "$NATIVE_GUI_READY" -eq 1 ] && GUI_EXEC="${PREFIX}/bin/unimount-gui"
     if [ -f "${SYS_SRC}/desktop/com.mosyans.UniMount.desktop" ]; then
       mkdir -p /usr/share/applications
-      sed "s|^Exec=unimount-gui|Exec=${GUI_EXEC}|g" "${SYS_SRC}/desktop/com.mosyans.UniMount.desktop" > /usr/share/applications/com.mosyans.UniMount.desktop
+      if [ "$NATIVE_GUI_READY" -eq 1 ]; then
+        sed -e "s|^Exec=unimount-gui|Exec=${PREFIX}/bin/unimount-gui|g" \
+            -e "s|^Exec=unimount |Exec=${PREFIX}/bin/unimount |g" \
+            "${SYS_SRC}/desktop/com.mosyans.UniMount.desktop" > /usr/share/applications/com.mosyans.UniMount.desktop
+      else
+        sed -e "s|^Exec=unimount-gui.*|Exec=${PREFIX}/bin/unimount-webui|g" \
+            -e "s|^Exec=unimount |Exec=${PREFIX}/bin/unimount |g" \
+            "${SYS_SRC}/desktop/com.mosyans.UniMount.desktop" > /usr/share/applications/com.mosyans.UniMount.desktop
+      fi
       chmod 644 /usr/share/applications/com.mosyans.UniMount.desktop
     fi
     if [ -f "${SYS_SRC}/desktop/com.mosyans.UniMount.metainfo.xml" ]; then

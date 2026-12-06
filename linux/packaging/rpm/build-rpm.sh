@@ -42,9 +42,10 @@ build_rpm_variant() {
   rm -rf "${TOP_DIR}"
   mkdir -p "${TOP_DIR}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS,tmp,rpmdb} "${OUT_DIR}"
 
-  local REQUIRES_LINE GUI_INSTALL_BLOCK GUI_FILES_BLOCK DESKTOP_CMD AUTOREQ_LINE
+  local REQUIRES_LINE CONFLICTS_LINE GUI_INSTALL_BLOCK GUI_FILES_BLOCK DESKTOP_CMD AUTOREQ_LINE
   if [[ "${INCLUDE_GUI}" -eq 1 ]]; then
-    REQUIRES_LINE="Requires:       (fuse3 or fuse), util-linux, gtk3, webkit2gtk4.1"
+    REQUIRES_LINE="Requires:       (fuse3 or fuse), util-linux, gtk3, (webkit2gtk4.1 or libwebkit2gtk-4_1-0)"
+    CONFLICTS_LINE="Conflicts:      unimount-core"
     AUTOREQ_LINE=""
     GUI_INSTALL_BLOCK="install -Dm755 ${GUI_BIN_DIR}/unimount-gui %{buildroot}/usr/bin/unimount-gui
 install -Dm755 ${GUI_BIN_DIR}/unimount-setup %{buildroot}/usr/bin/unimount-setup"
@@ -53,6 +54,7 @@ install -Dm755 ${GUI_BIN_DIR}/unimount-setup %{buildroot}/usr/bin/unimount-setup
     DESKTOP_CMD="install -Dm644 ${LINUX_DIR}/system/desktop/com.mosyans.UniMount.desktop %{buildroot}/usr/share/applications/com.mosyans.UniMount.desktop"
   else
     REQUIRES_LINE="Requires:       util-linux"
+    CONFLICTS_LINE="Conflicts:      unimount"
     AUTOREQ_LINE="AutoReqProv:    no"
     GUI_INSTALL_BLOCK=""
     GUI_FILES_BLOCK=""
@@ -67,6 +69,7 @@ Summary:        Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk
 License:        MIT
 URL:            https://github.com/mosyans/UniMount
 ${REQUIRES_LINE}
+${CONFLICTS_LINE}
 ${AUTOREQ_LINE}
 Recommends:     fuse3, ntfs-3g, exfatprogs, e2fsprogs, cryptsetup, qemu-img, smartmontools, lsof
 
@@ -108,6 +111,7 @@ command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl enable --now unimountd.service >/dev/null 2>&1 || true
+  systemctl try-restart unimountd.service >/dev/null 2>&1 || true
 elif [ -x /etc/init.d/unimountd ]; then
   command -v chkconfig >/dev/null 2>&1 && chkconfig --add unimountd >/dev/null 2>&1 && chkconfig unimountd on >/dev/null 2>&1 || true
   /etc/init.d/unimountd restart >/dev/null 2>&1 || /etc/init.d/unimountd start >/dev/null 2>&1 || true
@@ -121,6 +125,7 @@ if [ "\$1" -eq 0 ]; then
     systemctl disable --now unimountd.service >/dev/null 2>&1 || true
   elif [ -x /etc/init.d/unimountd ]; then
     /etc/init.d/unimountd stop >/dev/null 2>&1 || true
+    command -v chkconfig >/dev/null 2>&1 && chkconfig --del unimountd >/dev/null 2>&1 || true
   fi
 fi
 

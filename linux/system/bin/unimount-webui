@@ -3,7 +3,11 @@
 # Works on 32-bit (i686/armv7), Legacy Kernel 3.10/4.x+, and Modern 64-bit Linux!
 
 set -eu
-UNIMOUNT_BIN="$(command -v unimount 2>/dev/null || echo /usr/bin/unimount)"
-[ -x "$UNIMOUNT_BIN" ] || UNIMOUNT_BIN="/usr/local/bin/unimount"
+if [ -n "${SNAP:-}" ] && [ -x "${SNAP}/usr/bin/unimount" ]; then
+  UNIMOUNT_BIN="${SNAP}/usr/bin/unimount"
+else
+  UNIMOUNT_BIN="$(command -v unimount 2>/dev/null || echo /usr/bin/unimount)"
+  [ -x "$UNIMOUNT_BIN" ] || UNIMOUNT_BIN="/usr/local/bin/unimount"
+fi
 
 exec "$UNIMOUNT_BIN" web "$@"

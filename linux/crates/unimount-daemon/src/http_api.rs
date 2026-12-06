@@ -104,12 +104,14 @@ fn process_http_request(mut req: Request, expected_token: &str, web_session_secr
         return;
     }
 
-    // 3. Embedded Modern Web Control Center (`GET /ui` & `GET /ui/*`)
+    // 3. Embedded Modern Web Control Center (`GET /ui`, `GET /ui/*`, and `POST /ui/auth`)
     let (path_only, query_opt) = match url.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (url.as_str(), None),
     };
-    if method == Method::Get && (path_only == "/ui" || path_only.starts_with("/ui/")) {
+    if (method == Method::Get && (path_only == "/ui" || path_only.starts_with("/ui/")))
+        || (method == Method::Post && path_only == "/ui/auth")
+    {
         crate::web_ui::handle_web_ui_request(
             req,
             path_only,
@@ -227,6 +229,28 @@ fn process_http_request(mut req: Request, expected_token: &str, web_session_secr
     };
 
     let action = payload["action"].as_str().unwrap_or("status");
+    // Mint a single-use 30s Web UI launch ticket ONLY for X-UniMount-Token authenticated callers
+    if action == "issue_web_ticket" {
+        let header_tok_ok = req_token
+            .as_deref()
+            .map(|t| constant_time_eq(t.trim(), expected_token))
+            .unwrap_or(false);
+        if !header_tok_ok {
+            let _ = req.respond(json_response(
+                401,
+                &json!({ "success": false, "message": "X-UniMount-Token header required to issue Web UI ticket." }),
+                origin.as_deref(),
+            ));
+            return;
+        }
+        let ticket = crate::web_ui::issue_web_ticket();
+        let _ = req.respond(json_response(
+            200,
+            &json!({ "success": true, "ticket": ticket, "ttl_seconds": 30 }),
+            origin.as_deref(),
+        ));
+        return;
+    }
     let result = handle_action(action, &payload);
     if !is_readonly_action(action) {
         invalidate_partition_cache();

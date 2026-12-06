@@ -319,8 +319,8 @@ fn main() {
                 println!("No eligible partitions discovered.");
             } else {
                 println!(
-                    "{:<14} {:<18} {:<10} {:<10} {:<12} {}",
-                    "DEVICE", "NAME", "FS", "SIZE", "STATE", "MOUNT POINT"
+                    "{:<14} {:<18} {:<10} {:<10} {:<12} MOUNT POINT",
+                    "DEVICE", "NAME", "FS", "SIZE", "STATE"
                 );
                 for p in &filtered {
                     let dev = p["bsd_name"].as_str().unwrap_or("-");
@@ -633,17 +633,21 @@ fn main() {
         }
         "web" | "webui" | "ui" => {
             let print_only = rest.iter().any(|a| a == "--print-url" || a == "--url");
-            let Some(tok) = read_api_token() else {
+            // Mint a single-use 30-second launch ticket via authenticated POST /api so the
+            // persistent 256-bit api.token NEVER appears in browser argv (/proc/<pid>/cmdline)!
+            let ticket_res = call_api("issue_web_ticket", json!({}));
+            let Some(ticket) = ticket_res["ticket"].as_str().filter(|s| s.len() == 64) else {
                 eprintln!(
-                    "Cannot read /run/unimount/api.token. Ensure `unimountd` service is running (and your user is in the `unimount` group or running as root)."
+                    "Could not obtain single-use Web UI ticket from unimountd ({}). Ensure `unimountd` service is running and your user can read /run/unimount/api.token.",
+                    ticket_res["message"].as_str().unwrap_or("daemon unreachable")
                 );
                 exit(EXIT_ERROR);
             };
             let url = format!(
-                "http://{}:{}/ui/?token={}",
+                "http://{}:{}/ui/?ticket={}",
                 unimount_core::API_HOST,
                 unimount_core::API_PORT,
-                tok
+                ticket
             );
             if print_only {
                 println!("{}", url);

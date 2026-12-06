@@ -98,7 +98,7 @@ build_deb_variant() {
 
   local DEPENDS_LINE CONFLICTS_LINE DESC_EXTRA
   if [[ "${INCLUDE_GUI}" -eq 1 ]]; then
-    DEPENDS_LINE="libc6, fuse3 | fuse, util-linux, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1 | libappindicator3-1"
+    DEPENDS_LINE="libc6, fuse3 | fuse, util-linux, libwebkit2gtk-4.1-0, libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1 | libappindicator3-1"
     CONFLICTS_LINE="Conflicts: unimount-core\nReplaces: unimount-core"
     DESC_EXTRA="Includes static musl CLI/daemon + Embedded Web UI + Tauri v2 Desktop Control Center."
   else
@@ -138,6 +138,7 @@ fi
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
   systemctl enable --now unimountd.service || true
+  systemctl try-restart unimountd.service || true
 elif [ -x /etc/init.d/unimountd ]; then
   command -v update-rc.d >/dev/null 2>&1 && update-rc.d unimountd defaults >/dev/null 2>&1 || true
   /etc/init.d/unimountd restart >/dev/null 2>&1 || /etc/init.d/unimountd start >/dev/null 2>&1 || true

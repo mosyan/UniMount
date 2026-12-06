@@ -717,10 +717,12 @@ fn execute_linux_mount(
 
     // 1. Apple APFS -> prefer kernel `apfs` when RW is requested & installed, else `apfs-fuse` (strict R/O)
     if fs == "apfs" {
-        if !is_ro && !write_blocked && kernel_fs_available("apfs") {
-            if run_mount_cmd("apfs", "rw", dev, mount_point).is_ok() {
-                return Ok(("kernel:apfs".to_string(), false));
-            }
+        if !is_ro
+            && !write_blocked
+            && kernel_fs_available("apfs")
+            && run_mount_cmd("apfs", "rw", dev, mount_point).is_ok()
+        {
+            return Ok(("kernel:apfs".to_string(), false));
         }
         if let Some(apfs_fuse) = find_binary("apfs-fuse") {
             let mut args = vec!["-o".to_string(), format!("allow_other,uid={},gid={}", uid, gid)];
@@ -863,10 +865,11 @@ fn execute_linux_mount(
         Ok(()) => Ok((format!("kernel:{}", kernel_type), forced_ro)),
         Err(first_err) => {
             // Legacy Kernel < 4.5 Btrfs: `nologreplay` not yet supported -> retry plain `ro,noatime`
-            if kernel_type == "btrfs" && forced_ro {
-                if run_mount_cmd("btrfs", "ro,noatime", dev, mount_point).is_ok() {
-                    return Ok(("kernel:btrfs".to_string(), true));
-                }
+            if kernel_type == "btrfs"
+                && forced_ro
+                && run_mount_cmd("btrfs", "ro,noatime", dev, mount_point).is_ok()
+            {
+                return Ok(("kernel:btrfs".to_string(), true));
             }
             // Legacy Kernel < 5.7 exFAT: fall back to `mount.exfat-fuse` / `mount.exfat`
             if kernel_type == "exfat" {
@@ -1346,6 +1349,7 @@ mod tests {
 
     #[test]
     fn test_crash_sentinel_record_and_clear() {
+        let _env_guard = crate::config::TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         std::env::set_var("UNIMOUNT_DATA_DIR", dir.path());
 

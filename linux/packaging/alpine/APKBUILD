@@ -6,7 +6,7 @@ pkgdesc="Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Crypt
 url="https://github.com/mosyans/UniMount"
 arch="x86_64 aarch64 x86 armv7"
 license="MIT"
-depends="util-linux"
+depends="util-linux $pkgname-cli=$pkgver-r$pkgrel"
 makedepends="cargo rust pkgconf"
 subpackages="$pkgname-openrc $pkgname-cli"
 case "$CARCH" in
@@ -21,7 +21,8 @@ build() {
 	cd "${UNIMOUNT_REPO_ROOT:-$startdir/../../..}/linux"
 	case "$CARCH" in
 		x86_64|aarch64)
-			cargo build --release --workspace
+			# Dynamic CRT required on Alpine musl when linking against system webkit2gtk-4.1 & gtk+3.0
+			RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --workspace
 			;;
 		*)
 			cargo build --release -p unimount-cli -p unimount-daemon

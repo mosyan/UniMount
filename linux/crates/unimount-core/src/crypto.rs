@@ -18,32 +18,34 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-fn register_unlocked_container(
-    source_path: &str,
-    display_name: &str,
-    format: &str,
-    engine: &str,
-    mount_point: &str,
+struct UnlockedContainerMeta<'a> {
+    source_path: &'a str,
+    display_name: &'a str,
+    format: &'a str,
+    engine: &'a str,
+    mount_point: &'a str,
     dev_node: Option<String>,
     sub_mounts: Vec<String>,
     readonly: bool,
-) {
+}
+
+fn register_unlocked_container(meta: UnlockedContainerMeta<'_>) {
     let mut items = load_mounted_images_raw();
-    items.retain(|i| i.mount_point != mount_point);
+    items.retain(|i| i.mount_point != meta.mount_point);
     items.push(MountedImage {
-        id: format!("enc_{}_{}", sanitize_volume_name(display_name), rand::random::<u16>()),
-        file_path: source_path.to_string(),
-        file_name: display_name.to_string(),
-        format: format.to_string(),
-        engine: engine.to_string(),
-        mount_point: mount_point.to_string(),
-        dev_node,
+        id: format!("enc_{}_{}", sanitize_volume_name(meta.display_name), rand::random::<u16>()),
+        file_path: meta.source_path.to_string(),
+        file_name: meta.display_name.to_string(),
+        format: meta.format.to_string(),
+        engine: meta.engine.to_string(),
+        mount_point: meta.mount_point.to_string(),
+        dev_node: meta.dev_node,
         staging_dir: None,
         pid: None,
-        mode: if readonly { "ro" } else { "rw" }.to_string(),
+        mode: if meta.readonly { "ro" } else { "rw" }.to_string(),
         overlay: false,
         overlay_path: None,
-        sub_mounts,
+        sub_mounts: meta.sub_mounts,
         mounted_at: Utc::now().to_rfc3339(),
     });
     save_mounted_images(&items);
@@ -170,22 +172,22 @@ fn unlock_encrypted_inner(
         }
         let res = mount_unlocked_mapper(&mapper_name, &mount_str, force_ro, "LUKS2 (dm-crypt)");
         if is_container_file && res["success"].as_bool() == Some(true) {
-            register_unlocked_container(
-                &device_node,
-                &display_name,
-                "luks2",
-                "LUKS2 (dm-crypt)",
-                &mount_str,
-                Some(format!("/dev/mapper/{}", mapper_name)),
-                Vec::new(),
-                force_ro,
-            );
+            register_unlocked_container(UnlockedContainerMeta {
+                source_path: &device_node,
+                display_name: &display_name,
+                format: "luks2",
+                engine: "LUKS2 (dm-crypt)",
+                mount_point: &mount_str,
+                dev_node: Some(format!("/dev/mapper/{}", mapper_name)),
+                sub_mounts: Vec::new(),
+                readonly: force_ro,
+            });
         }
         return res;
     }
 
     // 2. BitLocker via native kernel `cryptsetup open --type bitlk` (zero argv leak!),
-    //    with legacy `dislocker` fallback for older distros (`cryptsetup < 2.3.0`, Kernel 3.x/4.x)
+    //    with legacy `dislocker` fallback ONLY when cryptsetup is missing or lacks `bitlk` (< 2.3.0)
     if enc_type == "bitlocker" {
         let has_recovery = !recovery_key.trim().is_empty();
         let secret = if has_recovery {
@@ -194,6 +196,7 @@ fn unlock_encrypted_inner(
             password
         };
         let mut last_err = String::new();
+        let mut try_dislocker = true;
         if let Some(cs) = find_binary("cryptsetup") {
             let mut args = vec!["open", "--type", "bitlk"];
             if force_ro {
@@ -209,100 +212,114 @@ fn unlock_encrypted_inner(
                         "BitLocker (kernel dm-crypt bitlk)",
                     );
                     if is_container_file && res["success"].as_bool() == Some(true) {
-                        register_unlocked_container(
-                            &device_node,
-                            &display_name,
-                            "bitlocker",
-                            "BitLocker (dm-crypt)",
-                            &mount_str,
-                            Some(format!("/dev/mapper/{}", mapper_name)),
-                            Vec::new(),
-                            force_ro,
-                        );
+                        register_unlocked_container(UnlockedContainerMeta {
+                            source_path: &device_node,
+                            display_name: &display_name,
+                            format: "bitlocker",
+                            engine: "BitLocker (dm-crypt)",
+                            mount_point: &mount_str,
+                            dev_node: Some(format!("/dev/mapper/{}", mapper_name)),
+                            sub_mounts: Vec::new(),
+                            readonly: force_ro,
+                        });
                     }
                     return res;
                 }
                 Err(e) => {
-                    last_err = e.clone();
-                    log(
-                        "WARN",
-                        &format!("[CRYPTO] cryptsetup bitlk failed ({}), trying dislocker fallback...", e),
-                    );
+                    let low = e.to_lowercase();
+                    // Only fall back to legacy dislocker when cryptsetup doesn't support `bitlk`
+                    try_dislocker = low.contains("unknown")
+                        || low.contains("unsupported")
+                        || low.contains("invalid")
+                        || low.contains("not supported");
+                    last_err = e;
+                    if try_dislocker {
+                        log(
+                            "WARN",
+                            &format!("[CRYPTO] cryptsetup lacks bitlk support ({}), trying legacy dislocker fallback...", last_err),
+                        );
+                    }
                 }
             }
         }
         // Legacy fallback: `dislocker` / `dislocker-fuse` for cryptsetup < 2.3.0
-        if let Some(dislocker) = find_binary("dislocker-fuse").or_else(|| find_binary("dislocker")) {
-            let dis_dir = staging_base_dir("mounts").join(format!("dislocker_{}", mapper_name));
-            let _ = fs::create_dir_all(&dis_dir);
-            let dis_dir_str = dis_dir.to_string_lossy().to_string();
-            let auth_flag = if has_recovery {
-                format!("-p{}", secret)
-            } else {
-                format!("-u{}", secret)
-            };
-            let mut d_args = vec!["-V".to_string(), device_node.clone(), auth_flag];
-            if force_ro {
-                d_args.push("-r".to_string());
-            }
-            d_args.push("--".to_string());
-            d_args.push(dis_dir_str.clone());
-            let out = Command::new(&dislocker).args(&d_args).output();
-            let dis_file = dis_dir.join("dislocker-file");
-            if out.map(|o| o.status.success()).unwrap_or(false) && dis_file.exists() {
-                let (uid, gid, _, _) = resolve_desktop_user();
-                let dis_file_str = dis_file.to_string_lossy().to_string();
-                let loop_opts = format!(
-                    "loop,{},uid={},gid={}",
-                    if force_ro { "ro,noatime" } else { "rw" },
-                    uid,
-                    gid
-                );
-                let mut mounted_ok = Command::new("mount")
-                    .args(["-o", &loop_opts, &dis_file_str, &mount_str])
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                if !mounted_ok {
-                    if let Some(ntfs3g) = find_binary("ntfs-3g") {
-                        let n_opts = format!(
-                            "loop,{},uid={},gid={}",
-                            if force_ro { "ro,noatime" } else { "rw" },
-                            uid,
-                            gid
-                        );
-                        mounted_ok = Command::new(ntfs3g)
-                            .args(["-o", &n_opts, &dis_file_str, &mount_str])
-                            .output()
-                            .map(|o| o.status.success())
-                            .unwrap_or(false);
-                    }
+        if try_dislocker {
+            if let Some(dislocker) = find_binary("dislocker-fuse").or_else(|| find_binary("dislocker")) {
+                let dis_dir = staging_base_dir("mounts").join(format!("dislocker_{}", mapper_name));
+                let _ = fs::create_dir_all(&dis_dir);
+                let dis_dir_str = dis_dir.to_string_lossy().to_string();
+                let mut auth_flag = if has_recovery {
+                    format!("-p{}", secret)
+                } else {
+                    format!("-u{}", secret)
+                };
+                let mut d_args = vec!["-V".to_string(), device_node.clone(), auth_flag.clone()];
+                if force_ro {
+                    d_args.push("-r".to_string());
                 }
-                if mounted_ok {
-                    register_unlocked_container(
-                        &device_node,
-                        &display_name,
-                        "bitlocker",
-                        "dislocker",
-                        &mount_str,
-                        None,
-                        vec![dis_dir_str],
-                        force_ro,
+                d_args.push("--".to_string());
+                d_args.push(dis_dir_str.clone());
+                let out = Command::new(&dislocker).args(&d_args).output();
+                zeroize_string(&mut auth_flag);
+                for a in &mut d_args {
+                    zeroize_string(a);
+                }
+                let dis_file = dis_dir.join("dislocker-file");
+                if out.map(|o| o.status.success()).unwrap_or(false) && dis_file.exists() {
+                    let (uid, gid, _, _) = resolve_desktop_user();
+                    let dis_file_str = dis_file.to_string_lossy().to_string();
+                    let loop_opts = format!(
+                        "loop,{},uid={},gid={}",
+                        if force_ro { "ro,noatime" } else { "rw" },
+                        uid,
+                        gid
                     );
-                    invalidate_partition_cache();
-                    log("INFO", &format!("[CRYPTO] SUKSES: Unlocked BitLocker via dislocker at {}", mount_str));
-                    return json!({
-                        "success": true,
-                        "mount_point": mount_str,
-                        "mode": if force_ro { "ro" } else { "rw" },
-                        "engine": "dislocker",
-                        "message": format!("SUKSES: BitLocker unlocked via dislocker at {}", mount_str)
-                    });
+                    let mut mounted_ok = Command::new("mount")
+                        .args(["-o", &loop_opts, &dis_file_str, &mount_str])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false);
+                    if !mounted_ok {
+                        if let Some(ntfs3g) = find_binary("ntfs-3g") {
+                            let n_opts = format!(
+                                "loop,{},uid={},gid={}",
+                                if force_ro { "ro,noatime" } else { "rw" },
+                                uid,
+                                gid
+                            );
+                            mounted_ok = Command::new(ntfs3g)
+                                .args(["-o", &n_opts, &dis_file_str, &mount_str])
+                                .output()
+                                .map(|o| o.status.success())
+                                .unwrap_or(false);
+                        }
+                    }
+                    if mounted_ok {
+                        register_unlocked_container(UnlockedContainerMeta {
+                            source_path: &device_node,
+                            display_name: &display_name,
+                            format: "bitlocker",
+                            engine: "dislocker",
+                            mount_point: &mount_str,
+                            dev_node: None,
+                            sub_mounts: vec![dis_dir_str],
+                            readonly: force_ro,
+                        });
+                        invalidate_partition_cache();
+                        log("INFO", &format!("[CRYPTO] SUKSES: Unlocked BitLocker via dislocker at {}", mount_str));
+                        return json!({
+                            "success": true,
+                            "mount_point": mount_str,
+                            "mode": if force_ro { "ro" } else { "rw" },
+                            "engine": "dislocker",
+                            "message": format!("SUKSES: BitLocker unlocked via dislocker at {}", mount_str)
+                        });
+                    }
+                    let _ = Command::new("umount").arg(&dis_dir_str).status();
+                    let _ = fs::remove_dir(&dis_dir);
+                } else {
+                    let _ = fs::remove_dir(&dis_dir);
                 }
-                let _ = Command::new("umount").arg(&dis_dir_str).status();
-                let _ = fs::remove_dir(&dis_dir);
-            } else {
-                let _ = fs::remove_dir(&dis_dir);
             }
         }
         return json!({
@@ -326,16 +343,16 @@ fn unlock_encrypted_inner(
             args.extend([device_node.as_str(), mount_str.as_str()]);
             return match run_with_stdin_secret(&vc, &args, password) {
                 Ok(_) => {
-                    register_unlocked_container(
-                        &device_node,
-                        &display_name,
-                        "veracrypt",
-                        "veracrypt",
-                        &mount_str,
-                        None,
-                        Vec::new(),
-                        force_ro,
-                    );
+                    register_unlocked_container(UnlockedContainerMeta {
+                        source_path: &device_node,
+                        display_name: &display_name,
+                        format: "veracrypt",
+                        engine: "veracrypt",
+                        mount_point: &mount_str,
+                        dev_node: None,
+                        sub_mounts: Vec::new(),
+                        readonly: force_ro,
+                    });
                     invalidate_partition_cache();
                     log("INFO", &format!("[CRYPTO] SUKSES: Unlocked VeraCrypt {} -> {}", display_name, mount_str));
                     json!({
@@ -359,16 +376,16 @@ fn unlock_encrypted_inner(
             }
             let res = mount_unlocked_mapper(&mapper_name, &mount_str, force_ro, "VeraCrypt (dm-crypt tcrypt)");
             if res["success"].as_bool() == Some(true) {
-                register_unlocked_container(
-                    &device_node,
-                    &display_name,
-                    "veracrypt",
-                    "VeraCrypt (dm-crypt tcrypt)",
-                    &mount_str,
-                    Some(format!("/dev/mapper/{}", mapper_name)),
-                    Vec::new(),
-                    force_ro,
-                );
+                register_unlocked_container(UnlockedContainerMeta {
+                    source_path: &device_node,
+                    display_name: &display_name,
+                    format: "veracrypt",
+                    engine: "VeraCrypt (dm-crypt tcrypt)",
+                    mount_point: &mount_str,
+                    dev_node: Some(format!("/dev/mapper/{}", mapper_name)),
+                    sub_mounts: Vec::new(),
+                    readonly: force_ro,
+                });
             }
             return res;
         }
@@ -388,16 +405,16 @@ fn unlock_encrypted_inner(
             return match run_with_stdin_secret(&apfs, &args, password) {
                 Ok(_) => {
                     if is_container_file {
-                        register_unlocked_container(
-                            &device_node,
-                            &display_name,
-                            "filevault",
-                            "apfs-fuse",
-                            &mount_str,
-                            None,
-                            Vec::new(),
-                            true,
-                        );
+                        register_unlocked_container(UnlockedContainerMeta {
+                            source_path: &device_node,
+                            display_name: &display_name,
+                            format: "filevault",
+                            engine: "apfs-fuse",
+                            mount_point: &mount_str,
+                            dev_node: None,
+                            sub_mounts: Vec::new(),
+                            readonly: true,
+                        });
                     }
                     invalidate_partition_cache();
                     json!({

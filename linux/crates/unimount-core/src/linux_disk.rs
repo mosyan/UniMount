@@ -30,9 +30,11 @@ struct CacheEntry<T> {
     data: T,
 }
 
+type SmartCacheEntry = CacheEntry<(Option<i32>, Option<String>)>;
+
 static PARTITIONS_CACHE: Lazy<Mutex<Option<CacheEntry<Vec<PartitionInfo>>>>> =
     Lazy::new(|| Mutex::new(None));
-static SMART_CACHE: Lazy<Mutex<HashMap<String, CacheEntry<(Option<i32>, Option<String>)>>>> =
+static SMART_CACHE: Lazy<Mutex<HashMap<String, SmartCacheEntry>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 pub fn invalidate_partition_cache() {

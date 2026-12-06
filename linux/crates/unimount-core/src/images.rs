@@ -314,30 +314,31 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
                 }
             }
         }
-        if is_root() && fmt != "appimage" && kernel_fs_available(fmt) {
-            if Command::new("mount")
+        if is_root()
+            && fmt != "appimage"
+            && kernel_fs_available(fmt)
+            && Command::new("mount")
                 .args(["-t", fmt, "-o", "loop,ro", file_path, &mount_dir.to_string_lossy()])
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false)
-            {
-                return register_mounted_image(MountedImage {
-                    id,
-                    file_path: file_path.to_string(),
-                    file_name,
-                    format: fmt.to_string(),
-                    engine: format!("kernel:{}", fmt),
-                    mount_point: mount_dir.to_string_lossy().to_string(),
-                    dev_node: None,
-                    staging_dir: None,
-                    pid: None,
-                    mode: "ro".to_string(),
-                    overlay: false,
-                    overlay_path: None,
-                    sub_mounts: Vec::new(),
-                    mounted_at: Utc::now().to_rfc3339(),
-                });
-            }
+        {
+            return register_mounted_image(MountedImage {
+                id,
+                file_path: file_path.to_string(),
+                file_name,
+                format: fmt.to_string(),
+                engine: format!("kernel:{}", fmt),
+                mount_point: mount_dir.to_string_lossy().to_string(),
+                dev_node: None,
+                staging_dir: None,
+                pid: None,
+                mode: "ro".to_string(),
+                overlay: false,
+                overlay_path: None,
+                sub_mounts: Vec::new(),
+                mounted_at: Utc::now().to_rfc3339(),
+            });
         }
         let _ = safe_remove_managed_dir(&mount_dir);
         return json!({
@@ -772,10 +773,11 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
                 busy_mps.push(sub.clone());
             }
         }
-        if item.staging_dir.is_none() && is_path_mounted(&item.mount_point) {
-            if !unmount_one(&item.mount_point) {
-                busy_mps.push(item.mount_point.clone());
-            }
+        if item.staging_dir.is_none()
+            && is_path_mounted(&item.mount_point)
+            && !unmount_one(&item.mount_point)
+        {
+            busy_mps.push(item.mount_point.clone());
         }
     }
 

@@ -18,9 +18,12 @@ PIDFILE="/run/unimount/unimountd.pid"
 start_daemon() {
     mkdir -p /run/unimount /var/lib/unimount
     chmod 0755 /run/unimount /var/lib/unimount
-    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-        echo "$NAME is already running (PID $(cat "$PIDFILE"))."
-        return 0
+    if [ -f "$PIDFILE" ]; then
+        PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+        if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+            echo "$NAME is already running (PID $PID)."
+            return 0
+        fi
     fi
     echo "Starting $NAME..."
     if command -v start-stop-daemon >/dev/null 2>&1; then
@@ -49,9 +52,12 @@ stop_daemon() {
 }
 
 status_daemon() {
-    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-        echo "$NAME is running (PID $(cat "$PIDFILE"))."
-        return 0
+    if [ -f "$PIDFILE" ]; then
+        PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+        if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+            echo "$NAME is running (PID $PID)."
+            return 0
+        fi
     fi
     echo "$NAME is stopped."
     return 3

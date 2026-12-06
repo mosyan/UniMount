@@ -41,7 +41,7 @@ pub fn benchmark_partition(id: &str) -> Value {
 
     let tmp_path = Path::new(&part.mount_point).join(format!(".unimount_bench_{}.tmp", std::process::id()));
     let mut pattern = vec![0u8; CHUNK_SIZE];
-    for chunk in pattern.chunks_exact_mut(4) {
+    for chunk in pattern.as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(&0x55AA_5AA5u32.to_le_bytes());
     }
 

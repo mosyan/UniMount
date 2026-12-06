@@ -241,6 +241,8 @@ async function refreshStatus(forceEngines = false) {
         });
         if (data && data.success) {
           window.__UNIMOUNT_RECEIVE_STATE__(data);
+        } else if (data && data.message) {
+          showToast(data.message, 6000);
         }
       } catch (e) {
         console.error('UniMount Tauri status refresh failed:', e);
@@ -252,6 +254,8 @@ async function refreshStatus(forceEngines = false) {
         const data = await callApi('status', forceEngines ? { refresh_engines: true } : {});
         if (data && data.success) {
           window.__UNIMOUNT_RECEIVE_STATE__(data);
+        } else if (data && data.message) {
+          showToast(data.message, 6000);
         }
       } catch (e) {
         console.error('UniMount Web UI status refresh failed:', e);
@@ -1009,8 +1013,8 @@ function renderRules(data) {
               <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
                 <input type="checkbox" id="fsck_${uidEsc}" ${r.run_fsck_premount !== false ? 'checked' : ''}> Auto e2fsck (EXT)
               </label>
-              <input type="number" class="ui-input" id="uid_${uidEsc}" value="${r.linux_uid || 1000}" style="width:74px;" title="Linux UID">
-              <input type="number" class="ui-input" id="gid_${uidEsc}" value="${r.linux_gid || 1000}" style="width:74px;" title="Linux GID">
+              <input type="number" class="ui-input" id="uid_${uidEsc}" value="${escapeHtml(r.linux_uid ?? 0)}" min="0" style="width:74px;" title="Linux UID (0 = Auto)">
+              <input type="number" class="ui-input" id="gid_${uidEsc}" value="${escapeHtml(r.linux_gid ?? 0)}" min="0" style="width:74px;" title="Linux GID (0 = Auto)">
             </div>
           </div>
           ` : ''}
@@ -1439,7 +1443,9 @@ async function openFinder(mp) {
     return;
   }
   const res = await callApi('open_finder', { mount_point: mp });
-  if (res && !res.success && res.message) {
+  if (res && res.delegated_to_client) {
+    showToast(`Mount point: ${res.mount_point || mp}`, 5000);
+  } else if (res && !res.success && res.message) {
     showToast(res.message);
   }
 }
@@ -1448,8 +1454,10 @@ async function savePartitionRule(gpt_uuid, filesystem) {
   const existingPart = (currentState?.partitions || []).find(p => p.gpt_uuid === gpt_uuid);
   const prev = (existingPart && existingPart.rule) || {};
   const modeVal = document.getElementById('mode_' + gpt_uuid).value;
-  const uidRaw = document.getElementById('uid_' + gpt_uuid) ? parseInt(document.getElementById('uid_' + gpt_uuid).value, 10) : 1000;
-  const gidRaw = document.getElementById('gid_' + gpt_uuid) ? parseInt(document.getElementById('gid_' + gpt_uuid).value, 10) : 1000;
+  const uidEl = document.getElementById('uid_' + gpt_uuid);
+  const gidEl = document.getElementById('gid_' + gpt_uuid);
+  const uidRaw = uidEl ? parseInt(uidEl.value, 10) : 0;
+  const gidRaw = gidEl ? parseInt(gidEl.value, 10) : 0;
 
   const rule = {
     ...prev,

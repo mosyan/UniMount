@@ -2,12 +2,18 @@
 
 use crate::{call_daemon_api, focus_main_window, open_mount_root_dir};
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 use unimount_core::config::load_config;
 
 pub const TRAY_ID: &str = "unimount-tray";
+
+/// Maps tray menu item ID (`tray_recent_<idx>`) -> exact file path at menu-build time
+/// so concurrent config updates never cause a click to mount the wrong image (anti-TOCTOU).
+static RECENT_PATH_MAP: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 pub fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let cfg = load_config();
@@ -60,15 +66,21 @@ pub fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
     let recent_count = cfg.recent_images.len();
     let mut recent_items: Vec<MenuItem<tauri::Wry>> = Vec::new();
+    let mut path_map: HashMap<String, String> = HashMap::new();
     for (idx, item) in cfg.recent_images.iter().take(10).enumerate() {
         let prefix = if item.pinned { "[Pinned] " } else { "" };
+        let item_id = format!("tray_recent_{}", idx);
+        path_map.insert(item_id.clone(), item.file_path.clone());
         recent_items.push(MenuItem::with_id(
             app,
-            format!("tray_recent_{}", idx),
+            item_id,
             format!("{}{} ({})", prefix, item.file_name, item.format),
             true,
             None::<&str>,
         )?);
+    }
+    if let Ok(mut guard) = RECENT_PATH_MAP.lock() {
+        *guard = Some(path_map);
     }
     let clear_recent = MenuItem::with_id(
         app,
@@ -124,11 +136,14 @@ pub fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn refresh_tray_menu(app: &AppHandle) {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if let Ok(menu) = build_tray_menu(app) {
-            let _ = tray.set_menu(Some(menu));
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = app_c.tray_by_id(TRAY_ID) {
+            if let Ok(menu) = build_tray_menu(&app_c) {
+                let _ = tray.set_menu(Some(menu));
+            }
         }
-    }
+    });
 }
 
 pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -204,16 +219,16 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         }
         "tray_quit" => app.exit(0),
         other if other.starts_with("tray_recent_") => {
-            if let Ok(idx) = other["tray_recent_".len()..].parse::<usize>() {
-                let cfg = load_config();
-                if let Some(item) = cfg.recent_images.get(idx) {
-                    let path = item.file_path.clone();
-                    let app_c = app.clone();
-                    std::thread::spawn(move || {
-                        let _ = call_daemon_api("mount_image", json!({ "file_path": path, "mode": "ro" }));
-                        trigger_ui_refresh(&app_c);
-                    });
-                }
+            let mapped = RECENT_PATH_MAP
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|m| m.get(other).cloned()));
+            if let Some(path) = mapped {
+                let app_c = app.clone();
+                std::thread::spawn(move || {
+                    let _ = call_daemon_api("mount_image", json!({ "file_path": path, "mode": "ro" }));
+                    trigger_ui_refresh(&app_c);
+                });
             }
         }
         _ => {}
@@ -231,7 +246,10 @@ fn switch_profile(app: &AppHandle, prof: &str) {
 }
 
 fn trigger_ui_refresh(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.eval("if (typeof refreshStatus === 'function') refreshStatus();");
-    }
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("main") {
+            let _ = win.eval("if (typeof refreshStatus === 'function') refreshStatus();");
+        }
+    });
 }

@@ -20,7 +20,8 @@ SUFFIX=""
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 LINUX_DIR="${REPO_ROOT}/linux"
 OUT_DIR="${LINUX_DIR}/packaging/out"
-TAR_XZ="${OUT_DIR}/unimount-${VERSION}-linux-${ARCH}${SUFFIX}.tar.xz"
+STAGE_NAME="unimount-${VERSION}-linux-${ARCH}${SUFFIX}"
+TAR_XZ="${OUT_DIR}/${STAGE_NAME}.tar.xz"
 OUT_RUN="${OUT_DIR}/UniMount-${VERSION}-linux-${ARCH}${SUFFIX}.run"
 
 if [[ ! -f "${TAR_XZ}" ]]; then
@@ -36,6 +37,7 @@ cat > "${OUT_RUN}" <<EOF
 set -eu
 
 EXPECTED_SHA256="${PAYLOAD_SHA}"
+STAGE_NAME="${STAGE_NAME}"
 VERIFY_ONLY=0
 for a in "\$@"; do
   if [ "\$a" = "--verify" ]; then VERIFY_ONLY=1; fi
@@ -43,7 +45,7 @@ done
 
 ARCHIVE_LINE=\$(awk '/^__UNIMOUNT_ARCHIVE_BELOW__\$/ {print NR + 1; exit 0;}' "\$0")
 TMP_DIR=\$(mktemp -d /tmp/unimount-run.XXXXXX)
-trap 'rm -rf "\${TMP_DIR}"' EXIT
+trap 'rm -rf "\${TMP_DIR}"' EXIT INT TERM
 
 tail -n +"\${ARCHIVE_LINE}" "\$0" > "\${TMP_DIR}/payload.tar.xz"
 ACTUAL_SHA=\$(sha256sum "\${TMP_DIR}/payload.tar.xz" | awk '{print \$1}')
@@ -54,10 +56,15 @@ fi
 echo "[VERIFY] Payload SHA-256 verified OK."
 if [ "\${VERIFY_ONLY}" -eq 1 ]; then exit 0; fi
 
-tar -xJf "\${TMP_DIR}/payload.tar.xz" -C "\${TMP_DIR}"
-STAGE_DIR=\$(find "\${TMP_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-exec sh "\${STAGE_DIR}/install.sh" "\$@"
-exit 0
+if command -v xz >/dev/null 2>&1; then
+  xz -dc "\${TMP_DIR}/payload.tar.xz" | tar -xf - -C "\${TMP_DIR}"
+else
+  tar -xJf "\${TMP_DIR}/payload.tar.xz" -C "\${TMP_DIR}"
+fi
+rc=0
+sh "\${TMP_DIR}/\${STAGE_NAME}/install.sh" "\$@" || rc=\$?
+rm -rf "\${TMP_DIR}"
+exit "\${rc}"
 __UNIMOUNT_ARCHIVE_BELOW__
 EOF
 
