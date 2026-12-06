@@ -279,6 +279,9 @@ pub fn hash_block_device(target: &str, require_blkroset: bool, save_report: bool
 
     json!({
         "success": true,
+        "device": dev_path,
+        "bytes_hashed": bytes_hashed,
+        "throughput_mbps": (mbps * 10.0).round() / 10.0,
         "report": report,
         "report_path": report_path_str,
         "sha256": sha256,
@@ -475,6 +478,16 @@ pub fn start_ddrescue_clone(id: &str, output_path: &str, auto_mount_ro: bool) ->
                 }
                 let mp = if auto_mount_ro {
                     let mres = mount_image(&dst, "ro");
+                    if let Some(img_id) = mres["id"].as_str() {
+                        if let Some(mounted) = crate::config::load_mounted_images_raw()
+                            .into_iter()
+                            .find(|i| i.id == img_id)
+                        {
+                            if let Some(dev_node) = mounted.dev_node.as_deref() {
+                                let _ = crate::mount::set_block_device_readonly(dev_node, true);
+                            }
+                        }
+                    }
                     mres["mount_point"].as_str().map(|s| s.to_string())
                 } else {
                     None

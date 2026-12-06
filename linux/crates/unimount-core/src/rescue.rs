@@ -230,6 +230,7 @@ pub fn mount_os_rescue(id: &str) -> Value {
             "already_active": true,
             "session": existing,
             "rescue_root": existing.rescue_root,
+            "root_mount": existing.rescue_root,
             "message": format!("Rescue chroot already active at {}", existing.rescue_root)
         });
     }
@@ -394,6 +395,7 @@ pub fn mount_os_rescue(id: &str) -> Value {
         "success": true,
         "session": session,
         "rescue_root": root_str,
+        "root_mount": root_str,
         "sub_mounts": sub_mounted,
         "chroot_cmd": format!("sudo chroot {} /bin/bash", root_str),
         "message": format!(
@@ -401,6 +403,134 @@ pub fn mount_os_rescue(id: &str) -> Value {
             root_str, sub_mounted.len()
         )
     })
+}
+
+/// Launch a desktop terminal window directly inside `unimount rescue <id>` (root chroot),
+/// which automatically tears down all bind-mounts when the user exits or closes the terminal!
+pub fn launch_rescue_terminal(id: &str) -> Value {
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+    if part.is_host_os_drive {
+        return json!({ "success": false, "message": "PROTECTED: Refused OS Rescue on active Host OS partition." });
+    }
+    let cfg = load_config();
+    if cfg.global_settings.mount_profile == "forensic" || part.rule.write_blocker {
+        return json!({
+            "success": false,
+            "write_blocked": true,
+            "message": "FORENSIC WRITE-BLOCKER ACTIVE: Switch to Normal mode before launching writable OS Rescue terminal."
+        });
+    }
+
+    let unimount_bin = find_binary("unimount").unwrap_or_else(|| "/usr/bin/unimount".to_string());
+    let escalator = find_binary("pkexec").or_else(|| find_binary("sudo"));
+    let Some(esc_bin) = escalator else {
+        return json!({
+            "success": false,
+            "message": "Neither `pkexec` nor `sudo` found to elevate rescue chroot terminal."
+        });
+    };
+
+    // Detect an installed Linux desktop terminal emulator
+    let terms: &[(&str, &[&str])] = &[
+        ("konsole", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("xfce4-terminal", &["-x"]),
+        ("kitty", &[]),
+        ("alacritty", &["-e"]),
+        ("foot", &[]),
+        ("wezterm", &["start", "--"]),
+        ("x-terminal-emulator", &["-e"]),
+        ("xterm", &["-e"]),
+    ];
+    let mut picked: Option<(String, Vec<&str>)> = None;
+    for (bin, flag) in terms {
+        if let Some(full) = find_binary(bin) {
+            picked = Some((full, flag.to_vec()));
+            break;
+        }
+    }
+    let Some((term_bin, term_flags)) = picked else {
+        return json!({
+            "success": false,
+            "message": format!(
+                "No graphical terminal emulator detected. Run in SSH/TTY: sudo unimount rescue {}",
+                part.device_node
+            )
+        });
+    };
+
+    let mut inner_args: Vec<String> = term_flags.iter().map(|s| s.to_string()).collect();
+    inner_args.push(esc_bin);
+    inner_args.push(unimount_bin);
+    inner_args.push("rescue".to_string());
+    inner_args.push(part.gpt_uuid.clone());
+
+    let spawned = if is_root() {
+        let (uid, _, user, _) = crate::security::resolve_desktop_user();
+        if uid >= 1000 && !user.is_empty() {
+            if let Some(runuser) = find_binary("runuser") {
+                let mut cmd = Command::new(runuser);
+                cmd.arg("-u").arg(&user).arg("--");
+                // Inherit desktop DISPLAY / WAYLAND_DISPLAY / XAUTHORITY if present
+                for k in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+                    if let Ok(v) = std::env::var(k) {
+                        cmd.env(k, v);
+                    }
+                }
+                if std::env::var("DISPLAY").is_err() && std::env::var("WAYLAND_DISPLAY").is_err() {
+                    cmd.env("DISPLAY", ":0");
+                    cmd.env("XDG_RUNTIME_DIR", format!("/run/user/{}", uid));
+                }
+                cmd.arg(&term_bin)
+                    .args(&inner_args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            } else {
+                Command::new(&term_bin)
+                    .args(&inner_args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            }
+        } else {
+            Command::new(&term_bin)
+                .args(&inner_args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        }
+    } else {
+        Command::new(&term_bin)
+            .args(&inner_args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    };
+
+    match spawned {
+        Ok(_) => {
+            log("INFO", &format!("[RESCUE] Launched root chroot terminal ({}) for {}", term_bin, part.resolved_name));
+            json!({
+                "success": true,
+                "terminal": term_bin,
+                "message": format!(
+                    "SUKSES: Launched {} running `unimount rescue {}` — all bind-mounts auto-cleanup when terminal closes.",
+                    term_bin, part.resolved_name
+                )
+            })
+        }
+        Err(e) => json!({
+            "success": false,
+            "message": format!("Failed launching terminal {}: {} (run `sudo unimount rescue {}` manually).", term_bin, e, part.device_node)
+        }),
+    }
 }
 
 fn unmount_session_stack(session: &RescueSession) -> Vec<String> {

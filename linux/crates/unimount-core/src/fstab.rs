@@ -36,6 +36,14 @@ pub fn generate_managed_fstab_block(
     lazy_automount: bool,
 ) -> String {
     let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
+    let ntfs_driver = {
+        let eng = crate::engines::probe_engines(false);
+        if eng["ntfs_engine"]["kernel_ntfs3"].as_bool().unwrap_or(false) {
+            "ntfs3"
+        } else {
+            "ntfs-3g"
+        }
+    };
     let mut lines = vec![BEGIN_MARKER.to_string()];
 
     for p in parts {
@@ -46,7 +54,7 @@ pub fn generate_managed_fstab_block(
         let fstab_fs = match p.filesystem.as_str() {
             "ext4" | "ext3" | "ext2" | "btrfs" | "xfs" | "f2fs" | "exfat" => p.filesystem.as_str(),
             "fat32" | "fat16" => "vfat",
-            "ntfs" => "ntfs3",
+            "ntfs" => ntfs_driver,
             "hfs+" => "hfsplus",
             _ => continue,
         };
@@ -79,7 +87,7 @@ pub fn generate_managed_fstab_block(
             opts.push("x-systemd.idle-timeout=60".to_string());
         }
 
-        if matches!(fstab_fs, "ntfs3" | "exfat" | "vfat" | "hfsplus") {
+        if matches!(fstab_fs, "ntfs3" | "ntfs-3g" | "exfat" | "vfat" | "hfsplus") {
             let uid = if p.rule.linux_uid > 0 { p.rule.linux_uid } else { desktop_uid };
             let gid = if p.rule.linux_gid > 0 { p.rule.linux_gid } else { desktop_gid };
             opts.push(format!("uid={}", uid));
@@ -96,6 +104,33 @@ pub fn generate_managed_fstab_block(
             fstab_fs,
             opts.join(",")
         ));
+    }
+
+    // When Lazy Automount is enabled, also include active SSHFS remote/NAS mounts with
+    // `_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=60` so boot never stalls!
+    if lazy_automount {
+        for rm in crate::remote::list_remote_mounts() {
+            if rm.protocol == "sshfs" && rm.mount_point.starts_with('/') {
+                let mut r_opts = vec![
+                    "_netdev".to_string(),
+                    "nofail".to_string(),
+                    "x-systemd.automount".to_string(),
+                    "x-systemd.idle-timeout=60".to_string(),
+                    "x-systemd.device-timeout=5s".to_string(),
+                    "reconnect".to_string(),
+                    "allow_other".to_string(),
+                ];
+                if rm.mode == "ro" {
+                    r_opts.push("ro".to_string());
+                }
+                lines.push(format!(
+                    "{}  {}  fuse.sshfs  {}  0  0",
+                    escape_fstab_field(&rm.target),
+                    escape_fstab_field(&rm.mount_point),
+                    r_opts.join(",")
+                ));
+            }
+        }
     }
 
     lines.push(END_MARKER.to_string());
@@ -202,6 +237,7 @@ pub fn sync_safe_fstab(dry_run: bool, lazy_automount: bool) -> Value {
             "verified": true,
             "verify_output": verify_msg,
             "managed_block": managed,
+            "preview": managed,
             "message": "SUKSES (Dry-Run): Generated /etc/fstab block passed `findmnt --verify` with nofail + 5s device-timeout guards."
         });
     }
@@ -252,6 +288,7 @@ pub fn sync_safe_fstab(dry_run: bool, lazy_automount: bool) -> Value {
         "lazy_automount": lazy_automount,
         "backup_path": FSTAB_BACKUP_PATH,
         "managed_block": managed,
+        "preview": managed,
         "message": "SUKSES: /etc/fstab synced, verified by `findmnt --verify`, and guarded with `nofail,x-systemd.device-timeout=5s`."
     })
 }

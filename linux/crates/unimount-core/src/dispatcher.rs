@@ -387,6 +387,14 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let id = payload["id"].as_str().unwrap_or("");
             crate::rescue::mount_os_rescue(id)
         }
+        "launch_rescue_terminal" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::rescue::launch_rescue_terminal(id)
+        }
+        "mount_cow_sandbox" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::mount::mount_partition_cow_sandbox(id)
+        }
         "cleanup_rescue" => {
             let id = payload["id"].as_str().unwrap_or("");
             crate::rescue::cleanup_os_rescue(id)

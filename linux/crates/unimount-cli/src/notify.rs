@@ -69,7 +69,7 @@ where
                 "--icon=com.mosyans.UniMount",
                 "--action=rw=Mount R/W",
                 "--action=ro=Forensic R/O",
-                "--action=wb=0-Bit Write-Block + R/O",
+                "--action=cow=CoW Sandbox",
                 "--expire-time=12000",
                 &summary,
                 body,
@@ -85,16 +85,16 @@ where
                         .status();
                 }
                 "ro" => {
-                    let res = call_api("mount", json!({ "id": dev_id, "mode": "ro" }));
-                    let _ = Command::new(&notify_send)
-                        .args(["--app-name=UniMount", "UniMount Forensic R/O", res["message"].as_str().unwrap_or("Done.")])
-                        .status();
-                }
-                "wb" => {
                     let _ = call_api("toggle_write_blocker", json!({ "id": dev_id, "enabled": true }));
                     let res = call_api("mount", json!({ "id": dev_id, "mode": "ro" }));
                     let _ = Command::new(&notify_send)
-                        .args(["--app-name=UniMount", "UniMount 0-Bit Write-Blocker", res["message"].as_str().unwrap_or("Done.")])
+                        .args(["--app-name=UniMount", "UniMount Forensic R/O (BLKROSET)", res["message"].as_str().unwrap_or("Done.")])
+                        .status();
+                }
+                "cow" => {
+                    let res = call_api("mount_cow_sandbox", json!({ "id": dev_id }));
+                    let _ = Command::new(&notify_send)
+                        .args(["--app-name=UniMount", "UniMount CoW Sandbox (RAM)", res["message"].as_str().unwrap_or("Done.")])
                         .status();
                 }
                 _ => {}

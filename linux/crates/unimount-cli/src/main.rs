@@ -476,22 +476,27 @@ fn main() {
         }
         "mount" => {
             let Some(id) = rest.first() else {
-                eprintln!("Usage: unimount mount <id> [--rw | --ro]");
+                eprintln!("Usage: unimount mount <id> [--rw | --ro | --cow-sandbox]");
                 exit(EXIT_INVALID_ARGS);
             };
-            let mode = if rest.iter().any(|a| a == "--ro") {
-                Some("ro")
-            } else if rest.iter().any(|a| a == "--rw") {
-                Some("rw")
+            if rest.iter().any(|a| a == "--cow-sandbox") {
+                let res = call_api("mount_cow_sandbox", json!({ "id": id }));
+                print_result(&opts, &res)
             } else {
-                None
-            };
-            let mut payload = json!({ "id": id });
-            if let Some(m) = mode {
-                payload["mode"] = json!(m);
+                let mode = if rest.iter().any(|a| a == "--ro") {
+                    Some("ro")
+                } else if rest.iter().any(|a| a == "--rw") {
+                    Some("rw")
+                } else {
+                    None
+                };
+                let mut payload = json!({ "id": id });
+                if let Some(m) = mode {
+                    payload["mode"] = json!(m);
+                }
+                let res = call_api("mount", payload);
+                print_result(&opts, &res)
             }
-            let res = call_api("mount", payload);
-            print_result(&opts, &res)
         }
         "unmount" | "eject" => {
             let Some(id) = rest.first() else {

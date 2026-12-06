@@ -693,7 +693,7 @@ pub fn mount_image_ram_overlay(file_path: &str) -> Value {
         return json!({ "success": false, "missing_engine": true, "message": "`losetup` not installed." });
     };
     let Ok(lo_out) = Command::new(&losetup)
-        .args(["--find", "--show", "--read-only", file_path])
+        .args(["--find", "--show", "--partscan", "--read-only", file_path])
         .output()
     else {
         let _ = safe_remove_managed_dir(&stage);
@@ -704,11 +704,15 @@ pub fn mount_image_ram_overlay(file_path: &str) -> Value {
         return json!({ "success": false, "message": format!("losetup failed: {}", String::from_utf8_lossy(&lo_out.stderr).trim()) });
     }
     let loop_dev = String::from_utf8_lossy(&lo_out.stdout).trim().to_string();
+    settle_block_partitions(&loop_dev);
     let lower_str = lower_dir.to_string_lossy().to_string();
     let ram_str = ram_dir.to_string_lossy().to_string();
     let mp_str = mount_dir.to_string_lossy().to_string();
 
-    if !try_mount_single_block_dev(&loop_dev, &lower_dir, true) {
+    let lower_ok = try_mount_single_block_dev(&loop_dev, &lower_dir, true)
+        || (Path::new(&format!("{}p1", loop_dev)).exists()
+            && try_mount_single_block_dev(&format!("{}p1", loop_dev), &lower_dir, true));
+    if !lower_ok {
         let _ = Command::new(&losetup).args(["-d", &loop_dev]).status();
         let _ = safe_remove_managed_dir(&stage);
         return json!({ "success": false, "message": format!("Failed mounting {} read-only as overlay lowerdir.", file_name) });
@@ -923,6 +927,7 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
     };
 
     let _ = syncfs_path(&item.mount_point);
+    crate::virtiofs::stop_virtiofs_for_path(&item.mount_point);
 
     // Unmount all sub-mounts & primary mount point, verifying none remain active in /proc/self/mountinfo!
     // Note: for `dislocker`, the primary mount_point is loop-mounted from inside `sub_mounts[0]`,

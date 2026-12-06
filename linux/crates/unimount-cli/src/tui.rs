@@ -35,7 +35,7 @@ impl TuiApp {
             tab: 0,
             state: initial,
             table_state: ts,
-            toast: "Keys: [1-4/Tab] Tabs | [j/k] Move | [m] Mount RW | [o] Mount RO | [u] Unmount | [w] Write-Block | [h] Health | [t] fstrim | [p] Profile | [r] Refresh | [q] Quit".to_string(),
+            toast: "Keys: [1-4/Tab] Tabs | [j/k] Move | [m] RW [o] RO [s] CoW [u] Unmount [w] WB [c] Rescue [h] Health [H] Hash [t] fstrim | [a] LVM [A] RAID | [p] Profile [r] Refresh [q] Quit".to_string(),
             last_refresh: Instant::now(),
         }
     }
@@ -51,6 +51,15 @@ impl TuiApp {
         let parts = self.partitions();
         let idx = self.table_state.selected()?;
         parts.get(idx).cloned()
+    }
+
+    fn selected_image(&self) -> Option<Value> {
+        let imgs = self.state["mounted_images"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let idx = self.table_state.selected()?;
+        imgs.get(idx).cloned()
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -190,6 +199,56 @@ where
                             app.toast = res["message"].as_str().unwrap_or("fstrim done.").to_string();
                         }
                     }
+                    KeyCode::Char('c') if app.tab == 0 => {
+                        if let Some(p) = app.selected_partition() {
+                            let id = p["gpt_uuid"].as_str().unwrap_or("");
+                            let res = call_api("mount_rescue", json!({ "id": id }));
+                            app.toast = res["message"].as_str().unwrap_or("OS Rescue processed.").to_string();
+                            app.state = call_api("status", json!({}));
+                        }
+                    }
+                    KeyCode::Char('s') if app.tab == 0 => {
+                        if let Some(p) = app.selected_partition() {
+                            let id = p["gpt_uuid"].as_str().unwrap_or("");
+                            let res = call_api("mount_cow_sandbox", json!({ "id": id }));
+                            app.toast = res["message"].as_str().unwrap_or("CoW Sandbox processed.").to_string();
+                            app.state = call_api("status", json!({}));
+                        }
+                    }
+                    KeyCode::Char('H') if app.tab == 0 => {
+                        if let Some(p) = app.selected_partition() {
+                            let id = p["gpt_uuid"].as_str().unwrap_or("");
+                            let wb = p["rule"]["write_blocker"].as_bool().unwrap_or(false);
+                            let res = call_api("hash_device", json!({ "id": id, "require_blkroset": wb, "save_report": true }));
+                            app.toast = res["message"].as_str().unwrap_or("Chain-of-Custody hash complete.").to_string();
+                        }
+                    }
+                    KeyCode::Char('u') if app.tab == 1 => {
+                        if let Some(im) = app.selected_image() {
+                            let id = im["id"].as_str().unwrap_or("");
+                            let res = call_api("unmount_image", json!({ "id": id, "overlay_action": "discard" }));
+                            app.toast = res["message"].as_str().unwrap_or("Image unmounted.").to_string();
+                            app.state = call_api("status", json!({}));
+                        }
+                    }
+                    KeyCode::Char('v') if app.tab == 1 => {
+                        if let Some(im) = app.selected_image() {
+                            let mp = im["mount_point"].as_str().unwrap_or("");
+                            let res = call_api("virtiofs_start", json!({ "target": mp }));
+                            app.toast = res["message"].as_str().unwrap_or("virtiofs started.").to_string();
+                            app.state = call_api("status", json!({}));
+                        }
+                    }
+                    KeyCode::Char('a') if app.tab == 2 => {
+                        let res = call_api("lvm_activate", json!({}));
+                        app.toast = res["message"].as_str().unwrap_or("LVM2 activation done.").to_string();
+                        app.state = call_api("status", json!({}));
+                    }
+                    KeyCode::Char('A') if app.tab == 2 => {
+                        let res = call_api("raid_assemble_ro", json!({}));
+                        app.toast = res["message"].as_str().unwrap_or("Forensic RAID assembly done.").to_string();
+                        app.state = call_api("status", json!({}));
+                    }
                     _ => {}
                 }
             }
@@ -261,7 +320,13 @@ fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
                 .into_iter()
                 .map(|p| {
                     let dev = p["bsd_name"].as_str().unwrap_or("-").to_string();
-                    let name = p["resolved_name"].as_str().unwrap_or("-").to_string();
+                    let mut name = p["resolved_name"].as_str().unwrap_or("-").to_string();
+                    if p["usb_bottleneck"].as_bool().unwrap_or(false) {
+                        name.push_str(" [USB2]");
+                    }
+                    if p["luks_tokens"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                        name.push_str(" [KEY]");
+                    }
                     let fs = p["filesystem"].as_str().unwrap_or("-").to_string();
                     let gb = p["size_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0 * 1024.0);
                     let sz = format!("{:.1} GB", gb);
@@ -353,8 +418,9 @@ fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
                 Row::new(vec!["IMAGE", "FORMAT", "ENGINE", "MODE", "MOUNT POINT"])
                     .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
             )
-            .block(Block::default().borders(Borders::ALL).title(" Active Mounted Images & CoW / RAM Overlays "));
-            f.render_widget(table, chunks[1]);
+            .block(Block::default().borders(Borders::ALL).title(" Active Mounted Images & CoW / RAM Overlays ([u] Unmount | [v] virtiofs) "))
+            .row_highlight_style(Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD));
+            f.render_stateful_widget(table, chunks[1], &mut app.table_state);
         }
         2 => {
             let mut lines: Vec<Line> = Vec::new();
@@ -410,8 +476,36 @@ fn draw_ui(f: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
                     rs["rescue_root"].as_str().unwrap_or("-")
                 )));
             }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Software mdadm RAID Arrays ([A] Forensic Assemble R/O):",
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            )));
+            for md in app.state["mdadm_arrays"].as_array().cloned().unwrap_or_default() {
+                lines.push(Line::from(format!(
+                    "  {} ({}) | state={} | members={}",
+                    md["device_node"].as_str().unwrap_or("-"),
+                    md["level"].as_str().unwrap_or("-"),
+                    md["state"].as_str().unwrap_or("-"),
+                    md["members"].as_array().map(|a| a.len()).unwrap_or(0)
+                )));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Active ddrescue Bad-Sector Clone Jobs:",
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            )));
+            for cj in app.state["clone_jobs"].as_array().cloned().unwrap_or_default() {
+                lines.push(Line::from(format!(
+                    "  [{}] {} -> {} ({})",
+                    cj["status"].as_str().unwrap_or("-").to_uppercase(),
+                    cj["source_device"].as_str().unwrap_or("-"),
+                    cj["output_path"].as_str().unwrap_or("-"),
+                    cj["message"].as_str().unwrap_or("")
+                )));
+            }
             let p = Paragraph::new(lines)
-                .block(Block::default().borders(Borders::ALL).title(" Linux Exclusive Storage & Virtualization "));
+                .block(Block::default().borders(Borders::ALL).title(" Linux Exclusive Storage & Virtualization ([a] Activate LVM | [A] Forensic RAID R/O) "));
             f.render_widget(p, chunks[1]);
         }
         _ => {

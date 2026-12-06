@@ -948,15 +948,24 @@ fn execute_linux_mount(
     }
 
     // Kernel 5.12+ Non-Destructive `idmap` Ownership Mount (zero disk inode modification!)
+    // Handles cross-distro UID mismatches (e.g. foreign UID 1001 vs local UID 1000) as well as root-owned dirs.
+    let (desktop_uid, _, _, _) = resolve_desktop_user();
+    let target_uid = if desktop_uid >= 1000 { desktop_uid } else { uid };
     let try_idmap = part.rule.idmap_current_user
-        && uid >= 1000
+        && target_uid >= 1000
         && crate::gaming::kernel_supports_idmap()
         && matches!(kernel_type, "ext4" | "ext3" | "ext2" | "btrfs" | "xfs");
     if try_idmap {
+        // Explicit foreign UID override (e.g., rule.linux_uid = 1001) or auto-map UID 0 -> desktop_uid
+        let src_uid = if part.rule.linux_uid > 0 && part.rule.linux_uid != target_uid {
+            part.rule.linux_uid
+        } else {
+            0
+        };
         let mut idmap_opts = opts.clone();
-        idmap_opts.push(format!("X-mount.idmap=b:0:{}:1", uid));
+        idmap_opts.push(format!("X-mount.idmap=b:{}:{}:1", src_uid, target_uid));
         if run_mount_cmd(kernel_type, &idmap_opts.join(","), dev, mount_point).is_ok() {
-            return Ok((format!("kernel:{} (idmap)", kernel_type), forced_ro));
+            return Ok((format!("kernel:{} (idmap {}->{})", kernel_type, src_uid, target_uid), forced_ro));
         }
     }
 
@@ -1221,6 +1230,141 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         "success": true,
         "message": format!("SUKSES: {} safely unmounted and buffers flushed.", part.resolved_name)
     })
+}
+
+/// Mount any physical partition inside a volatile RAM Copy-on-Write Sandbox (`overlayfs` + `tmpfs`):
+/// 1. Enforces kernel `BLKROSET=1` on the physical partition so 0 bytes are ever written to disk.
+/// 2. Mounts the partition Read-Only as `lowerdir` and overlays a writable `tmpfs` (`upperdir`/`workdir`).
+/// 3. Registers the overlay in `mounted_images` so standard Unmount/Shutdown cleans up everything cleanly.
+pub fn mount_partition_cow_sandbox(id: &str) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required for Physical Partition CoW Sandbox (overlayfs + tmpfs)."
+        });
+    }
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+    if part.is_host_os_drive {
+        return json!({ "success": false, "message": "PROTECTED: Cannot wrap active Host OS partition in CoW Sandbox." });
+    }
+    if part.encrypted {
+        return json!({ "success": false, "message": "Unlock the encrypted partition first before launching CoW Sandbox." });
+    }
+    if !crate::engines::kernel_fs_available("overlay") {
+        return json!({ "success": false, "missing_engine": true, "message": "Kernel `overlay` filesystem module not available." });
+    }
+
+    let safe_name = crate::naming::sanitize_volume_name(&part.resolved_name);
+    let ov_id = format!("cowpart_{}_{}", safe_name, rand::random::<u16>());
+    let stage = crate::engines::staging_base_dir("overlays").join(&ov_id);
+    let lower_dir = stage.join("lower");
+    let ram_dir = stage.join("ram");
+    let mount_dir = crate::linux_disk::default_mount_base().join(format!("{}_CoW_Sandbox", safe_name));
+
+    if let Err(e) = fs::create_dir_all(&lower_dir)
+        .and_then(|_| fs::create_dir_all(&ram_dir))
+        .and_then(|_| fs::create_dir_all(&mount_dir))
+    {
+        return json!({ "success": false, "message": e.to_string() });
+    }
+
+    let _ = set_block_device_readonly(&part.device_node, true);
+    let lower_str = lower_dir.to_string_lossy().to_string();
+    let ram_str = ram_dir.to_string_lossy().to_string();
+    let mp_str = mount_dir.to_string_lossy().to_string();
+
+    let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
+    let mut ro_part = part.clone();
+    ro_part.rule.write_blocker = true;
+    if let Err(e) = execute_linux_mount(&ro_part, &lower_str, true, true, desktop_uid, desktop_gid) {
+        let _ = fs::remove_dir_all(&stage);
+        let _ = fs::remove_dir(&mount_dir);
+        return json!({ "success": false, "message": format!("Failed mounting CoW lowerdir R/O: {}", e) });
+    }
+
+    if !Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=25%", "tmpfs", &ram_str])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        let _ = Command::new("umount").arg(&lower_str).status();
+        let _ = fs::remove_dir_all(&stage);
+        let _ = fs::remove_dir(&mount_dir);
+        return json!({ "success": false, "message": "Failed mounting tmpfs RAM upperdir." });
+    }
+    let upper_dir = ram_dir.join("upper");
+    let work_dir = ram_dir.join("work");
+    let _ = fs::create_dir_all(&upper_dir);
+    let _ = fs::create_dir_all(&work_dir);
+
+    let ov_opts = format!(
+        "lowerdir={},upperdir={},workdir={}",
+        lower_str,
+        upper_dir.to_string_lossy(),
+        work_dir.to_string_lossy()
+    );
+    match Command::new("mount")
+        .args(["-t", "overlay", "overlay", "-o", &ov_opts, &mp_str])
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            let item = crate::models::MountedImage {
+                id: ov_id.clone(),
+                file_path: part.device_node.clone(),
+                file_name: format!("{} (CoW Sandbox)", part.resolved_name),
+                format: part.filesystem.clone(),
+                engine: "overlayfs+tmpfs".to_string(),
+                mount_point: mp_str.clone(),
+                dev_node: None,
+                staging_dir: Some(stage.to_string_lossy().to_string()),
+                pid: None,
+                mode: "cow-sandbox".to_string(),
+                overlay: true,
+                overlay_path: None,
+                sub_mounts: vec![ram_str, lower_str],
+                mounted_at: Utc::now().to_rfc3339(),
+            };
+            let mut imgs = crate::config::load_mounted_images_raw();
+            imgs.push(item);
+            crate::config::save_mounted_images(&imgs);
+            invalidate_partition_cache();
+            log(
+                "INFO",
+                &format!(
+                    "[COW-SANDBOX] Mounted {} ({}) as 0-bit-intact RAM CoW Sandbox at {}",
+                    part.resolved_name, part.device_node, mp_str
+                ),
+            );
+            json!({
+                "success": true,
+                "id": ov_id,
+                "mount_point": mp_str,
+                "overlay": true,
+                "message": format!("SUKSES: {} mounted in 0-bit-intact RAM CoW Sandbox at {}", part.resolved_name, mp_str)
+            })
+        }
+        Ok(o) => {
+            let _ = Command::new("umount").arg(&ram_str).status();
+            let _ = Command::new("umount").arg(&lower_str).status();
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir(&mount_dir);
+            json!({
+                "success": false,
+                "message": format!("CoW Sandbox overlayfs failed: {}", String::from_utf8_lossy(&o.stderr).trim())
+            })
+        }
+        Err(e) => {
+            let _ = Command::new("umount").arg(&ram_str).status();
+            let _ = Command::new("umount").arg(&lower_str).status();
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir(&mount_dir);
+            json!({ "success": false, "message": e.to_string() })
+        }
+    }
 }
 
 /// Toggle Forensic 0-Bit Write-Blocker on a partition with atomic kernel BLKROSET enforcement
