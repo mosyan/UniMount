@@ -1,0 +1,9 @@
+#!/bin/sh
+# UniMount Embedded Modern Web Control Center Launcher (Zero-WebKit2GTK Tier 2 GUI)
+# Works on 32-bit (i686/armv7), Legacy Kernel 3.10/4.x+, and Modern 64-bit Linux!
+
+set -eu
+UNIMOUNT_BIN="$(command -v unimount 2>/dev/null || echo /usr/bin/unimount)"
+[ -x "$UNIMOUNT_BIN" ] || UNIMOUNT_BIN="/usr/local/bin/unimount"
+
+exec "$UNIMOUNT_BIN" web "$@"

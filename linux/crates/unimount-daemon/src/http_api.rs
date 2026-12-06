@@ -67,18 +67,19 @@ fn find_header<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
-fn process_http_request(mut req: Request, expected_token: &str) {
+fn process_http_request(mut req: Request, expected_token: &str, web_session_secret: &str) {
     let url = req.url().to_string();
     let method = req.method().clone();
     let origin = find_header(&req, "Origin").map(|s| s.to_string());
     let host = find_header(&req, "Host").map(|s| s.to_string());
     let req_token = find_header(&req, "X-UniMount-Token").map(|s| s.to_string());
+    let cookie = find_header(&req, "Cookie").map(|s| s.to_string());
 
     // 1. Unauthenticated health endpoints
     if method == Method::Get && (url == "/" || url == "/health") {
         let resp = json_response(
             200,
-            &json!({ "service": "unimountd", "platform": "linux", "version": unimount_core::VERSION, "status": "ok" }),
+            &json!({ "service": "unimountd", "platform": "linux", "version": unimount_core::VERSION, "status": "ok", "web_ui": true }),
             origin.as_deref(),
         );
         let _ = req.respond(resp);
@@ -103,14 +104,30 @@ fn process_http_request(mut req: Request, expected_token: &str) {
         return;
     }
 
-    // 3. CORS preflight
+    // 3. Embedded Modern Web Control Center (`GET /ui` & `GET /ui/*`)
+    let (path_only, query_opt) = match url.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (url.as_str(), None),
+    };
+    if method == Method::Get && (path_only == "/ui" || path_only.starts_with("/ui/")) {
+        crate::web_ui::handle_web_ui_request(
+            req,
+            path_only,
+            query_opt,
+            cookie.as_deref(),
+            expected_token,
+            web_session_secret,
+        );
+        return;
+    }
+
+    // 4. CORS preflight
     if method == Method::Options {
         let _ = req.respond(json_response(200, &json!({}), origin.as_deref()));
         return;
     }
 
-    // 4. API route check
-    let path_only = url.split('?').next().unwrap_or("");
+    // 5. API route check
     if path_only != "/api" && path_only != "/api/" {
         let _ = req.respond(json_response(
             404,
@@ -120,11 +137,12 @@ fn process_http_request(mut req: Request, expected_token: &str) {
         return;
     }
 
-    // 5. Constant-time 256-bit API token verification
+    // 6. Constant-time authentication via `X-UniMount-Token` OR `HttpOnly` Web UI session cookie
     let token_valid = req_token
         .as_deref()
         .map(|t| constant_time_eq(t.trim(), expected_token))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || crate::web_ui::has_valid_session_cookie(cookie.as_deref(), web_session_secret);
     if !token_valid {
         let _ = req.respond(json_response(
             401,
@@ -376,6 +394,7 @@ pub fn run_http_server(shutdown: Arc<AtomicBool>, api_token: String) -> Result<(
     let addr = format!("{}:{}", unimount_core::API_HOST, unimount_core::API_PORT);
     let server = Server::http(&addr).map_err(|e| format!("Failed binding HTTP API on {}: {}", addr, e))?;
     let token_arc = Arc::new(api_token);
+    let web_secret_arc = Arc::new(crate::web_ui::generate_web_session_secret());
 
     spawn_unix_socket_server(shutdown.clone(), token_arc.clone());
 
@@ -385,6 +404,7 @@ pub fn run_http_server(shutdown: Arc<AtomicBool>, api_token: String) -> Result<(
     for worker_id in 0..WORKER_COUNT {
         let rx_clone = rx.clone();
         let tok = token_arc.clone();
+        let wsec = web_secret_arc.clone();
         thread::Builder::new()
             .name(format!("unimountd-worker-{}", worker_id))
             .spawn(move || loop {
@@ -393,7 +413,7 @@ pub fn run_http_server(shutdown: Arc<AtomicBool>, api_token: String) -> Result<(
                     guard.recv()
                 };
                 match req {
-                    Ok(r) => process_http_request(r, &tok),
+                    Ok(r) => process_http_request(r, &tok, &wsec),
                     Err(_) => break,
                 }
             })
@@ -403,7 +423,7 @@ pub fn run_http_server(shutdown: Arc<AtomicBool>, api_token: String) -> Result<(
     log(
         "INFO",
         &format!(
-            "[DAEMON] UniMount Linux HTTP API listening on http://{} ({} workers, 1MB cap, 256-bit token)",
+            "[DAEMON] UniMount Linux HTTP API + Embedded Web UI listening on http://{}/ui/ ({} workers, 1MB cap, 256-bit token)",
             addr, WORKER_COUNT
         ),
     );

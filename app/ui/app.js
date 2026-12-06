@@ -1,5 +1,6 @@
 const API_URL = window.location.protocol.startsWith('http') ? '/api' : 'http://127.0.0.1:19845/api';
 const IS_TAURI = Boolean(window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function');
+const IS_WEB_UI = !IS_TAURI && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
 let currentState = null;
 let currentTabId = 'disks';
 let _lastSeenEventId = null;
@@ -14,8 +15,8 @@ function getPlatform(data) {
   if (st && st.platform === 'windows') return 'windows';
   if (st && st.platform === 'linux') return 'linux';
   if (st && st.platform === 'macos') return 'macos';
-  if (IS_TAURI && /Windows/i.test(navigator.userAgent || '')) return 'windows';
-  if (IS_TAURI && /Linux/i.test(navigator.userAgent || '')) return 'linux';
+  if ((IS_TAURI || IS_WEB_UI) && /Windows/i.test(navigator.userAgent || '')) return 'windows';
+  if ((IS_TAURI || IS_WEB_UI) && /Linux/i.test(navigator.userAgent || '')) return 'linux';
   return 'macos';
 }
 
@@ -198,6 +199,22 @@ async function callApi(action, payload = {}) {
       return { success: false, message: String(e) };
     }
   }
+  if (IS_WEB_UI) {
+    try {
+      const resp = await fetch(API_URL, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...payload })
+      });
+      if (resp.status === 401) {
+        return { success: false, message: 'Session expired. Re-open via `unimount web`.' };
+      }
+      return await resp.json();
+    } catch (e) {
+      return { success: false, message: String(e) };
+    }
+  }
   return new Promise((resolve) => {
     const reqId = Date.now() + Math.floor(Math.random() * 1000);
     _pendingCallbacks[reqId] = resolve;
@@ -227,6 +244,17 @@ async function refreshStatus(forceEngines = false) {
         }
       } catch (e) {
         console.error('UniMount Tauri status refresh failed:', e);
+      }
+      return;
+    }
+    if (IS_WEB_UI) {
+      try {
+        const data = await callApi('status', forceEngines ? { refresh_engines: true } : {});
+        if (data && data.success) {
+          window.__UNIMOUNT_RECEIVE_STATE__(data);
+        }
+      } catch (e) {
+        console.error('UniMount Web UI status refresh failed:', e);
       }
       return;
     }
@@ -1577,6 +1605,10 @@ function openExternalUrl(url) {
     window.__TAURI__.core.invoke('open_external_url', { url }).catch(() => {});
     return;
   }
+  if (IS_WEB_UI) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
   document.title = 'OPEN_URL:' + url;
 }
 
@@ -1658,6 +1690,20 @@ async function pickImageFile() {
     } catch (e) {
       showToast('File dialog cancelled.');
     }
+    return;
+  }
+  if (IS_WEB_UI) {
+    const inp = document.getElementById('imagePathInput');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+    showToast(
+      currentLang === 'id'
+        ? 'Mode Web UI: Ketik atau tempel path lengkap file image (mis. /home/user/disk.iso).'
+        : 'Web UI mode: Enter or paste the full image file path (e.g. /home/user/disk.iso).',
+      4500
+    );
     return;
   }
   document.title = 'PICK_IMAGE_FILE';

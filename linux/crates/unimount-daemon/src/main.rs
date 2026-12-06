@@ -9,6 +9,7 @@
 mod http_api;
 mod power_guard;
 mod watchdog;
+mod web_ui;
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};

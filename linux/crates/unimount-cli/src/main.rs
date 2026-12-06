@@ -179,6 +179,7 @@ COMMANDS:
   guard [--boot on|off] [--shutdown on|off] [--sleep on|off] [--junk on|off]
   logs [--tail N] [-f | --follow]        Show or follow daemon audit logs
   engines                                Show kernel modules, FUSE3 & userspace drivers
+  web [--print-url]                      Open Embedded Modern Web Control Center (0-WebKit UI)
   setup [--optional]                     Install Linux filesystem tools & enable unimountd
   completions <bash|zsh|fish|powershell> Print shell completion script
   about | version | help                 Show metadata, version, or help
@@ -629,6 +630,69 @@ fn main() {
             let res = call_api("status", json!({ "refresh_engines": true }));
             println!("{}", serde_json::to_string_pretty(&res["engines"]).unwrap_or_default());
             EXIT_OK
+        }
+        "web" | "webui" | "ui" => {
+            let print_only = rest.iter().any(|a| a == "--print-url" || a == "--url");
+            let Some(tok) = read_api_token() else {
+                eprintln!(
+                    "Cannot read /run/unimount/api.token. Ensure `unimountd` service is running (and your user is in the `unimount` group or running as root)."
+                );
+                exit(EXIT_ERROR);
+            };
+            let url = format!(
+                "http://{}:{}/ui/?token={}",
+                unimount_core::API_HOST,
+                unimount_core::API_PORT,
+                tok
+            );
+            if print_only {
+                println!("{}", url);
+                EXIT_OK
+            } else {
+                // Launch lightweight standalone app window on Chromium-family, else any browser / xdg-open
+                let app_browsers = [
+                    "chromium",
+                    "chromium-browser",
+                    "google-chrome",
+                    "google-chrome-stable",
+                    "brave-browser",
+                    "vivaldi",
+                    "microsoft-edge",
+                ];
+                let mut launched = false;
+                for b in app_browsers {
+                    if let Some(bin) = find_binary(b) {
+                        if Command::new(&bin)
+                            .arg(format!("--app={}", url))
+                            .arg("--window-size=1180,760")
+                            .spawn()
+                            .is_ok()
+                        {
+                            launched = true;
+                            println!("Opened UniMount Web Control Center in {} app window.", b);
+                            break;
+                        }
+                    }
+                }
+                if !launched {
+                    for b in ["firefox", "firefox-esr", "falkon", "midori", "epiphany", "xdg-open"] {
+                        if let Some(bin) = find_binary(b) {
+                            if Command::new(&bin).arg(&url).spawn().is_ok() {
+                                launched = true;
+                                println!("Opened UniMount Web Control Center via {}.", b);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if launched {
+                    EXIT_OK
+                } else {
+                    println!("No graphical browser found. Open this URL locally (or via SSH port forward -L 19845:127.0.0.1:19845):");
+                    println!("{}", url);
+                    EXIT_OK
+                }
+            }
         }
         "setup" => {
             let include_optional = rest.iter().any(|a| a == "--optional");
