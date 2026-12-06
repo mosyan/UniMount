@@ -183,7 +183,7 @@ jobs:
           adduser -D builder && addgroup builder abuild
           chown -R builder:builder linux
           su - builder -c "abuild-keygen -a -n"
-          cp /home/builder/.abuild/*.rsa.pub /etc/apk/keys/
+          find /home/builder -maxdepth 3 -name '*.rsa.pub' -exec cp {} /etc/apk/keys/ \;
           su - builder -c "cd $PWD && ABUILD_NO_DEPS=1 bash linux/packaging/alpine/build-alpine.sh 1.0.0"
       - uses: actions/upload-artifact@v4
         with:
