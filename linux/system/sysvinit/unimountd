@@ -34,20 +34,27 @@ start_daemon() {
 }
 
 stop_daemon() {
-    echo "Stopping $NAME (flushing RW volumes & safe unmount)..."
-    "$DAEMON" unmount-all --shutdown >/dev/null 2>&1 || true
+    echo "Stopping $NAME (60s graceful flush & safe unmount via SIGTERM)..."
+    WAS_RUNNING=0
     if [ -f "$PIDFILE" ]; then
         PID="$(cat "$PIDFILE" 2>/dev/null)"
         if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+            WAS_RUNNING=1
             kill -TERM "$PID" 2>/dev/null || true
             i=0
             while [ "$i" -lt 60 ] && kill -0 "$PID" 2>/dev/null; do
                 sleep 1
                 i=$((i + 1))
             done
-            kill -0 "$PID" 2>/dev/null && kill -KILL "$PID" 2>/dev/null || true
+            if kill -0 "$PID" 2>/dev/null; then
+                kill -KILL "$PID" 2>/dev/null || true
+                "$DAEMON" unmount-all --shutdown >/dev/null 2>&1 || true
+            fi
         fi
         rm -f "$PIDFILE"
+    fi
+    if [ "$WAS_RUNNING" -eq 0 ]; then
+        "$DAEMON" unmount-all --shutdown >/dev/null 2>&1 || true
     fi
 }
 

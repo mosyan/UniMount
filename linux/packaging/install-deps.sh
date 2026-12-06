@@ -93,7 +93,9 @@ if command -v apt-get >/dev/null 2>&1; then
     install_pkg_list apt \
       "btrfs-progs|btrfs-tools" "xfsprogs" "f2fs-tools" "hfsprogs" "qemu-utils" \
       "squashfs-tools" "squashfuse" "7zip|p7zip-full" "ewf-tools" "afflib-tools" \
-      "bchunk" "iat" "dmg2img" "wimtools" "mame-tools" "dislocker"
+      "bchunk" "iat" "dmg2img" "wimtools" "mame-tools" "dislocker" \
+      "lvm2" "mdadm" "gddrescue" "sshfs" "nbd-client" "open-iscsi" "virtiofsd" \
+      "android-sdk-libsparse-utils|img2simg"
   fi
 elif command -v dnf >/dev/null 2>&1; then
   install_pkg_list dnf \
@@ -102,7 +104,8 @@ elif command -v dnf >/dev/null 2>&1; then
   if [ "$INCLUDE_OPTIONAL" -eq 1 ]; then
     install_pkg_list dnf \
       "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu-img" "squashfs-tools" \
-      "squashfuse" "p7zip" "p7zip-plugins" "wimlib-utils"
+      "squashfuse" "p7zip" "p7zip-plugins" "wimlib-utils" \
+      "lvm2" "mdadm" "ddrescue" "fuse-sshfs" "nbd" "iscsi-initiator-utils" "virtiofsd"
   fi
 elif command -v yum >/dev/null 2>&1; then
   install_pkg_list yum \
@@ -119,28 +122,35 @@ elif command -v pacman >/dev/null 2>&1; then
   if [ "$INCLUDE_OPTIONAL" -eq 1 ]; then
     install_pkg_list pacman \
       "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu-img" "squashfs-tools" \
-      "squashfuse" "7zip|p7zip" "wimlib"
+      "squashfuse" "7zip|p7zip" "wimlib" \
+      "lvm2" "mdadm" "ddrescue" "sshfs" "nbd" "open-iscsi" "virtiofsd"
   fi
 elif command -v apk >/dev/null 2>&1; then
   install_pkg_list apk \
     "fuse3|fuse" "ntfs-3g" "ntfs-3g-progs" "exfatprogs|exfat-utils" "e2fsprogs" \
     "dosfstools" "cryptsetup" "util-linux" "smartmontools" "lsof" "psmisc" "libarchive-tools"
   if [ "$INCLUDE_OPTIONAL" -eq 1 ]; then
-    install_pkg_list apk "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu-img" "squashfs-tools" "7zip|p7zip"
+    install_pkg_list apk \
+      "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu-img" "squashfs-tools" "7zip|p7zip" \
+      "lvm2" "mdadm" "ddrescue" "sshfs" "nbd-client" "open-iscsi" "virtiofsd"
   fi
 elif command -v xbps-install >/dev/null 2>&1; then
   install_pkg_list xbps \
     "fuse3|fuse" "ntfs-3g" "exfatprogs|fuse-exfat" "e2fsprogs" "dosfstools" \
     "cryptsetup" "util-linux" "smartmontools" "lsof" "psmisc" "bsdtar"
   if [ "$INCLUDE_OPTIONAL" -eq 1 ]; then
-    install_pkg_list xbps "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu" "squashfs-tools" "p7zip"
+    install_pkg_list xbps \
+      "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu" "squashfs-tools" "p7zip" \
+      "lvm2" "mdadm" "ddrescue" "fuse-sshfs" "nbd" "open-iscsi" "virtiofsd"
   fi
 elif command -v zypper >/dev/null 2>&1; then
   install_pkg_list zypper \
     "fuse3|fuse" "ntfs-3g" "ntfsprogs" "exfatprogs|exfat-utils" "e2fsprogs" "dosfstools" \
     "cryptsetup" "util-linux" "smartmontools" "lsof" "psmisc" "bsdtar"
   if [ "$INCLUDE_OPTIONAL" -eq 1 ]; then
-    install_pkg_list zypper "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu-tools" "squashfs" "7zip|p7zip"
+    install_pkg_list zypper \
+      "btrfs-progs" "xfsprogs" "f2fs-tools" "qemu-tools" "squashfs" "7zip|p7zip" \
+      "lvm2" "mdadm" "ddrescue" "sshfs" "nbd" "open-iscsi" "virtiofsd"
   fi
 else
   echo "[INSTALLER] Unknown package manager — skipping automatic dependency install."

@@ -1,3 +1,7 @@
 #!/bin/sh
-# Void Linux runit finish script — ensures safe unmount on service stop/shutdown
-/usr/bin/unimountd unmount-all --shutdown >/dev/null 2>&1 || true
+# Void Linux runit finish script — only run fallback unmount if unimountd exited abnormally
+# (prevents unmounting all user drives on normal `sv restart unimountd`!)
+EXIT_CODE="${1:-0}"
+if [ "$EXIT_CODE" -ne 0 ]; then
+  /usr/bin/unimountd unmount-all --shutdown >/dev/null 2>&1 || true
+fi

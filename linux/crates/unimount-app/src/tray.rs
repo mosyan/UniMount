@@ -184,31 +184,31 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "tray_clear_recent" => {
             let app_c = app.clone();
             std::thread::spawn(move || {
-                let _ = call_daemon_api("clear_recent_images", json!({}));
+                let res = call_daemon_api("clear_recent_images", json!({}));
                 refresh_tray_menu(&app_c);
-                trigger_ui_refresh(&app_c);
+                notify_ui_result(&app_c, &res);
             });
         }
         "tray_mount_all" => {
             let app_c = app.clone();
             std::thread::spawn(move || {
-                let _ = call_daemon_api("mount_all", json!({}));
-                trigger_ui_refresh(&app_c);
+                let res = call_daemon_api("mount_all", json!({}));
+                notify_ui_result(&app_c, &res);
             });
         }
         "tray_unmount_all" => {
             let app_c = app.clone();
             std::thread::spawn(move || {
-                let _ = call_daemon_api("unmount_all", json!({ "shutdown": false }));
-                trigger_ui_refresh(&app_c);
+                let res = call_daemon_api("unmount_all", json!({ "shutdown": false }));
+                notify_ui_result(&app_c, &res);
             });
         }
         "tray_open_mounts" => open_mount_root_dir(),
         "tray_debug_bundle" => {
             let app_c = app.clone();
             std::thread::spawn(move || {
-                let _ = call_daemon_api("export_debug_bundle", json!({}));
-                trigger_ui_refresh(&app_c);
+                let res = call_daemon_api("export_debug_bundle", json!({}));
+                notify_ui_result(&app_c, &res);
             });
         }
         "tray_about" => {
@@ -226,8 +226,8 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             if let Some(path) = mapped {
                 let app_c = app.clone();
                 std::thread::spawn(move || {
-                    let _ = call_daemon_api("mount_image", json!({ "file_path": path, "mode": "ro" }));
-                    trigger_ui_refresh(&app_c);
+                    let res = call_daemon_api("mount_image", json!({ "file_path": path, "mode": "ro" }));
+                    notify_ui_result(&app_c, &res);
                 });
             }
         }
@@ -239,16 +239,25 @@ fn switch_profile(app: &AppHandle, prof: &str) {
     let p = prof.to_string();
     let app_c = app.clone();
     std::thread::spawn(move || {
-        let _ = call_daemon_api("set_mount_profile", json!({ "profile": p }));
+        let res = call_daemon_api("set_mount_profile", json!({ "profile": p }));
         refresh_tray_menu(&app_c);
-        trigger_ui_refresh(&app_c);
+        notify_ui_result(&app_c, &res);
     });
 }
 
-fn trigger_ui_refresh(app: &AppHandle) {
+fn notify_ui_result(app: &AppHandle, res: &serde_json::Value) {
+    let msg = res["message"].as_str().unwrap_or("").to_string();
     let app_c = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_c.get_webview_window("main") {
+            if !msg.is_empty() {
+                if let Ok(js_msg) = serde_json::to_string(&msg) {
+                    let _ = win.eval(format!(
+                        "if (typeof showToast === 'function') showToast({}, 4500);",
+                        js_msg
+                    ));
+                }
+            }
             let _ = win.eval("if (typeof refreshStatus === 'function') refreshStatus();");
         }
     });

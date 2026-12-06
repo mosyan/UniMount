@@ -7,6 +7,8 @@
 mod tray;
 
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,14 +26,122 @@ use unimount_core::security::{is_safe_http_url, read_api_token};
 static INITIAL_FILE_ARG: Mutex<Option<String>> = Mutex::new(None);
 static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static LONG_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 fn shared_http_agent() -> &'static ureq::Agent {
     HTTP_AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(2))
-            .timeout(Duration::from_secs(60))
+            .timeout_read(Duration::from_secs(60))
+            .timeout_write(Duration::from_secs(15))
             .build()
     })
+}
+
+fn long_http_agent() -> &'static ureq::Agent {
+    LONG_HTTP_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(2))
+            .timeout_read(Duration::from_secs(3600))
+            .timeout_write(Duration::from_secs(15))
+            .build()
+    })
+}
+
+fn single_instance_sock_path() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let (uid, _, _, _) = unimount_core::security::resolve_desktop_user();
+    base.join(format!("unimount-gui-{}.sock", uid))
+}
+
+fn try_focus_existing_instance(file_arg: Option<&str>) -> bool {
+    let sock = single_instance_sock_path();
+    if let Ok(mut stream) = UnixStream::connect(&sock) {
+        let msg = match file_arg {
+            Some(f) => format!("OPEN:{}\n", f),
+            None => "FOCUS\n".to_string(),
+        };
+        let _ = stream.write_all(msg.as_bytes());
+        return true;
+    }
+    false
+}
+
+fn spawn_single_instance_listener(app: AppHandle) {
+    let sock = single_instance_sock_path();
+    let _ = std::fs::remove_file(&sock);
+    let Ok(listener) = UnixListener::bind(&sock) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream);
+            if reader.read_line(&mut line).is_ok() {
+                let cmd = line.trim().to_string();
+                let app_c = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    focus_main_window(&app_c);
+                    if let Some(fp) = cmd.strip_prefix("OPEN:") {
+                        if Path::new(fp).is_file() {
+                            if let Some(win) = app_c.get_webview_window("main") {
+                                if let Ok(js_path) = serde_json::to_string(fp) {
+                                    let _ = win.eval(format!(
+                                        "if (typeof handleExternalImageArg === 'function') handleExternalImageArg({p}); else if (typeof mountImage === 'function') {{ switchTab && switchTab('images'); const inp = document.getElementById('imagePathInput'); if (inp) inp.value = {p}; }}",
+                                        p = js_path
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn has_status_notifier_watcher() -> bool {
+    if let Some(gdbus) = find_binary("gdbus") {
+        if let Ok(out) = Command::new(gdbus)
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.NameHasOwner",
+                "org.kde.StatusNotifierWatcher",
+            ])
+            .output()
+        {
+            return String::from_utf8_lossy(&out.stdout).contains("true");
+        }
+    }
+    if let Some(dbus_send) = find_binary("dbus-send") {
+        if let Ok(out) = Command::new(dbus_send)
+            .args([
+                "--session",
+                "--print-reply",
+                "--dest=org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus.NameHasOwner",
+                "string:org.kde.StatusNotifierWatcher",
+            ])
+            .output()
+        {
+            return String::from_utf8_lossy(&out.stdout).contains("boolean true");
+        }
+    }
+    // Fallback heuristic if neither CLI tool is installed
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|d| !d.to_lowercase().contains("gnome"))
+        .unwrap_or(false)
 }
 
 fn validate_openable_dir(raw: &str) -> Result<PathBuf, String> {
@@ -54,8 +164,24 @@ pub fn call_daemon_api(action: &str, mut payload: Value) -> Value {
         payload = json!({ "action": action });
     }
 
+    let is_long_op = matches!(
+        action,
+        "hash_device"
+            | "convert_image"
+            | "repair"
+            | "install_system"
+            | "install_drivers"
+            | "benchmark_partition"
+            | "ddrescue_clone"
+    );
+    let agent = if is_long_op {
+        long_http_agent()
+    } else {
+        shared_http_agent()
+    };
+
     let url = format!("http://{}:{}/api", unimount_core::API_HOST, unimount_core::API_PORT);
-    let mut req = shared_http_agent()
+    let mut req = agent
         .post(&url)
         .set("Content-Type", "application/json");
     if let Some(tok) = read_api_token() {
@@ -73,7 +199,19 @@ pub fn call_daemon_api(action: &str, mut payload: Value) -> Value {
                 "message": format!("Daemon rejected request with HTTP {}", code)
             })
         }),
-        Err(ureq::Error::Transport(_)) => handle_action(action, &payload),
+        Err(ureq::Error::Transport(t)) => {
+            if matches!(
+                t.kind(),
+                ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns
+            ) {
+                handle_action(action, &payload)
+            } else {
+                json!({
+                    "success": false,
+                    "message": format!("Daemon transport error ({:?}): {}", t.kind(), t)
+                })
+            }
+        }
     }
 }
 
@@ -101,8 +239,12 @@ pub fn open_mount_root_dir() {
 async fn api_call(app: AppHandle, action: String, payload: Value) -> Result<Value, String> {
     let act = action.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        // Run interactive Polkit setup in desktop session context so graphical auth prompt appears
-        if act == "install_system" || act == "install_drivers" {
+        // Run interactive desktop actions directly in user session so graphical Polkit/terminal
+        // windows inherit native Wayland/X11/DBus environment cleanly.
+        if matches!(
+            act.as_str(),
+            "install_system" | "install_drivers" | "launch_rescue_terminal"
+        ) {
             return handle_action(&act, &payload);
         }
         call_daemon_api(&act, payload)
@@ -122,7 +264,14 @@ async fn api_call(app: AppHandle, action: String, payload: Value) -> Result<Valu
 
     if matches!(
         action.as_str(),
-        "set_mount_profile" | "pin_recent_image" | "remove_recent_image" | "clear_recent_images" | "mount_image" | "mount_image_overlay"
+        "set_mount_profile"
+            | "pin_recent_image"
+            | "remove_recent_image"
+            | "clear_recent_images"
+            | "mount_image"
+            | "mount_image_overlay"
+            | "mount_image_ram_overlay"
+            | "unmount_image"
     ) {
         tray::refresh_tray_menu(&app);
     }
@@ -219,11 +368,18 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn run() {
-    if let Some(arg) = std::env::args().nth(1) {
-        if Path::new(&arg).is_file() {
-            if let Ok(mut g) = INITIAL_FILE_ARG.lock() {
-                *g = Some(arg);
-            }
+    let initial_file = std::env::args()
+        .nth(1)
+        .filter(|arg| Path::new(arg).is_file());
+
+    // Single-instance guard: focus existing window and forward opened file path
+    if try_focus_existing_instance(initial_file.as_deref()) {
+        return;
+    }
+
+    if let Some(arg) = initial_file {
+        if let Ok(mut g) = INITIAL_FILE_ARG.lock() {
+            *g = Some(arg);
         }
     }
 
@@ -239,10 +395,11 @@ pub fn run() {
             take_initial_file_arg
         ])
         .setup(|app| {
+            spawn_single_instance_listener(app.handle().clone());
             if let Ok(menu) = build_app_menu(app.handle()) {
                 let _ = app.set_menu(menu);
             }
-            if tray::setup_tray(app).is_ok() {
+            if has_status_notifier_watcher() && tray::setup_tray(app).is_ok() {
                 TRAY_ACTIVE.store(true, Ordering::SeqCst);
             }
             Ok(())
@@ -269,7 +426,11 @@ pub fn run() {
                 "menu_open_mounts" => open_mount_root_dir(),
                 "menu_hide" => {
                     if let Some(w) = win {
-                        let _ = w.hide();
+                        if TRAY_ACTIVE.load(Ordering::SeqCst) {
+                            let _ = w.hide();
+                        } else {
+                            let _ = w.minimize();
+                        }
                     }
                 }
                 "menu_quit" => app.exit(0),

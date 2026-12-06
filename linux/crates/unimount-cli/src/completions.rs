@@ -14,7 +14,7 @@ const BASH_COMPLETION: &str = r#"_unimount_completions() {
   local cur prev cmds
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="ls list status tui prompt notify-watch info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock gaming flatpak-bridge trim rescue lvm btrfs fstab zfs oci hash raid clone alerts remote virtiofs image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help"
+  cmds="ls list status tui prompt notify-watch info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock gaming flatpak-bridge trim fstrim rescue lvm btrfs fstab zfs oci hash raid clone alerts remote virtiofs image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${cmds} --json --quiet --no-color" -- "${cur}") )
     return 0
@@ -22,6 +22,15 @@ const BASH_COMPLETION: &str = r#"_unimount_completions() {
   case "${prev}" in
     image) COMPREPLY=( $(compgen -W "mount unmount detach inspect convert ls list engines" -- "${cur}") ) ;;
     rule) COMPREPLY=( $(compgen -W "ls list set" -- "${cur}") ) ;;
+    lvm) COMPREPLY=( $(compgen -W "ls list activate" -- "${cur}") ) ;;
+    btrfs) COMPREPLY=( $(compgen -W "ls list mount clone" -- "${cur}") ) ;;
+    fstab) COMPREPLY=( $(compgen -W "sync rollback" -- "${cur}") ) ;;
+    zfs) COMPREPLY=( $(compgen -W "ls list unlock mount" -- "${cur}") ) ;;
+    oci) COMPREPLY=( $(compgen -W "ls list mount" -- "${cur}") ) ;;
+    raid) COMPREPLY=( $(compgen -W "ls list assemble-ro stop" -- "${cur}") ) ;;
+    remote) COMPREPLY=( $(compgen -W "ls list sshfs nbd iscsi rbd unmount detach" -- "${cur}") ) ;;
+    virtiofs) COMPREPLY=( $(compgen -W "ls list start stop" -- "${cur}") ) ;;
+    gaming) COMPREPLY=( $(compgen -W "setup-steam" -- "${cur}") ) ;;
     profile) COMPREPLY=( $(compgen -W "normal forensic minimalist" -- "${cur}") ) ;;
     completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
     *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
@@ -88,11 +97,20 @@ _unimount "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c unimount -f
-for cmd in ls list status tui prompt notify-watch info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock gaming flatpak-bridge trim rescue lvm btrfs fstab zfs oci hash raid clone alerts remote virtiofs image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help
+for cmd in ls list status tui prompt notify-watch info mount unmount eject mount-all unmount-all open write-blocker doctor health repair locks kill-eject unlock gaming flatpak-bridge trim fstrim rescue lvm btrfs fstab zfs oci hash raid clone alerts remote virtiofs image bench benchmark profile debug-bundle rule guard logs engines web setup completions about version help
   complete -c unimount -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c unimount -n "__fish_seen_subcommand_from image" -a "mount unmount detach inspect convert ls list engines"
 complete -c unimount -n "__fish_seen_subcommand_from rule" -a "ls list set"
+complete -c unimount -n "__fish_seen_subcommand_from lvm" -a "ls list activate"
+complete -c unimount -n "__fish_seen_subcommand_from btrfs" -a "ls list mount clone"
+complete -c unimount -n "__fish_seen_subcommand_from fstab" -a "sync rollback"
+complete -c unimount -n "__fish_seen_subcommand_from zfs" -a "ls list unlock mount"
+complete -c unimount -n "__fish_seen_subcommand_from oci" -a "ls list mount"
+complete -c unimount -n "__fish_seen_subcommand_from raid" -a "ls list assemble-ro stop"
+complete -c unimount -n "__fish_seen_subcommand_from remote" -a "ls list sshfs nbd iscsi rbd unmount detach"
+complete -c unimount -n "__fish_seen_subcommand_from virtiofs" -a "ls list start stop"
+complete -c unimount -n "__fish_seen_subcommand_from gaming" -a "setup-steam"
 complete -c unimount -n "__fish_seen_subcommand_from profile" -a "normal forensic minimalist"
 complete -c unimount -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
 "#;

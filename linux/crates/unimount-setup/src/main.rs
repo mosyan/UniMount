@@ -66,6 +66,7 @@ fn detect_pkg_manager() -> &'static str {
     for (bin, label) in [
         ("apt-get", "APT (Debian/Ubuntu/Kali)"),
         ("dnf", "DNF (Fedora/RHEL)"),
+        ("yum", "YUM (RHEL/CentOS Legacy)"),
         ("pacman", "Pacman (Arch/Manjaro)"),
         ("apk", "APK (Alpine Linux)"),
         ("xbps-install", "XBPS (Void Linux)"),
@@ -132,23 +133,36 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
     }
     emit_log(app, 1, 10, "active", format!("Starting UniMount Linux Native setup (preset: {}, prefix: {})...", opts.preset, safe_prefix));
 
-    // SECURITY: Prefer trusted root-owned system script first; only fall back to canonical sibling scripts
-    // inside an extracted offline installer/AppImage bundle.
+    // Prefer bundled full installer script when launched from an extracted `.run` / tarball bundle,
+    // otherwise use the trusted root-owned system `install-deps.sh`.
     let mut selected_script: Option<(PathBuf, bool)> = None; // (path, is_full_installer)
-    for sys_script in [
-        Path::new("/usr/share/unimount/install-deps.sh"),
-        Path::new("/usr/local/share/unimount/install-deps.sh"),
-    ] {
-        if is_trusted_root_script(sys_script) {
-            selected_script = Some((sys_script.to_path_buf(), false));
-            break;
+    if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(|x| x.to_path_buf())) {
+        for (cand, is_full) in [
+            (d.join("install-unimount.sh"), true),
+            (d.join("../install.sh"), true),
+        ] {
+            if let Ok(canon) = std::fs::canonicalize(&cand) {
+                if canon.is_file() {
+                    selected_script = Some((canon, is_full));
+                    break;
+                }
+            }
+        }
+    }
+    if selected_script.is_none() {
+        for sys_script in [
+            Path::new("/usr/share/unimount/install-deps.sh"),
+            Path::new("/usr/local/share/unimount/install-deps.sh"),
+        ] {
+            if is_trusted_root_script(sys_script) {
+                selected_script = Some((sys_script.to_path_buf(), false));
+                break;
+            }
         }
     }
     if selected_script.is_none() {
         if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(|x| x.to_path_buf())) {
             for (cand, is_full) in [
-                (d.join("install-unimount.sh"), true),
-                (d.join("../install.sh"), true),
                 (d.join("../share/unimount/install-deps.sh"), false),
                 (d.join("install-deps.sh"), false),
             ] {
@@ -188,13 +202,23 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
             args.push(safe_prefix.clone());
         }
 
-        // Invoke script directly so Polkit `org.freedesktop.policykit.exec.path` matches cleanly (H8).
+        // For trusted system script, invoke directly so Polkit `exec.path` matches cleanly;
+        // for bundled `.run` / tarball scripts (which may live under a `noexec` `/tmp`), invoke via `/bin/sh`.
         let mut cmd = if is_root() {
-            let mut c = Command::new(&script);
+            let mut c = if is_full_installer {
+                let mut sh = Command::new("/bin/sh");
+                sh.arg(&script);
+                sh
+            } else {
+                Command::new(&script)
+            };
             c.args(&args);
             c
         } else if let Some(pkexec) = find_binary("pkexec") {
             let mut c = Command::new(pkexec);
+            if is_full_installer {
+                c.arg("/bin/sh");
+            }
             c.arg(&script);
             c.args(&args);
             c
@@ -237,25 +261,41 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
     }
 
     // Stage 3: Apply initial Mount Profile & Safety Guard policy via privileged daemon API when available
-    emit_log(app, 3, 85, "active", "Applying Mount Profile and Safety Guard policies...");
-    let profile = if opts.forensic_default || opts.preset == "forensic" {
+    emit_log(app, 3, 85, "active", "Waiting for unimountd API & applying Mount Profile / Safety Guard policies...");
+    // Honor Step 2 checkbox explicitly so unchecking Forensic in Step 2 actually disables it
+    let profile = if opts.forensic_default {
         "forensic"
     } else if opts.preset == "developer" {
         "minimalist"
     } else {
         "normal"
     };
+    if opts.install_daemon {
+        for _ in 0..20 {
+            let tok_ready = unimount_core::security::read_api_token().is_some();
+            let health_ok = std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], unimount_core::API_PORT)),
+                std::time::Duration::from_millis(200),
+            )
+            .is_ok();
+            if tok_ready && health_ok {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
     let prefix_cli = PathBuf::from(&safe_prefix).join("bin/unimount");
     let cli_bin = if prefix_cli.is_file() {
         Some(prefix_cli.to_string_lossy().to_string())
     } else {
         find_binary("unimount")
     };
-    if is_root() {
+    let policy_synced = if is_root() {
         let _ = set_mount_profile(profile);
         let _ = unimount_core::config::update_config(|c| {
             c.global_settings.auto_mount_on_boot = opts.auto_boot_mount;
         });
+        true
     } else if let Some(cli) = cli_bin {
         let p_ok = Command::new(&cli).args(["profile", profile]).status().map(|s| s.success()).unwrap_or(false);
         let g_ok = Command::new(&cli)
@@ -263,16 +303,29 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        if !p_ok || !g_ok {
+        let ok = p_ok && g_ok;
+        if !ok {
             emit_log(app, 3, 88, "warn", "Daemon API not yet reachable for profile sync; run `unimount profile` after starting unimountd.");
         }
+        ok
     } else {
         let _ = set_mount_profile(profile);
         let _ = unimount_core::config::update_config(|c| {
             c.global_settings.auto_mount_on_boot = opts.auto_boot_mount;
         });
-    }
-    emit_log(app, 3, 92, "ok", format!("Profile '{}' & 60s Pre-Shutdown Guard active.", profile.to_uppercase()));
+        true
+    };
+    emit_log(
+        app,
+        3,
+        92,
+        if policy_synced { "ok" } else { "warn" },
+        if policy_synced {
+            format!("Profile '{}' & 60s Pre-Shutdown Guard active.", profile.to_uppercase())
+        } else {
+            format!("Profile '{}' pending daemon start (run `unimount profile {}` once active).", profile.to_uppercase(), profile)
+        },
+    );
 
     // Stage 4: Final telemetry verification
     let engines = probe_engines(true);
@@ -291,20 +344,35 @@ fn execute_install_pipeline(app: &AppHandle, opts: SetupOptions) -> Result<Value
 
 #[tauri::command]
 fn launch_unimount() -> Result<(), String> {
-    let prefix_gui = INSTALLED_PREFIX
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .map(|p| PathBuf::from(p).join("bin/unimount-gui"))
-        .filter(|p| p.is_file());
-    let bin = prefix_gui
+    let prefix = INSTALLED_PREFIX.lock().ok().and_then(|g| g.clone());
+    let candidates = [
+        prefix.as_ref().map(|p| PathBuf::from(p).join("bin/unimount-gui")),
+        find_binary("unimount-gui").map(PathBuf::from),
+        prefix.as_ref().map(|p| PathBuf::from(p).join("bin/unimount-webui")),
+        find_binary("unimount-webui").map(PathBuf::from),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if cand.is_file() {
+            Command::new(&cand)
+                .spawn()
+                .map_err(|e| format!("Failed launching {}: {}", cand.display(), e))?;
+            return Ok(());
+        }
+    }
+    if let Some(cli) = prefix
+        .as_ref()
+        .map(|p| PathBuf::from(p).join("bin/unimount"))
+        .filter(|p| p.is_file())
         .map(|p| p.to_string_lossy().to_string())
-        .or_else(|| find_binary("unimount-gui"))
-        .unwrap_or_else(|| "/usr/local/bin/unimount-gui".to_string());
-    Command::new(&bin)
-        .spawn()
-        .map_err(|e| format!("Failed launching {}: {}", bin, e))?;
-    Ok(())
+        .or_else(|| find_binary("unimount"))
+    {
+        Command::new(&cli)
+            .arg("web")
+            .spawn()
+            .map_err(|e| format!("Failed launching {} web: {}", cli, e))?;
+        return Ok(());
+    }
+    Err("Could not find unimount-gui, unimount-webui, or unimount CLI in PATH.".to_string())
 }
 
 #[tauri::command]

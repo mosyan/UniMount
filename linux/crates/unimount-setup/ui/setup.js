@@ -54,8 +54,15 @@ async function goNext() {
     setStep(3);
     await startInstall();
   } else if (currentStep === 4) {
-    await invokeCmd('launch_unimount');
-    await invokeCmd('window_close');
+    try {
+      await invokeCmd('launch_unimount');
+      await invokeCmd('window_close');
+    } catch (e) {
+      const btnNext = document.getElementById('btnNext');
+      btnNext.textContent = 'Close';
+      btnNext.onclick = () => invokeCmd('window_close');
+      alert('Could not launch UniMount Control Center automatically: ' + String(e) + '\nRun `unimount-gui` or `unimount web` from your terminal.');
+    }
   }
 }
 

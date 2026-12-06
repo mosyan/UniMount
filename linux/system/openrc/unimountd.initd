@@ -18,8 +18,12 @@ start_pre() {
     checkpath --directory --owner root:root --mode 0755 /run/unimount /var/lib/unimount
 }
 
-stop_pre() {
-    ebegin "Flushing UniMount RW volumes and executing safe unmount"
-    /usr/bin/unimountd unmount-all --shutdown >/dev/null 2>&1 || true
-    eend 0
+stop_post() {
+    # unimountd handles safe flush & unmount on SIGTERM (60s retry window).
+    # Only run fallback unmount if a stale crash sentinel remains after exit.
+    if [ -s /var/lib/unimount/mounted_sentinel.json ] && [ "$(cat /var/lib/unimount/mounted_sentinel.json 2>/dev/null)" != "{}" ]; then
+        ebegin "Running fallback UniMount safe unmount"
+        /usr/bin/unimountd unmount-all --shutdown >/dev/null 2>&1 || true
+        eend 0
+    fi
 }

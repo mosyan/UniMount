@@ -513,7 +513,7 @@ function renderHeaderStatus(data) {
         </div>
       `;
     }
-    if (!daemonActive || !sys.service_installed) {
+    if (!daemonActive) {
       linBanner += `
         <div class="alert-banner">
           <div>
@@ -1562,8 +1562,8 @@ async function savePartitionRule(gpt_uuid, filesystem) {
     custom_icon: document.getElementById('icon_' + gpt_uuid) ? document.getElementById('icon_' + gpt_uuid).value : 'auto',
     ignored: document.getElementById('ignore_' + gpt_uuid) ? document.getElementById('ignore_' + gpt_uuid).checked : false,
     run_fsck_premount: document.getElementById('fsck_' + gpt_uuid) ? document.getElementById('fsck_' + gpt_uuid).checked : false,
-    linux_uid: Number.isFinite(uidRaw) ? uidRaw : 1000,
-    linux_gid: Number.isFinite(gidRaw) ? gidRaw : 1000,
+    linux_uid: Number.isFinite(uidRaw) ? uidRaw : 0,
+    linux_gid: Number.isFinite(gidRaw) ? gidRaw : 0,
     idmap_current_user: document.getElementById('idmap_' + gpt_uuid) ? document.getElementById('idmap_' + gpt_uuid).checked : Boolean(prev.idmap_current_user),
     selinux_container_context: document.getElementById('selinux_' + gpt_uuid) ? document.getElementById('selinux_' + gpt_uuid).checked : Boolean(prev.selinux_container_context),
     write_blocker: Boolean(prev.write_blocker),
@@ -1840,17 +1840,21 @@ async function mountSelectedImage() {
   await refreshStatus();
 }
 
-async function unmountImage(id, isOverlay = false) {
+async function unmountImage(id, isOverlay = false, canCommit = true) {
   if (isOverlay) {
     const isForensic = currentState?.mount_profile === 'forensic';
+    const commitDisabled = isForensic || !canCommit;
+    const note = !canCommit
+      ? '<br><span style="color:var(--accent-amber);">RAM-Overlay / CoW Sandbox bersifat volatile (tmpfs) — perubahan hanya ada di RAM dan tidak bisa di-commit ke file asli.</span>'
+      : (isForensic ? '<br><span style="color:var(--accent-amber);">Forensic / Safe Mode aktif — opsi Commit dinonaktifkan agar file asli tetap utuh (0-bit intact).</span>' : '');
     openModal(
       'Unmount CoW Overlay',
       'COPY-ON-WRITE',
       'warn',
-      `<p>Image ini di-mount dengan <strong>Temporary Writable Overlay</strong>. Pilih apa yang harus dilakukan pada perubahan Anda:${isForensic ? '<br><span style="color:var(--accent-amber);">Forensic / Safe Mode aktif — opsi Commit dinonaktifkan agar file asli tetap utuh (0-bit intact).</span>' : ''}</p>
+      `<p>Image ini di-mount dengan <strong>Temporary Writable Overlay</strong>. Pilih apa yang harus dilakukan pada perubahan Anda:${note}</p>
        <div style="display:flex;gap:10px;margin-top:14px;">
          <button class="btn btn-secondary" onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'discard')">🗑 Discard Changes (File Asli Utuh)</button>
-         <button class="btn btn-primary" ${isForensic ? 'disabled title="Disabled in Forensic Mode"' : ''} onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'commit')">💾 Commit ke File Asli</button>
+         <button class="btn btn-primary" ${commitDisabled ? `disabled title="${!canCommit ? 'Volatile RAM overlay cannot be committed' : 'Disabled in Forensic Mode'}"` : ''} onclick="confirmUnmountOverlay('${escapeJsAttr(id)}', 'commit')">💾 Commit ke File Asli</button>
        </div>`
     );
     return;
@@ -1879,7 +1883,8 @@ function renderImagesTab(data) {
     recent: data.recent_images || [],
     ie: data.image_engines || {},
     profile: data.mount_profile || 'normal',
-    isWin: isWindowsPlatform(data)
+    isWin: isWindowsPlatform(data),
+    isLin: isLinuxPlatform(data)
   })) return;
 
   if (recentEl) {
@@ -1926,7 +1931,7 @@ function renderImagesTab(data) {
         <div class="action-row-primary">
           <button class="btn btn-secondary" onclick="openFinder('${escapeJsAttr(item.mount_point)}')">${openLabel(data)}</button>
           ${isLinuxPlatform(data) ? `<button class="btn btn-secondary" title="Share mounted image/CoW to QEMU/KVM via virtiofsd" onclick="openVirtiofsModal('${escapeJsAttr(item.mount_point)}', '${escapeJsAttr(item.file_name)}')">🖥 virtiofs</button>` : ''}
-          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeJsAttr(item.id)}', ${item.overlay === true})">${t('btn_unmount')}</button>
+          <button class="btn btn-danger-soft" onclick="unmountImage('${escapeJsAttr(item.id)}', ${item.overlay === true}, ${Boolean(item.overlay_path)})">${t('btn_unmount')}</button>
         </div>
       </article>
     `).join('');
@@ -2360,6 +2365,8 @@ function renderLinuxToolkitPanel(data) {
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 16px;">
         <button class="btn btn-secondary btn-sm" onclick="openLvmModal()">📦 LVM2 Volume Groups</button>
+        <button class="btn btn-secondary btn-sm" onclick="openActiveRescueModal()">🚑 OS Rescue Sessions (${rescueCount})</button>
+        <button class="btn btn-secondary btn-sm" onclick="openActiveVirtiofsModal()">🖥 virtiofs Bridges (${virtioCount})</button>
         <button class="btn btn-secondary btn-sm" onclick="openRaidModal()">🛡 Forensic mdadm RAID (R/O)</button>
         <button class="btn btn-secondary btn-sm" onclick="openDdrescueModal('', '')">🛟 ddrescue Bad-Sector Clone</button>
         <button class="btn btn-secondary btn-sm" onclick="openSafeFstabModal()">📝 Safe /etc/fstab Sync</button>
@@ -2524,7 +2531,8 @@ async function runLinuxFstrim(id, name) {
 
 async function runForensicHash(id, name, isWriteBlocked) {
   showToast(`Computing Chain-of-Custody BLAKE3 + SHA-256 on ${name}...`, 10000);
-  const res = await callApi('hash_device', { id, require_blkroset: Boolean(isWriteBlocked), save_report: true });
+  const requireBlkRo = Boolean(isWriteBlocked || currentState?.mount_profile === 'forensic');
+  const res = await callApi('hash_device', { id, require_blkroset: requireBlkRo, save_report: true });
   if (res && res.success) {
     const rep = res.report || {};
     const dev = res.device || rep.device || id;
@@ -2581,6 +2589,41 @@ async function stopVirtiofsBridge(target) {
   const res = await callApi('virtiofs_stop', { target });
   showToast((res && res.message) || 'virtiofsd stopped.');
   await refreshStatus();
+}
+
+async function openActiveVirtiofsModal() {
+  const res = await callApi('virtiofs_list', {});
+  const bridges = (res && res.bridges) || (currentState && currentState.virtiofs_bridges) || [];
+  const rows = bridges.length === 0
+    ? '<p style="font-size:12px;color:var(--text-secondary);">No active QEMU/KVM <code>virtiofsd</code> bridges. Click <strong>virtiofs</strong> on any mounted partition or disk image to start one.</p>'
+    : bridges.map(b => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle,rgba(255,255,255,0.08));">
+        <div style="min-width:0;">
+          <div class="mono" style="font-size:12px;font-weight:600;">tag=${escapeHtml(b.tag || '')} (PID ${escapeHtml(String(b.pid || ''))})</div>
+          <div class="mono" style="font-size:11px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(b.shared_dir || '')} → ${escapeHtml(b.socket_path || '')}</div>
+        </div>
+        <button class="btn btn-danger-soft btn-sm" onclick="stopVirtiofsBridge('${escapeJsAttr(b.id || b.tag || '')}')">Stop</button>
+      </div>`).join('');
+  openModal('Active QEMU/KVM virtiofs Bridges', `${bridges.length} ACTIVE`, bridges.length > 0 ? 'ok' : 'info', `<div style="max-height:320px;overflow:auto;">${rows}</div>`);
+}
+
+async function openActiveRescueModal() {
+  const res = await callApi('list_rescue', {});
+  const sessions = (res && res.sessions) || (currentState && currentState.rescue_sessions) || [];
+  const rows = sessions.length === 0
+    ? '<p style="font-size:12px;color:var(--text-secondary);">No active OS Rescue / Chroot sessions. Click <strong>Rescue</strong> on any non-Host-OS Linux root partition to mount one.</p>'
+    : sessions.map(s => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle,rgba(255,255,255,0.08));">
+        <div style="min-width:0;">
+          <div class="mono" style="font-size:12px;font-weight:600;">${escapeHtml(s.resolved_name || '')} (${escapeHtml(s.device_node || '')})</div>
+          <div class="mono" style="font-size:11px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.rescue_root || '')}</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-secondary btn-sm" onclick="launchLinuxRescueTerminal('${escapeJsAttr(s.partition_uuid || s.device_node || '')}')">Terminal</button>
+          <button class="btn btn-danger-soft btn-sm" onclick="cleanupLinuxRescue('${escapeJsAttr(s.id || s.rescue_root || '')}')">Cleanup</button>
+        </div>
+      </div>`).join('');
+  openModal('Active OS Rescue / Chroot Sessions', `${sessions.length} ACTIVE`, sessions.length > 0 ? 'amber' : 'info', `<div style="max-height:320px;overflow:auto;">${rows}</div>`);
 }
 
 async function openLvmModal() {
@@ -2663,7 +2706,7 @@ function openDdrescueModal(preselectedId, preselectedName) {
     const sel = preselectedId && (p.gpt_uuid === preselectedId || p.bsd_name === preselectedId) ? 'selected' : '';
     return `<option value="${escapeHtml(p.gpt_uuid)}" ${sel}>${escapeHtml(p.resolved_name)} (${escapeHtml(p.device_node || p.bsd_name)}) — ${formatBytes(p.size_bytes || 0)}</option>`;
   }).join('');
-  const defaultOut = `/tmp/UniMount_Recovery_${(preselectedName || 'disk').replace(/[^A-Za-z0-9_-]/g, '_')}.img`;
+  const defaultOut = `/var/tmp/UniMount_Recovery_${(preselectedName || 'disk').replace(/[^A-Za-z0-9_-]/g, '_')}.img`;
   const jobsHtml = jobs.length === 0
     ? '<p style="font-size:11.5px;color:var(--text-secondary);margin-top:10px;">No active ddrescue jobs.</p>'
     : `<div style="margin-top:10px;"><strong style="font-size:12px;">Active / Recent Clone Jobs:</strong>` + jobs.map(j => `
@@ -2875,6 +2918,7 @@ function openRemoteStorageModal() {
          <input type="text" id="remoteIscsiPortal" class="ui-input mono" style="width:150px;" placeholder="iSCSI Portal IP" />
          <input type="text" id="remoteIscsiIqn" class="ui-input mono" style="flex:1;" placeholder="Target IQN (leave blank to Discover)" />
          <button class="btn btn-secondary btn-sm" onclick="submitRemoteIscsi()">iSCSI Go</button>
+         <button class="btn btn-danger-soft btn-sm" onclick="submitRemoteIscsiLogout()" title="Logout iSCSI target IQN">Logout</button>
        </div>
        <div style="display:flex;gap:6px;">
          <input type="text" id="remoteRbdSpec" class="ui-input mono" style="flex:1;" placeholder="Ceph RBD: pool/image" />
@@ -2928,6 +2972,16 @@ async function submitRemoteIscsi() {
     showToast((res && res.message) || 'iSCSI login complete.', 5000);
     await refreshStatus(true);
   }
+}
+
+async function submitRemoteIscsiLogout() {
+  const iqn = (document.getElementById('remoteIscsiIqn')?.value || '').trim();
+  if (!iqn) { showToast('Enter Target IQN to log out.'); return; }
+  showToast(`Logging out iSCSI target ${iqn}...`);
+  const res = await callApi('iscsi_logout', { iqn });
+  closeModal();
+  showToast((res && res.message) || 'iSCSI logout complete.', 5000);
+  await refreshStatus(true);
 }
 
 async function submitRemoteRbd() {

@@ -42,11 +42,11 @@
     "longDescription": "Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Unified dm-crypt Unlocker (LUKS2/BitLocker/VeraCrypt), Zero-Copy Loop/QEMU-NBD Disk Image & CoW Overlay Engine, and 60s Pre-Shutdown Multi-Boot Protection Daemon for Linux.",
     "linux": {
       "deb": {
-        "depends": ["fuse3", "polkitd | policykit-1"],
+        "depends": ["fuse3", "polkitd | policykit-1", "libayatana-appindicator3-1 | libappindicator3-1"],
         "section": "admin"
       },
       "rpm": {
-        "depends": ["fuse3"]
+        "depends": ["fuse3", "polkit", "libappindicator-gtk3"]
       }
     },
     "fileAssociations": [
