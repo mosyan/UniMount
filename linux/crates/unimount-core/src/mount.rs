@@ -466,6 +466,53 @@ pub fn remove_symlink_pin(rule: &PartitionRule) {
     }
 }
 
+/// Scan non-active Linux swap partitions on the machine for active `swsusp` hibernation images
+/// (`S1SUSPEND`, `S2SUSPEND`, `ULSUSPEND` at offset 4086..4096) so UniMount never corrupts a
+/// hibernated sibling Linux OS by mounting its EXT4/Btrfs/XFS/F2FS partitions R/W!
+fn detect_hibernated_linux_swap() -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let active_swaps: HashSet<String> = fs::read_to_string("/proc/swaps")
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+        .collect();
+
+    let Ok(out) = Command::new("lsblk")
+        .args(["-ln", "-o", "KNAME,FSTYPE"])
+        .output()
+    else {
+        return None;
+    };
+    if !out.status.success() {
+        return None;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let Some(kname) = parts.next() else {
+            continue;
+        };
+        let fstype = parts.next().unwrap_or("");
+        if !fstype.eq_ignore_ascii_case("swap") && !fstype.eq_ignore_ascii_case("swsuspend") {
+            continue;
+        }
+        let dev = format!("/dev/{}", kname);
+        if active_swaps.contains(&dev) {
+            continue;
+        }
+        if let Ok(mut f) = File::open(&dev) {
+            let mut sig = [0u8; 10];
+            if f.seek(SeekFrom::Start(4086)).is_ok()
+                && f.read_exact(&mut sig).is_ok()
+                && (&sig == b"S1SUSPEND\0" || &sig == b"S2SUSPEND\0" || &sig == b"ULSUSPEND\0")
+            {
+                return Some(dev);
+            }
+        }
+    }
+    None
+}
+
 /// Mount a Linux partition using native kernel drivers (or FUSE3 fallback) with full
 /// Forensic Write-Blocker, Dirty/Hibernation RO fallback, and Crash Sentinel recording.
 pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
@@ -604,6 +651,30 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                         "success": false,
                         "dirty": true,
                         "message": format!("{} superblock is '{}'. Run repair first or mount Read-Only.", part.resolved_name, part.superblock_state)
+                    });
+                }
+            }
+        }
+
+        // Cross-Distro Linux `swsusp` Hibernate Guard: if a sibling OS is hibernated in a swap partition,
+        // force Safe-RO on Linux filesystems to prevent kernel panic / filesystem corruption on resume!
+        if effective_mode == "rw"
+            && matches!(part.filesystem.as_str(), "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs")
+        {
+            if let Some(hib_swap) = detect_hibernated_linux_swap() {
+                let reason = format!(
+                    "Active Linux hibernation image (swsusp) detected on swap partition {} — blocking R/W to protect hibernated sibling OS",
+                    hib_swap
+                );
+                if safe_ro {
+                    effective_mode = "ro".to_string();
+                    ro_fallback = true;
+                    fallback_reason = reason;
+                } else {
+                    return json!({
+                        "success": false,
+                        "hibernated": true,
+                        "message": reason
                     });
                 }
             }
@@ -786,6 +857,12 @@ fn execute_linux_mount(
                 opts.push("noatime".to_string());
             } else {
                 opts.push("windows_names".to_string());
+                if part.rule.steam_ntfs_guard {
+                    opts.push("exec".to_string());
+                }
+            }
+            if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
+                opts.push("context=\"system_u:object_r:container_file_t:s0\"".to_string());
             }
             if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
                 return Ok(("kernel:ntfs3".to_string(), is_ro || write_blocked));
@@ -806,6 +883,10 @@ fn execute_linux_mount(
                 base_opts.push("noatime".to_string());
             } else {
                 base_opts.push("windows_names".to_string());
+                if part.rule.steam_ntfs_guard {
+                    base_opts.push("exec".to_string());
+                    base_opts.push("permissions".to_string());
+                }
             }
             let mut opts_bw = base_opts.clone();
             opts_bw.push("big_writes".to_string());
@@ -859,6 +940,33 @@ fn execute_linux_mount(
     if matches!(kernel_type, "exfat" | "vfat" | "hfsplus") {
         opts.push(format!("uid={}", uid));
         opts.push(format!("gid={}", gid));
+    }
+
+    // SELinux Container/VM Auto-Labeling (Fedora / RHEL / openSUSE Enforcing)
+    if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
+        opts.push("context=\"system_u:object_r:container_file_t:s0\"".to_string());
+    }
+
+    // Kernel 5.12+ Non-Destructive `idmap` Ownership Mount (zero disk inode modification!)
+    // Handles cross-distro UID mismatches (e.g. foreign UID 1001 vs local UID 1000) as well as root-owned dirs.
+    let (desktop_uid, _, _, _) = resolve_desktop_user();
+    let target_uid = if desktop_uid >= 1000 { desktop_uid } else { uid };
+    let try_idmap = part.rule.idmap_current_user
+        && target_uid >= 1000
+        && crate::gaming::kernel_supports_idmap()
+        && matches!(kernel_type, "ext4" | "ext3" | "ext2" | "btrfs" | "xfs");
+    if try_idmap {
+        // Explicit foreign UID override (e.g., rule.linux_uid = 1001) or auto-map UID 0 -> desktop_uid
+        let src_uid = if part.rule.linux_uid > 0 && part.rule.linux_uid != target_uid {
+            part.rule.linux_uid
+        } else {
+            0
+        };
+        let mut idmap_opts = opts.clone();
+        idmap_opts.push(format!("X-mount.idmap=b:{}:{}:1", src_uid, target_uid));
+        if run_mount_cmd(kernel_type, &idmap_opts.join(","), dev, mount_point).is_ok() {
+            return Ok((format!("kernel:{} (idmap {}->{})", kernel_type, src_uid, target_uid), forced_ro));
+        }
     }
 
     match run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point) {
@@ -1018,6 +1126,9 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         });
     }
 
+    // Stop any active QEMU/KVM virtiofsd bridge holding this mount point before unmounting
+    crate::virtiofs::stop_virtiofs_for_path(&part.mount_point);
+
     let cfg = load_config();
     if part.read_write && cfg.global_settings.mount_profile != "forensic" {
         clean_pre_unmount_junk(&part.mount_point, &part.rule, cfg.global_settings.anti_macos_junk);
@@ -1119,6 +1230,141 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         "success": true,
         "message": format!("SUKSES: {} safely unmounted and buffers flushed.", part.resolved_name)
     })
+}
+
+/// Mount any physical partition inside a volatile RAM Copy-on-Write Sandbox (`overlayfs` + `tmpfs`):
+/// 1. Enforces kernel `BLKROSET=1` on the physical partition so 0 bytes are ever written to disk.
+/// 2. Mounts the partition Read-Only as `lowerdir` and overlays a writable `tmpfs` (`upperdir`/`workdir`).
+/// 3. Registers the overlay in `mounted_images` so standard Unmount/Shutdown cleans up everything cleanly.
+pub fn mount_partition_cow_sandbox(id: &str) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required for Physical Partition CoW Sandbox (overlayfs + tmpfs)."
+        });
+    }
+    let Some(part) = resolve_partition(id) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
+    };
+    if part.is_host_os_drive {
+        return json!({ "success": false, "message": "PROTECTED: Cannot wrap active Host OS partition in CoW Sandbox." });
+    }
+    if part.encrypted {
+        return json!({ "success": false, "message": "Unlock the encrypted partition first before launching CoW Sandbox." });
+    }
+    if !crate::engines::kernel_fs_available("overlay") {
+        return json!({ "success": false, "missing_engine": true, "message": "Kernel `overlay` filesystem module not available." });
+    }
+
+    let safe_name = crate::naming::sanitize_volume_name(&part.resolved_name);
+    let ov_id = format!("cowpart_{}_{}", safe_name, rand::random::<u16>());
+    let stage = crate::engines::staging_base_dir("overlays").join(&ov_id);
+    let lower_dir = stage.join("lower");
+    let ram_dir = stage.join("ram");
+    let mount_dir = crate::linux_disk::default_mount_base().join(format!("{}_CoW_Sandbox", safe_name));
+
+    if let Err(e) = fs::create_dir_all(&lower_dir)
+        .and_then(|_| fs::create_dir_all(&ram_dir))
+        .and_then(|_| fs::create_dir_all(&mount_dir))
+    {
+        return json!({ "success": false, "message": e.to_string() });
+    }
+
+    let _ = set_block_device_readonly(&part.device_node, true);
+    let lower_str = lower_dir.to_string_lossy().to_string();
+    let ram_str = ram_dir.to_string_lossy().to_string();
+    let mp_str = mount_dir.to_string_lossy().to_string();
+
+    let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
+    let mut ro_part = part.clone();
+    ro_part.rule.write_blocker = true;
+    if let Err(e) = execute_linux_mount(&ro_part, &lower_str, true, true, desktop_uid, desktop_gid) {
+        let _ = fs::remove_dir_all(&stage);
+        let _ = fs::remove_dir(&mount_dir);
+        return json!({ "success": false, "message": format!("Failed mounting CoW lowerdir R/O: {}", e) });
+    }
+
+    if !Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=25%", "tmpfs", &ram_str])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        let _ = Command::new("umount").arg(&lower_str).status();
+        let _ = fs::remove_dir_all(&stage);
+        let _ = fs::remove_dir(&mount_dir);
+        return json!({ "success": false, "message": "Failed mounting tmpfs RAM upperdir." });
+    }
+    let upper_dir = ram_dir.join("upper");
+    let work_dir = ram_dir.join("work");
+    let _ = fs::create_dir_all(&upper_dir);
+    let _ = fs::create_dir_all(&work_dir);
+
+    let ov_opts = format!(
+        "lowerdir={},upperdir={},workdir={}",
+        lower_str,
+        upper_dir.to_string_lossy(),
+        work_dir.to_string_lossy()
+    );
+    match Command::new("mount")
+        .args(["-t", "overlay", "overlay", "-o", &ov_opts, &mp_str])
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            let item = crate::models::MountedImage {
+                id: ov_id.clone(),
+                file_path: part.device_node.clone(),
+                file_name: format!("{} (CoW Sandbox)", part.resolved_name),
+                format: part.filesystem.clone(),
+                engine: "overlayfs+tmpfs".to_string(),
+                mount_point: mp_str.clone(),
+                dev_node: None,
+                staging_dir: Some(stage.to_string_lossy().to_string()),
+                pid: None,
+                mode: "cow-sandbox".to_string(),
+                overlay: true,
+                overlay_path: None,
+                sub_mounts: vec![ram_str, lower_str],
+                mounted_at: Utc::now().to_rfc3339(),
+            };
+            let mut imgs = crate::config::load_mounted_images_raw();
+            imgs.push(item);
+            crate::config::save_mounted_images(&imgs);
+            invalidate_partition_cache();
+            log(
+                "INFO",
+                &format!(
+                    "[COW-SANDBOX] Mounted {} ({}) as 0-bit-intact RAM CoW Sandbox at {}",
+                    part.resolved_name, part.device_node, mp_str
+                ),
+            );
+            json!({
+                "success": true,
+                "id": ov_id,
+                "mount_point": mp_str,
+                "overlay": true,
+                "message": format!("SUKSES: {} mounted in 0-bit-intact RAM CoW Sandbox at {}", part.resolved_name, mp_str)
+            })
+        }
+        Ok(o) => {
+            let _ = Command::new("umount").arg(&ram_str).status();
+            let _ = Command::new("umount").arg(&lower_str).status();
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir(&mount_dir);
+            json!({
+                "success": false,
+                "message": format!("CoW Sandbox overlayfs failed: {}", String::from_utf8_lossy(&o.stderr).trim())
+            })
+        }
+        Err(e) => {
+            let _ = Command::new("umount").arg(&ram_str).status();
+            let _ = Command::new("umount").arg(&lower_str).status();
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir(&mount_dir);
+            json!({ "success": false, "message": e.to_string() })
+        }
+    }
 }
 
 /// Toggle Forensic 0-Bit Write-Blocker on a partition with atomic kernel BLKROSET enforcement
@@ -1284,6 +1530,11 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     );
     let _ = flush_active_rw_volumes();
 
+    // 0. Tear down active QEMU/KVM virtiofs bridges, OS Rescue chroots & remote mounts first
+    let _ = crate::virtiofs::stop_all_virtiofs_bridges();
+    let _ = crate::rescue::cleanup_all_rescue_sessions();
+    let _ = crate::remote::unmount_all_remote_mounts();
+
     // 1. Unmount all mounted images first
     let img_count = crate::images::unmount_all_images(shutdown_mode);
 
@@ -1377,6 +1628,9 @@ mod tests {
             engine_label: "Kernel Native".to_string(),
             smart_temp_c: None,
             smart_health: None,
+            usb_speed_mbps: None,
+            usb_bottleneck: false,
+            luks_tokens: Vec::new(),
             is_system_partition: false,
             is_host_os_drive: false,
             apple_ro_trap: false,

@@ -254,6 +254,9 @@ fn process_http_request(mut req: Request, expected_token: &str, web_session_secr
     let result = handle_action(action, &payload);
     if !is_readonly_action(action) {
         invalidate_partition_cache();
+        thread::spawn(|| {
+            unimount_core::prompt_state::refresh_prompt_state();
+        });
     }
     let _ = req.respond(json_response(200, &result, origin.as_deref()));
 }
@@ -403,6 +406,9 @@ fn handle_unix_client(mut stream: UnixStream, expected_token: &str, desktop_uid:
                 let r = handle_action(action, &val);
                 if !is_readonly_action(action) {
                     invalidate_partition_cache();
+                    thread::spawn(|| {
+                        unimount_core::prompt_state::refresh_prompt_state();
+                    });
                 }
                 r
             }

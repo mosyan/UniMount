@@ -7,11 +7,15 @@
 
 pub mod benchmark;
 pub mod config;
+pub mod containers;
 pub mod crypto;
 pub mod diagnostics;
 pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
+pub mod forensics;
+pub mod fstab;
+pub mod gaming;
 pub mod images;
 pub mod linux_disk;
 pub mod locks;
@@ -20,8 +24,14 @@ pub mod magic;
 pub mod models;
 pub mod mount;
 pub mod naming;
+pub mod prompt_state;
+pub mod remote;
+pub mod rescue;
 pub mod security;
+pub mod storage_linux;
 pub mod superblock;
+pub mod virtiofs;
+pub mod zfs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const API_HOST: &str = "127.0.0.1";

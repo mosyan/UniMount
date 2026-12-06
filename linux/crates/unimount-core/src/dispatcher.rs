@@ -7,7 +7,7 @@ use crate::config::{
     clear_recent_images, load_config, remove_recent_image, set_mount_profile,
     toggle_pin_recent_image, update_config,
 };
-use crate::crypto::unlock_encrypted_volume;
+use crate::crypto::unlock_encrypted_volume_with_token;
 use crate::diagnostics::export_debug_bundle;
 use crate::doctor::{check_partition_health, repair_partition, system_doctor};
 use crate::engines::{
@@ -42,6 +42,16 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
     let partitions = list_partitions(refresh_engines);
     let mounted_images = list_mounted_images();
     let recent_logs = read_recent_logs(80);
+    let alerts = crate::forensics::list_storage_alerts();
+
+    // Update sub-2ms `/run/unimount/prompt.state` for Starship/Powerlevel10k/tmux/Waybar
+    let p_state = crate::prompt_state::compute_prompt_state(
+        &cfg.global_settings.mount_profile,
+        &partitions,
+        &mounted_images,
+        alerts.len(),
+    );
+    crate::prompt_state::write_prompt_state(&p_state);
 
     json!({
         "success": true,
@@ -57,12 +67,38 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "image_engines": image_engines,
         "mounted_images": mounted_images,
         "recent_images": cfg.recent_images,
+        "lvm_vgs": crate::storage_linux::list_lvm_vgs(),
+        "rescue_sessions": crate::rescue::list_rescue_sessions(),
+        "mdadm_arrays": crate::forensics::list_mdadm_arrays(),
+        "storage_alerts": alerts,
+        "clone_jobs": crate::forensics::list_clone_jobs(),
+        "remote_mounts": crate::remote::list_remote_mounts(),
+        "virtiofs_bridges": crate::virtiofs::list_virtiofs_bridges(),
         "recent_logs": recent_logs
     })
 }
 
 pub fn is_readonly_action(action: &str) -> bool {
-    matches!(action, "status" | "health" | "doctor" | "lsof" | "locks" | "logs" | "inspect_image")
+    matches!(
+        action,
+        "status"
+            | "health"
+            | "doctor"
+            | "lsof"
+            | "locks"
+            | "logs"
+            | "inspect_image"
+            | "list_rescue"
+            | "lvm_list"
+            | "btrfs_list"
+            | "zfs_datasets"
+            | "oci_list"
+            | "raid_list"
+            | "ddrescue_jobs"
+            | "storage_alerts"
+            | "remote_list"
+            | "virtiofs_list"
+    )
 }
 
 pub fn handle_action(action: &str, payload: &Value) -> Value {
@@ -170,6 +206,125 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let file_path = payload["file_path"].as_str().unwrap_or("");
             mount_image_overlay(file_path)
         }
+        "mount_image_ram_overlay" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            crate::images::mount_image_ram_overlay(file_path)
+        }
+        "zfs_datasets" => crate::zfs::list_zfs_datasets(),
+        "zfs_unlock_mount" => {
+            let ds = payload["dataset"].as_str().unwrap_or("");
+            let pw = payload["password"].as_str().unwrap_or("").to_string();
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::zfs::unlock_and_mount_zfs_hierarchy(ds, pw, ro)
+        }
+        "oci_list" => json!({
+            "success": true,
+            "layers": crate::containers::list_container_overlays()
+        }),
+        "oci_mount" => {
+            let target = payload["target"].as_str().unwrap_or("");
+            crate::containers::mount_container_target(target)
+        }
+        "hash_device" => {
+            let target = payload["id"]
+                .as_str()
+                .or_else(|| payload["target"].as_str())
+                .unwrap_or("");
+            let require_wb = payload["require_blkroset"].as_bool().unwrap_or(true);
+            let save = payload["save_report"].as_bool().unwrap_or(false);
+            crate::forensics::hash_block_device(target, require_wb, save)
+        }
+        "raid_list" => json!({
+            "success": true,
+            "arrays": crate::forensics::list_mdadm_arrays()
+        }),
+        "raid_assemble_ro" => crate::forensics::assemble_raid_forensic_ro(),
+        "raid_stop" => {
+            let md = payload["device"].as_str().or_else(|| payload["id"].as_str()).unwrap_or("");
+            crate::forensics::stop_raid_array(md)
+        }
+        "ddrescue_clone" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let out = payload["output_path"].as_str().unwrap_or("");
+            let mount_ro = payload["auto_mount_ro"].as_bool().unwrap_or(false);
+            crate::forensics::start_ddrescue_clone(id, out, mount_ro)
+        }
+        "ddrescue_jobs" => json!({
+            "success": true,
+            "jobs": crate::forensics::list_clone_jobs()
+        }),
+        "storage_alerts" => json!({
+            "success": true,
+            "alerts": crate::forensics::list_storage_alerts()
+        }),
+        "remote_list" => json!({
+            "success": true,
+            "remotes": crate::remote::list_remote_mounts()
+        }),
+        "remote_mount_sshfs" => {
+            let spec = payload["spec"].as_str().unwrap_or("");
+            let key = payload["identity_file"].as_str();
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::remote::mount_sshfs(spec, key, ro)
+        }
+        "remote_attach_nbd" => {
+            let host = payload["host"].as_str().unwrap_or("");
+            let port = payload["port"].as_u64().unwrap_or(10809) as u16;
+            let export = payload["export_name"].as_str();
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::remote::attach_nbd_remote(host, port, export, ro)
+        }
+        "remote_unmount" => {
+            let target = payload["target"].as_str().or_else(|| payload["id"].as_str()).unwrap_or("");
+            crate::remote::unmount_remote_mount(target)
+        }
+        "iscsi_discover" => {
+            let portal = payload["portal"].as_str().unwrap_or("");
+            crate::remote::iscsi_discover(portal)
+        }
+        "iscsi_login" => {
+            let portal = payload["portal"].as_str().unwrap_or("");
+            let iqn = payload["iqn"].as_str().unwrap_or("");
+            crate::remote::iscsi_login(portal, iqn)
+        }
+        "iscsi_logout" => {
+            let iqn = payload["iqn"].as_str().unwrap_or("");
+            crate::remote::iscsi_logout(iqn)
+        }
+        "rbd_map" => {
+            let spec = payload["spec"].as_str().unwrap_or("");
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::remote::rbd_map(spec, ro)
+        }
+        "rbd_unmap" => {
+            let target = payload["target"].as_str().or_else(|| payload["spec"].as_str()).unwrap_or("");
+            crate::remote::rbd_unmap(target)
+        }
+        "virtiofs_list" => json!({
+            "success": true,
+            "bridges": crate::virtiofs::list_virtiofs_bridges()
+        }),
+        "virtiofs_start" => {
+            let target = payload["id"].as_str().or_else(|| payload["target"].as_str()).unwrap_or("");
+            let tag = payload["tag"].as_str();
+            crate::virtiofs::start_virtiofs_bridge(target, tag)
+        }
+        "virtiofs_stop" => {
+            let target = payload["id"].as_str().or_else(|| payload["target"].as_str()).unwrap_or("");
+            crate::virtiofs::stop_virtiofs_bridge(target)
+        }
         "unmount_image" => {
             let id = payload["id"].as_str().unwrap_or("");
             let ov = payload["overlay_action"].as_str();
@@ -203,8 +358,84 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let recovery_key = payload["recovery_key"].as_str().unwrap_or("").to_string();
             let mode = payload["mode"].as_str().unwrap_or("rw");
             let enc_type = payload["encryption_type"].as_str();
-            unlock_encrypted_volume(target, password, recovery_key, mode, enc_type)
+            let token_mode = payload["token_mode"].as_str();
+            unlock_encrypted_volume_with_token(target, password, recovery_key, mode, enc_type, token_mode)
         }
+        "setup_steam_ntfs" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::gaming::setup_steam_ntfs_library(id)
+        }
+        "bridge_flatpak" => {
+            let mp = payload["mount_point"]
+                .as_str()
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    payload["id"]
+                        .as_str()
+                        .and_then(resolve_partition)
+                        .map(|p| p.mount_point)
+                })
+                .unwrap_or_default();
+            let app_id = payload["app_id"].as_str();
+            crate::gaming::bridge_flatpak_permission(&mp, app_id)
+        }
+        "fstrim_partition" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::gaming::run_safe_fstrim(id)
+        }
+        "mount_rescue" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::rescue::mount_os_rescue(id)
+        }
+        "launch_rescue_terminal" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::rescue::launch_rescue_terminal(id)
+        }
+        "mount_cow_sandbox" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::mount::mount_partition_cow_sandbox(id)
+        }
+        "cleanup_rescue" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::rescue::cleanup_os_rescue(id)
+        }
+        "list_rescue" => json!({
+            "success": true,
+            "sessions": crate::rescue::list_rescue_sessions()
+        }),
+        "lvm_list" => json!({
+            "success": true,
+            "volume_groups": crate::storage_linux::list_lvm_vgs()
+        }),
+        "lvm_activate" => {
+            let vg = payload["vg"].as_str();
+            crate::storage_linux::activate_lvm_vgs(vg)
+        }
+        "btrfs_list" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::storage_linux::list_btrfs_subvolumes(id)
+        }
+        "btrfs_mount" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let subvol = payload["subvol"].as_str().unwrap_or("");
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::storage_linux::mount_btrfs_subvolume(id, subvol, ro)
+        }
+        "btrfs_clone" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let snap = payload["snapshot"].as_str().unwrap_or("");
+            let new_name = payload["new_name"].as_str().unwrap_or("");
+            crate::storage_linux::clone_btrfs_snapshot(id, snap, new_name)
+        }
+        "fstab_sync" => {
+            let dry_run = payload["dry_run"].as_bool().unwrap_or(false);
+            let lazy = payload["lazy"].as_bool().unwrap_or(false);
+            crate::fstab::sync_safe_fstab(dry_run, lazy)
+        }
+        "fstab_rollback" => crate::fstab::rollback_fstab(),
         "export_debug_bundle" => {
             let snap = build_status_snapshot(false);
             export_debug_bundle(&snap)
@@ -350,6 +581,15 @@ fn handle_save_rule(payload: &Value) -> Value {
         }
         if let Some(v) = rule_val["linux_gid"].as_u64() {
             entry.linux_gid = v as u32;
+        }
+        if let Some(v) = rule_val["idmap_current_user"].as_bool() {
+            entry.idmap_current_user = v;
+        }
+        if let Some(v) = rule_val["selinux_container_context"].as_bool() {
+            entry.selinux_container_context = v;
+        }
+        if let Some(v) = rule_val["steam_ntfs_guard"].as_bool() {
+            entry.steam_ntfs_guard = v;
         }
         if let Some(v) = rule_val["custom_icon"].as_str() {
             entry.custom_icon = v.to_string();

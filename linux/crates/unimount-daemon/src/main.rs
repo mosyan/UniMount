@@ -7,6 +7,7 @@
 //! - 60s Shutdown & Sleep Guard (POSIX signals + `systemd-logind`/`elogind` D-Bus monitor)
 
 mod http_api;
+mod kmsg_watcher;
 mod power_guard;
 mod watchdog;
 mod web_ui;
@@ -66,8 +67,9 @@ fn run_daemon() {
     // 1. Run Write-Ahead Crash Sentinel recovery BEFORE boot auto-mount
     recover_from_unclean_shutdown();
 
-    // 2. Start 15s RW flush & zombie FUSE watchdog
+    // 2. Start 15s RW flush & zombie FUSE watchdog + real-time kernel /dev/kmsg panic watcher
     watchdog::spawn_watchdog(shutdown.clone());
+    kmsg_watcher::spawn_kmsg_watcher(shutdown.clone());
 
     // 3. Boot auto-mount (2s delay after daemon start, only when root)
     if is_root() {
@@ -86,6 +88,11 @@ fn run_daemon() {
                     &format!("[BOOT] {}", res["message"].as_str().unwrap_or("Done.")),
                 );
             }
+            unimount_core::prompt_state::refresh_prompt_state();
+        });
+    } else {
+        thread::spawn(|| {
+            unimount_core::prompt_state::refresh_prompt_state();
         });
     }
 

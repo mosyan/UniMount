@@ -140,10 +140,16 @@ pub struct PartitionRule {
     pub disable_spotlight: bool,
     #[serde(default)]
     pub run_fsck_premount: bool,
-    #[serde(default = "default_uid")]
+    #[serde(default)]
     pub linux_uid: u32,
-    #[serde(default = "default_uid")]
+    #[serde(default)]
     pub linux_gid: u32,
+    #[serde(default)]
+    pub idmap_current_user: bool,
+    #[serde(default)]
+    pub selinux_container_context: bool,
+    #[serde(default)]
+    pub steam_ntfs_guard: bool,
     #[serde(default = "default_icon")]
     pub custom_icon: String,
     #[serde(default)]
@@ -200,6 +206,9 @@ impl PartitionRule {
             run_fsck_premount: is_ext,
             linux_uid: 0,
             linux_gid: 0,
+            idmap_current_user: false,
+            selinux_container_context: false,
+            steam_ntfs_guard: false,
             custom_icon: "auto".to_string(),
             ignored: false,
             write_blocker: false,
@@ -242,6 +251,15 @@ pub struct PartitionInfo {
     pub engine_label: String,
     pub smart_temp_c: Option<i32>,
     pub smart_health: Option<String>,
+    /// Negotiated USB link speed in Mbps when backed by a USB enclosure (e.g. 480, 5000, 10000).
+    #[serde(default)]
+    pub usb_speed_mbps: Option<u32>,
+    /// True when an SSD/NVMe/high-capacity external drive is throttled to USB 2.0 (480 Mbps).
+    #[serde(default)]
+    pub usb_bottleneck: bool,
+    /// Detected LUKS2 hardware tokens enrolled via `systemd-cryptenroll` (e.g. `systemd-tpm2`, `systemd-fido2`).
+    #[serde(default)]
+    pub luks_tokens: Vec<String>,
     pub is_system_partition: bool,
     /// True when this partition (or its backing slave device via LVM/dm-crypt/MD/Btrfs/ZFS)
     /// serves the live running Linux OS (`/`, `/boot`, `/boot/efi`, `/usr`, `/var`, `/home`, swap).

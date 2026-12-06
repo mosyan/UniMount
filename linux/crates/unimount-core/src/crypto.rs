@@ -78,6 +78,43 @@ fn run_with_stdin_secret(program: &str, args: &[&str], secret: &str) -> Result<S
     }
 }
 
+/// Inspect LUKS2 JSON metadata for hardware tokens enrolled via `systemd-cryptenroll`
+/// (e.g., `systemd-tpm2`, `systemd-fido2`, `systemd-pkcs11`).
+pub fn detect_luks2_tokens(device_node: &str) -> Vec<String> {
+    if !is_root() {
+        return Vec::new();
+    }
+    let Some(cs) = find_binary("cryptsetup") else {
+        return Vec::new();
+    };
+    let Ok(out) = Command::new(cs)
+        .args(["luksDump", "--dump-json-metadata", device_node])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_luks2_token_types(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_luks2_token_types(json_str: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Ok(val) = serde_json::from_str::<Value>(json_str) {
+        if let Some(tokens) = val["tokens"].as_object() {
+            for (_, t) in tokens {
+                if let Some(ty) = t["type"].as_str() {
+                    if !found.iter().any(|x| x == ty) {
+                        found.push(ty.to_string());
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 pub fn unlock_encrypted_volume(
     target: &str,
     mut password: String,
@@ -85,7 +122,21 @@ pub fn unlock_encrypted_volume(
     mode: &str,
     enc_type_hint: Option<&str>,
 ) -> Value {
-    let result = unlock_encrypted_inner(target, &password, &recovery_key, mode, enc_type_hint);
+    let result = unlock_encrypted_inner(target, &password, &recovery_key, mode, enc_type_hint, None);
+    zeroize_string(&mut password);
+    zeroize_string(&mut recovery_key);
+    result
+}
+
+pub fn unlock_encrypted_volume_with_token(
+    target: &str,
+    mut password: String,
+    mut recovery_key: String,
+    mode: &str,
+    enc_type_hint: Option<&str>,
+    token_mode: Option<&str>,
+) -> Value {
+    let result = unlock_encrypted_inner(target, &password, &recovery_key, mode, enc_type_hint, token_mode);
     zeroize_string(&mut password);
     zeroize_string(&mut recovery_key);
     result
@@ -97,6 +148,7 @@ fn unlock_encrypted_inner(
     recovery_key: &str,
     mode: &str,
     enc_type_hint: Option<&str>,
+    token_mode: Option<&str>,
 ) -> Value {
     if !is_root() {
         return json!({
@@ -153,6 +205,7 @@ fn unlock_encrypted_inner(
     let mount_str = mount_dir.to_string_lossy().to_string();
 
     // 1. LUKS / LUKS2 via native kernel `cryptsetup open --type luks`
+    //    Supports passwordless TPM2 & YubiKey (FIDO2) hardware token unlock (`systemd-cryptenroll`)!
     if matches!(enc_type.as_str(), "luks" | "luks2" | "crypto_luks") {
         let Some(cs) = find_binary("cryptsetup") else {
             return json!({
@@ -161,6 +214,67 @@ fn unlock_encrypted_inner(
                 "message": "cryptsetup is not installed. Install `cryptsetup` to unlock LUKS/LUKS2."
             });
         };
+
+        // 1a. Hardware Token Unlock (TPM2 / FIDO2 / --token-only)
+        if let Some(tmode) = token_mode.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+            let mut unlocked = false;
+            let mut token_err = String::new();
+            let sd_crypt = Path::new("/usr/lib/systemd/systemd-cryptsetup")
+                .is_file()
+                .then(|| "/usr/lib/systemd/systemd-cryptsetup".to_string())
+                .or_else(|| {
+                    Path::new("/lib/systemd/systemd-cryptsetup")
+                        .is_file()
+                        .then(|| "/lib/systemd/systemd-cryptsetup".to_string())
+                });
+
+            if matches!(tmode.as_str(), "tpm2" | "fido2") {
+                if let Some(sd) = sd_crypt {
+                    let mut opts = if tmode == "tpm2" {
+                        "tpm2-device=auto".to_string()
+                    } else {
+                        "fido2-device=auto".to_string()
+                    };
+                    if force_ro {
+                        opts.push_str(",readonly");
+                    }
+                    match Command::new(sd)
+                        .args(["attach", &mapper_name, &device_node, "none", &opts])
+                        .output()
+                    {
+                        Ok(o) if o.status.success() => unlocked = true,
+                        Ok(o) => token_err = String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                        Err(e) => token_err = e.to_string(),
+                    }
+                }
+            }
+            if !unlocked {
+                let mut args = vec!["open", "--type", "luks", "--token-only"];
+                if force_ro {
+                    args.push("--readonly");
+                }
+                args.extend([device_node.as_str(), mapper_name.as_str()]);
+                match Command::new(&cs).args(&args).output() {
+                    Ok(o) if o.status.success() => unlocked = true,
+                    Ok(o) => {
+                        let e2 = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                        if !e2.is_empty() {
+                            token_err = e2;
+                        }
+                    }
+                    Err(e) => token_err = e.to_string(),
+                }
+            }
+            if !unlocked {
+                return json!({
+                    "success": false,
+                    "message": format!("LUKS2 hardware token ({}) unlock failed: {}", tmode, token_err)
+                });
+            }
+            let engine_lbl = format!("LUKS2 ({} Hardware Token)", tmode.to_uppercase());
+            return mount_unlocked_mapper(&mapper_name, &mount_str, force_ro, &engine_lbl);
+        }
+
         let mut args = vec!["open", "--type", "luks"];
         if force_ro {
             args.push("--readonly");
@@ -496,4 +610,17 @@ fn mount_unlocked_mapper(mapper_name: &str, mount_point: &str, readonly: bool, e
         "engine": engine,
         "message": format!("SUKSES: Unlocked via {} and mounted at {}", engine, mount_point)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_luks2_token_types() {
+        let sample = r#"{"tokens":{"0":{"type":"systemd-tpm2","keyslots":["1"]},"1":{"type":"systemd-fido2","keyslots":["2"]}}}"#;
+        let toks = parse_luks2_token_types(sample);
+        assert!(toks.contains(&"systemd-tpm2".to_string()));
+        assert!(toks.contains(&"systemd-fido2".to_string()));
+    }
 }

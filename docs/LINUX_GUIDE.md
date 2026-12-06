@@ -59,6 +59,77 @@ unimount web --print-url
 
 ---
 
+## Linux-Exclusive Features (Phases E–J)
+
+UniMount Linux Native includes **27 Linux-exclusive capabilities** tailored for multi-boot power users, forensics investigators, gamers, and homelab/sysadmin workflows — available across the Tauri v2 GUI, Embedded Web UI (`/ui/`), interactive keyboard TUI (`unimount tui`), and CLI (`unimount`):
+
+### 1. Multi-Boot Rescue, Storage & Safe `/etc/fstab` (Phase E)
+- **1-Click OS Rescue & Chroot Mount:** `sudo unimount rescue <partition> [--no-chroot | --cleanup]` — automatically reads the target distro's `/etc/fstab`, mounts root + `/boot` + `/boot/efi`, bind-mounts `/dev`, `/dev/pts`, `/proc`, `/sys`, `/run`, and `/sys/firmware/efi/efivars`, drops into an interactive rescue shell, and cleanly reverse-unmounts on exit.
+- **LVM2 Auto-Activation & Discovery:** `unimount lvm list` and `sudo unimount lvm activate [vg_name]` (`vgchange -ay`).
+- **Btrfs Subvolumes, Snapper & Timeshift Time-Travel:** `unimount btrfs list <part>`, `unimount btrfs mount <part> <subvol> --ro`, `unimount btrfs clone <part> <snapshot> <new_name>` — parses Snapper `info.xml` and Timeshift layouts.
+- **Safe `/etc/fstab` Generator & Rollback:** `sudo unimount fstab sync [--dry-run] [--lazy]` and `sudo unimount fstab rollback` — injects `nofail,x-systemd.device-timeout=5s` (plus optional `x-systemd.automount,x-systemd.idle-timeout=60`), validates with `findmnt --verify --tab-file` BEFORE modifying `/etc/fstab`, and keeps `/etc/fstab.unimount.bak`.
+- **Cross-Partition Linux Hibernate (`swsusp`) Guard:** Automatically scans inactive swap partitions for `S1SUSPEND`/`S2SUSPEND`/`ULSUSPEND` signatures and blocks unsafe R/W mounts of sibling hibernated Linux OS partitions.
+
+### 2. Desktop, Gaming, Hardware & Security (Phase F)
+- **ID-Mapped Mounts (Kernel 5.12+ — No `chown`):** Per-partition `idmap_current_user` toggle applies `X-mount.idmap=b:0:<uid>:1` so foreign Linux drives open seamlessly as your current desktop user without altering on-disk ownership.
+- **SELinux Context Support:** Per-partition `selinux_container_context` toggle injects `context="system_u:object_r:container_file_t:s0"` on Enforcing Fedora/RHEL hosts.
+- **Steam & Proton NTFS Game Library Guard:** `unimount gaming steam-ntfs <part>` — applies `uid`/`gid`/`exec` mount options and safely symlinks `steamapps/compatdata` to `~/.local/share/Steam/steamapps/compatdata` to prevent Proton Wine prefix crashes on NTFS.
+- **Flatpak Permission Bridge:** `unimount flatpak-bridge <mount_point> [--app <app_id>]` (`flatpak override --user --filesystem=<mp>`).
+- **Safe SSD TRIM:** `unimount fstrim <part>` (`fstrim -v` only on RW, non-write-blocked SSD mounts).
+- **USB 2.0 Bottleneck Detector:** Automatically inspects `/sys/block/*/device` USB link speed and warns when high-speed drives are plugged into a 480 Mbps USB 2.0 port.
+- **LUKS2 Hardware Token Unlock (TPM2 & FIDO2/YubiKey):** Auto-detects enrolled `systemd-tpm2` and `systemd-fido2` tokens (`unimount unlock <part> --tpm2 | --fido2 | --token-only`).
+
+### 3. Advanced Filesystems, Containers & Specialized Images (Phase G)
+- **OpenZFS Native Encryption & Boot Environment Inspector:** `unimount zfs list` and `unimount zfs unlock <dataset> [--ro]` (`zfs load-key` via stdin + zeroize, parent-before-child `canmount=noauto` mounting).
+- **Docker / Podman OCI Container Layer Inspector (Strict R/O):** `unimount oci list` and `unimount oci mount <layer_or_tarball>` — inspects `/var/lib/docker/overlay2`, `/var/lib/containers/storage/overlay`, or OCI/Docker `.tar` archives strictly Read-Only.
+- **Android Sparse Image (`.simg`) & Live ISO / SquashFS RAM-Overlay:** Automatic `0xED26FF3A` magic detection (`simg2img`) plus `unimount image mount <file.iso|squashfs> --ram-overlay` stacking read-only `lowerdir` with a volatile `tmpfs` `upperdir`/`workdir` via kernel `overlayfs`.
+
+### 4. Forensics & Disaster Recovery (Phase H)
+- **Chain-of-Custody Streaming Dual Hasher (BLAKE3 + SHA-256):** `unimount hash <device_or_file> [--save-report] [--allow-unlocked]` — pure-Rust streaming `SHA-256` + `BLAKE3` with kernel `BLKROGET == 1` write-blocker enforcement and atomic JSON report output.
+- **Forensic `mdadm` Software RAID R/O Reassembler:** `unimount raid list`, `sudo unimount raid assemble-ro`, `sudo unimount raid stop <md_dev>`.
+- **Bad-Sector Drive Cloning (`ddrescue`):** `unimount clone <part> <output.img> [--auto-mount-ro]` and `unimount clone-jobs`.
+- **Real-Time Kernel `/dev/kmsg` Panic Watcher:** `unimount alerts` — continuously monitors `/dev/kmsg` for `I/O error`, `EXT4-fs error`, `BTRFS error`, `XFS corruption`, and USB disconnects, surfacing instant banners in the GUI/Web UI/TUI/Waybar.
+
+### 5. Homelab, Remote Storage & Virtualization (Phase I)
+- **Unified Remote Storage (`SSHFS`, `NBD`, `iSCSI`, `Ceph RBD`):**
+  - `unimount remote list` / `unimount remote sshfs user@host:/path [--key ~/.ssh/id_ed25519] [--ro]`
+  - `unimount remote nbd <host> [--port 10809] [--export <name>] [--ro]` / `unimount remote unmount <id>`
+  - `unimount iscsi discover <portal>` / `login <portal> <iqn>` / `logout <iqn>`
+  - `unimount rbd map <pool/image> [--ro]` / `unimount rbd unmap <dev_or_spec>`
+- **1-Click QEMU/KVM `virtiofs` Bridge:** `unimount virtiofs start <part> [--tag <name>]` / `list` / `stop <tag>` — spawns `virtiofsd` over a `0660` Unix socket and prints copy-ready QEMU CLI args and libvirt XML snippets.
+
+### 6. Linux Power-User UX: TUI, Waybar, Starship & Hotplug Notifier (Phase J)
+- **Interactive Keyboard TUI (SSH / TTY / Hyprland / i3):**
+  ```bash
+  unimount tui
+  ```
+- **Waybar / Hyprland / Sway Custom Module (`~/.config/waybar/config`):**
+  ```json
+  "custom/unimount": {
+    "exec": "unimount status --waybar",
+    "return-type": "json",
+    "interval": 5,
+    "on-click": "unimount web"
+  }
+  ```
+- **Sub-2ms Starship / Powerlevel10k / tmux Prompt Indicator:**
+  Reads `/run/unimount/prompt.state` directly from tmpfs RAM in `< 2 ms` (zero daemon roundtrip):
+  ```toml
+  # ~/.config/starship.toml
+  [custom.unimount]
+  command = "unimount prompt"
+  when = "test -f /run/unimount/prompt.state"
+  style = "bold cyan"
+  ```
+  For tmux status-right: `#(unimount prompt --format tmux)`
+- **Interactive Desktop Hotplug Notifier (Hyprland / Sway / i3 / XFCE):**
+  ```bash
+  unimount notify-watch
+  ```
+  Watches `udevadm monitor` for USB/external partitions and fires interactive `notify-send` action buttons (`Mount R/W`, `Mount R/O`, `Write-Block`).
+
+---
+
 ## Building From Source
 
 ```bash

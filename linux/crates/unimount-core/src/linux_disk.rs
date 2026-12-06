@@ -524,6 +524,38 @@ fn parse_smartctl_text_fallback(stdout: &str) -> (Option<i32>, Option<String>) {
     (temp_c, health)
 }
 
+/// Walk `/sys/block/<disk>/device` ancestor chain looking for a USB bus `speed` file (Mbps).
+/// Flags `usb_bottleneck = true` if an external SSD/non-rotational (or >64 GB) drive is negotiated
+/// at USB 2.0 (`<= 480` Mbps) due to a bad cable or USB 2.0 port!
+fn detect_usb_speed_for_disk(parent_disk: &str, size_bytes: u64) -> (Option<u32>, bool) {
+    if parent_disk.is_empty() {
+        return (None, false);
+    }
+    let dev_link = PathBuf::from("/sys/block").join(parent_disk).join("device");
+    let Ok(mut cur) = fs::canonicalize(&dev_link) else {
+        return (None, false);
+    };
+    let is_ssd = fs::read_to_string(format!("/sys/block/{}/queue/rotational", parent_disk))
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false);
+
+    for _ in 0..8 {
+        let speed_path = cur.join("speed");
+        if speed_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&speed_path) {
+                if let Ok(mbps) = raw.trim().parse::<u32>() {
+                    let bottleneck = mbps <= 480 && (is_ssd || size_bytes >= 64 * 1024 * 1024 * 1024);
+                    return (Some(mbps), bottleneck);
+                }
+            }
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    (None, false)
+}
+
 fn query_smart_for_disk(parent_disk: &str) -> (Option<i32>, Option<String>) {
     if parent_disk.is_empty() {
         return (None, None);
@@ -907,6 +939,12 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
 
         let is_sys = is_host_os || is_system_partition(gpt_kind, &content_type, &gpt_name, &fs_label);
         let (smart_temp_c, smart_health) = query_smart_for_disk(&parent_disk);
+        let (usb_speed_mbps, usb_bottleneck) = detect_usb_speed_for_disk(&parent_disk, size_bytes);
+        let luks_tokens = if encrypted && matches!(filesystem.as_str(), "luks" | "luks2") {
+            crate::crypto::detect_luks2_tokens(&device_node)
+        } else {
+            Vec::new()
+        };
 
         let vol_guid_path = if dev.partuuid.is_some() {
             format!("/dev/disk/by-partuuid/{}", dev.partuuid.as_deref().unwrap_or(""))
@@ -938,6 +976,9 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
             engine_label,
             smart_temp_c,
             smart_health,
+            usb_speed_mbps,
+            usb_bottleneck,
+            luks_tokens,
             is_system_partition: is_sys,
             is_host_os_drive: is_host_os,
             apple_ro_trap: false,
