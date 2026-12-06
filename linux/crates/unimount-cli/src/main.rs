@@ -172,7 +172,10 @@ COMMANDS:
                                          Btrfs subvolumes & Snapper/Timeshift Time-Travel
   fstab <sync [--dry-run] [--lazy] | rollback>
                                          Safe /etc/fstab sync (`findmnt --verify` + nofail)
-  image mount <file> [--rw|--ro|--overlay|--cow]
+  zfs <ls | unlock <dataset> [--ro] [--stdin]>
+                                         ZFS Native Encryption & Boot Environment Inspector
+  oci <ls | mount <layer_id|image.tar>>  Docker / Podman / OCI Layer Inspector (R/O)
+  image mount <file> [--rw|--ro|--overlay|--cow|--ram-overlay]
   image unmount | detach <id|mp|name> [--discard|--commit]
   image inspect <file>                   Inspect 64KB+512B magic signature & disk metadata
   image convert <file> --to <fmt> [-o <out>]
@@ -648,6 +651,8 @@ fn main() {
         "lvm" => handle_lvm_cmd(&opts, rest),
         "btrfs" => handle_btrfs_cmd(&opts, rest),
         "fstab" => handle_fstab_cmd(&opts, rest),
+        "zfs" => handle_zfs_cmd(&opts, rest),
+        "oci" => handle_oci_cmd(&opts, rest),
         "image" => handle_image_cmd(&opts, rest),
         "bench" | "benchmark" => {
             let Some(id) = rest.first() else {
@@ -777,6 +782,10 @@ fn handle_image_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
                 eprintln!("Usage: unimount image mount <file> [--rw|--ro|--overlay|--cow]");
                 return EXIT_INVALID_ARGS;
             };
+            if tail.iter().any(|a| a == "--ram-overlay") {
+                let res = call_api("mount_image_ram_overlay", json!({ "file_path": file }));
+                return print_result(opts, &res);
+            }
             if tail.iter().any(|a| a == "--overlay" || a == "--cow") {
                 let res = call_api("mount_image_overlay", json!({ "file_path": file }));
                 return print_result(opts, &res);
@@ -1193,6 +1202,63 @@ fn handle_fstab_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
         }
         _ => {
             eprintln!("Usage: unimount fstab <sync [--dry-run] [--lazy] | rollback>");
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_zfs_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("zfs_datasets", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
+        "unlock" | "mount" => {
+            let Some(ds) = rest.get(1) else {
+                eprintln!("Usage: unimount zfs unlock <dataset> [--ro] [--stdin]");
+                return EXIT_INVALID_ARGS;
+            };
+            let mode = if rest.iter().any(|a| a == "--ro") { "ro" } else { "rw" };
+            let mut pw = if rest.iter().any(|a| a == "--stdin") {
+                let mut b = String::new();
+                let _ = io::stdin().read_to_string(&mut b);
+                b.trim_end_matches(&['\r', '\n'][..]).to_string()
+            } else if io::stdin().is_terminal() {
+                rpassword::prompt_password("ZFS Passphrase (Enter if unencrypted): ").unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let res = call_api("zfs_unlock_mount", json!({ "dataset": ds, "password": pw, "mode": mode }));
+            zeroize_string(&mut pw);
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Usage: unimount zfs <ls | unlock <dataset> [--ro] [--stdin]>");
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_oci_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("oci_list", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
+        "mount" => {
+            let Some(target) = rest.get(1) else {
+                eprintln!("Usage: unimount oci mount <layer_id | image.tar>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_api("oci_mount", json!({ "target": target }));
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Usage: unimount oci <ls | mount <layer_id|image.tar>>");
             EXIT_INVALID_ARGS
         }
     }

@@ -76,6 +76,8 @@ pub fn is_readonly_action(action: &str) -> bool {
             | "list_rescue"
             | "lvm_list"
             | "btrfs_list"
+            | "zfs_datasets"
+            | "oci_list"
     )
 }
 
@@ -183,6 +185,28 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "mount_image_overlay" => {
             let file_path = payload["file_path"].as_str().unwrap_or("");
             mount_image_overlay(file_path)
+        }
+        "mount_image_ram_overlay" => {
+            let file_path = payload["file_path"].as_str().unwrap_or("");
+            crate::images::mount_image_ram_overlay(file_path)
+        }
+        "zfs_datasets" => crate::zfs::list_zfs_datasets(),
+        "zfs_unlock_mount" => {
+            let ds = payload["dataset"].as_str().unwrap_or("");
+            let pw = payload["password"].as_str().unwrap_or("").to_string();
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::zfs::unlock_and_mount_zfs_hierarchy(ds, pw, ro)
+        }
+        "oci_list" => json!({
+            "success": true,
+            "layers": crate::containers::list_container_overlays()
+        }),
+        "oci_mount" => {
+            let target = payload["target"].as_str().unwrap_or("");
+            crate::containers::mount_container_target(target)
         }
         "unmount_image" => {
             let id = payload["id"].as_str().unwrap_or("");

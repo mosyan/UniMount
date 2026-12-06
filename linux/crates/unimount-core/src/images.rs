@@ -386,6 +386,55 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
         return json!({ "success": false, "message": format!("{} failed mounting {}", tool_name, file_name) });
     }
 
+    // 4a. Android Sparse Image (`system.img` / `vendor.img` — EROFS/F2FS/EXT4) via `simg2img`
+    if fmt == "android_sparse" && is_root() {
+        let Some(simg2img) = find_binary("simg2img") else {
+            return json!({
+                "success": false,
+                "missing_engine": true,
+                "message": "Install `simg2img` (`android-sdk-libsparse-utils` / `android-tools`) to mount Android sparse images."
+            });
+        };
+        let stage_dir = staging_base_dir("staging").join(&id);
+        let _ = fs::create_dir_all(&stage_dir);
+        let raw_img = stage_dir.join("android_raw.img");
+        if Command::new(simg2img)
+            .args([file_path, &raw_img.to_string_lossy()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            if let Ok(o) = Command::new("losetup")
+                .args(["--find", "--show", "--read-only", &raw_img.to_string_lossy()])
+                .output()
+            {
+                if o.status.success() {
+                    let loop_dev = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if let Ok((mp, subs)) = mount_block_or_partitions(&loop_dev, &mount_dir, true) {
+                        return register_mounted_image(MountedImage {
+                            id,
+                            file_path: file_path.to_string(),
+                            file_name,
+                            format: fmt.to_string(),
+                            engine: "simg2img+losetup".to_string(),
+                            mount_point: mp,
+                            dev_node: Some(loop_dev),
+                            staging_dir: Some(stage_dir.to_string_lossy().to_string()),
+                            pid: None,
+                            mode: "ro".to_string(),
+                            overlay: false,
+                            overlay_path: None,
+                            sub_mounts: subs,
+                            mounted_at: Utc::now().to_rfc3339(),
+                        });
+                    }
+                    let _ = Command::new("losetup").args(["-d", &loop_dev]).status();
+                }
+            }
+        }
+        let _ = safe_remove_managed_dir(&stage_dir);
+    }
+
     // 4b. Specialized formats: Apple DMG (`dmg2img`), Windows WIM (`wimlib-imagex`),
     //     Optical BIN/MDF/NRG/CDI (`iat`), MAME CHD (`chdman`) -> stage/convert & mount
     if fmt == "wim" {
@@ -595,6 +644,140 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
     })
 }
 
+/// Live ISO & SquashFS RAM-Overlay Mounter (`overlayfs` backed by `tmpfs` in RAM).
+/// Mounts the source `.iso` / `.squashfs` / `.erofs` / `.img` strictly Read-Only as `lowerdir`
+/// and overlays a writable `tmpfs` (`upperdir` + `workdir`) in RAM so users can edit configs
+/// or test packages inside a live image without ever modifying or repacking the original file!
+pub fn mount_image_ram_overlay(file_path: &str) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required for Live ISO/SquashFS RAM-Overlay (`overlayfs` + `tmpfs`)."
+        });
+    }
+    let path = Path::new(file_path);
+    if !path.is_file() {
+        return json!({ "success": false, "message": format!("Image file not found: {}", file_path) });
+    }
+    if !kernel_fs_available("overlay") {
+        return json!({ "success": false, "missing_engine": true, "message": "Kernel `overlay` filesystem module not available." });
+    }
+
+    let magic = detect_image_magic(path);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image")
+        .to_string();
+    let stem = sanitize_volume_name(
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image"),
+    );
+    let id = format!("ramov_{}_{}", stem, rand::random::<u16>());
+    let stage = staging_base_dir("overlays").join(&id);
+    let lower_dir = stage.join("lower");
+    let ram_dir = stage.join("ram");
+    let mount_dir = crate::linux_disk::default_mount_base().join(format!("{}_RAM_Overlay", stem));
+
+    if let Err(e) = fs::create_dir_all(&lower_dir)
+        .and_then(|_| fs::create_dir_all(&ram_dir))
+        .and_then(|_| fs::create_dir_all(&mount_dir))
+    {
+        return json!({ "success": false, "message": e.to_string() });
+    }
+
+    let Some(losetup) = find_binary("losetup") else {
+        let _ = safe_remove_managed_dir(&stage);
+        return json!({ "success": false, "missing_engine": true, "message": "`losetup` not installed." });
+    };
+    let Ok(lo_out) = Command::new(&losetup)
+        .args(["--find", "--show", "--read-only", file_path])
+        .output()
+    else {
+        let _ = safe_remove_managed_dir(&stage);
+        return json!({ "success": false, "message": "Failed invoking losetup." });
+    };
+    if !lo_out.status.success() {
+        let _ = safe_remove_managed_dir(&stage);
+        return json!({ "success": false, "message": format!("losetup failed: {}", String::from_utf8_lossy(&lo_out.stderr).trim()) });
+    }
+    let loop_dev = String::from_utf8_lossy(&lo_out.stdout).trim().to_string();
+    let lower_str = lower_dir.to_string_lossy().to_string();
+    let ram_str = ram_dir.to_string_lossy().to_string();
+    let mp_str = mount_dir.to_string_lossy().to_string();
+
+    if !try_mount_single_block_dev(&loop_dev, &lower_dir, true) {
+        let _ = Command::new(&losetup).args(["-d", &loop_dev]).status();
+        let _ = safe_remove_managed_dir(&stage);
+        return json!({ "success": false, "message": format!("Failed mounting {} read-only as overlay lowerdir.", file_name) });
+    }
+
+    if !Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=25%", "tmpfs", &ram_str])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        let _ = Command::new("umount").arg(&lower_str).status();
+        let _ = Command::new(&losetup).args(["-d", &loop_dev]).status();
+        let _ = safe_remove_managed_dir(&stage);
+        return json!({ "success": false, "message": "Failed mounting tmpfs RAM layer." });
+    }
+    let upper_dir = ram_dir.join("upper");
+    let work_dir = ram_dir.join("work");
+    let _ = fs::create_dir_all(&upper_dir);
+    let _ = fs::create_dir_all(&work_dir);
+
+    let ov_opts = format!(
+        "lowerdir={},upperdir={},workdir={}",
+        lower_str,
+        upper_dir.to_string_lossy(),
+        work_dir.to_string_lossy()
+    );
+    match Command::new("mount")
+        .args(["-t", "overlay", "overlay", "-o", &ov_opts, &mp_str])
+        .output()
+    {
+        Ok(o) if o.status.success() => register_mounted_image(MountedImage {
+            id,
+            file_path: file_path.to_string(),
+            file_name,
+            format: magic.format,
+            engine: "overlayfs+tmpfs".to_string(),
+            mount_point: mp_str,
+            dev_node: Some(loop_dev),
+            staging_dir: Some(stage.to_string_lossy().to_string()),
+            pid: None,
+            mode: "rw (ram-overlay)".to_string(),
+            overlay: true,
+            overlay_path: None,
+            sub_mounts: vec![ram_str, lower_str],
+            mounted_at: Utc::now().to_rfc3339(),
+        }),
+        Ok(o) => {
+            let _ = Command::new("umount").arg(&ram_str).status();
+            let _ = Command::new("umount").arg(&lower_str).status();
+            let _ = Command::new(&losetup).args(["-d", &loop_dev]).status();
+            let _ = safe_remove_managed_dir(&stage);
+            let _ = fs::remove_dir(&mount_dir);
+            json!({
+                "success": false,
+                "message": format!("overlayfs mount failed: {}", String::from_utf8_lossy(&o.stderr).trim())
+            })
+        }
+        Err(e) => {
+            let _ = Command::new("umount").arg(&ram_str).status();
+            let _ = Command::new("umount").arg(&lower_str).status();
+            let _ = Command::new(&losetup).args(["-d", &loop_dev]).status();
+            let _ = safe_remove_managed_dir(&stage);
+            let _ = fs::remove_dir(&mount_dir);
+            json!({ "success": false, "message": e.to_string() })
+        }
+    }
+}
+
 /// Mount any disk image with a temporary Copy-on-Write (`qcow2` backing) overlay via `qemu-nbd`!
 /// Keeps the original backing image 100% untouched until user explicitly chooses `commit` or `discard`.
 pub fn mount_image_overlay(file_path: &str) -> Value {
@@ -756,7 +939,7 @@ pub fn unmount_image(target: &str, overlay_action: Option<&str>) -> Value {
         ok || !is_path_mounted(mp)
     };
 
-    if item.engine == "dislocker" {
+    if item.engine == "dislocker" || item.engine == "overlayfs+tmpfs" {
         if is_path_mounted(&item.mount_point) && !unmount_one(&item.mount_point) {
             busy_mps.push(item.mount_point.clone());
         }

@@ -7,6 +7,7 @@
 
 pub mod benchmark;
 pub mod config;
+pub mod containers;
 pub mod crypto;
 pub mod diagnostics;
 pub mod dispatcher;
@@ -26,6 +27,7 @@ pub mod rescue;
 pub mod security;
 pub mod storage_linux;
 pub mod superblock;
+pub mod zfs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const API_HOST: &str = "127.0.0.1";

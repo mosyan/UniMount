@@ -67,6 +67,11 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
         return magic("appimage", "Linux Type-2 AppImage (ELF + SquashFS)");
     }
 
+    // 0b. Android Sparse Image (`0xED26FF3A` little-endian `[0x3A, 0xFF, 0x26, 0xED]` at offset 0)
+    if slice_eq(&head, 0, b"\x3A\xFF\x26\xED") {
+        return magic("android_sparse", "Android Sparse Disk Image (system.img / vendor.img)");
+    }
+
     // 1. VM & Virtual Disk Images
     if slice_eq(&head, 0, b"QFI\xFB") {
         return magic("qcow2", "QEMU Copy-On-Write v2/v3 (QFI\\xfb)");
