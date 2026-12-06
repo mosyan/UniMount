@@ -275,7 +275,11 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         }
         "remote_attach_nbd" => {
             let host = payload["host"].as_str().unwrap_or("");
-            let port = payload["port"].as_u64().unwrap_or(10809) as u16;
+            let port_u64 = payload["port"].as_u64().unwrap_or(10809);
+            if port_u64 == 0 || port_u64 > 65535 {
+                return json!({ "success": false, "message": "Invalid NBD port (must be 1..65535)." });
+            }
+            let port = port_u64 as u16;
             let export = payload["export_name"].as_str();
             let ro = payload["mode"]
                 .as_str()
@@ -470,14 +474,18 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 if uid >= 1000 && !user.is_empty() {
                     if let Some(runuser) = find_binary("runuser") {
                         if let Some(xdg) = find_binary("xdg-open") {
-                            let _ = Command::new(runuser).args(["-u", &user, "--", &xdg, mp]).spawn();
+                            if let Ok(mut child) = Command::new(runuser).args(["-u", &user, "--", &xdg, mp]).spawn() {
+                                std::thread::spawn(move || { let _ = child.wait(); });
+                            }
                             return json!({ "success": true, "message": format!("Opened {} as {} in File Manager.", mp, user) });
                         }
                     }
                 }
             }
             if let Some(xdg) = find_binary("xdg-open") {
-                let _ = Command::new(xdg).arg(mp).spawn();
+                if let Ok(mut child) = Command::new(xdg).arg(mp).spawn() {
+                    std::thread::spawn(move || { let _ = child.wait(); });
+                }
                 json!({ "success": true, "message": format!("Opened {} in File Manager.", mp) })
             } else {
                 json!({ "success": false, "message": "xdg-open not found." })
@@ -517,15 +525,46 @@ fn handle_save_rule(payload: &Value) -> Value {
     let cfg = load_config();
     let rule_val = &payload["rule"];
     if cfg.global_settings.mount_profile == "forensic"
-        && rule_val["mount_mode"].as_str() == Some("rw")
+        && (rule_val["mount_mode"].as_str() == Some("rw")
+            || rule_val["write_blocker"].as_bool() == Some(false))
     {
         return json!({
             "success": false,
             "write_blocked": true,
-            "message": "Forensic Mode active: Cannot set default mount mode to R/W."
+            "message": "Forensic Mode active: Cannot set mount mode to R/W or disable Write-Blocker."
         });
     }
 
+    // Validate symlink_path upfront so invalid paths return an explicit error instead of being silently dropped
+    let mut validated_symlink: Option<String> = None;
+    if let Some(v) = rule_val["symlink_path"].as_str() {
+        let expanded = expand_user_path(v);
+        if let Err(e) = validate_symlink_pin_path(v, &expanded) {
+            return json!({ "success": false, "message": e });
+        }
+        validated_symlink = Some(v.trim().to_string());
+    }
+
+    // Route write_blocker transitions through toggle_write_blocker() so kernel BLKROSET is enforced live
+    if let Some(wb_req) = rule_val["write_blocker"].as_bool() {
+        let prev_wb = resolved_part
+            .as_ref()
+            .map(|p| p.rule.write_blocker)
+            .unwrap_or_else(|| {
+                cfg.partition_rules
+                    .get(&uuid)
+                    .map(|r| r.write_blocker)
+                    .unwrap_or(false)
+            });
+        if wb_req != prev_wb && resolved_part.is_some() {
+            let wb_res = toggle_write_blocker(&uuid, wb_req);
+            if wb_res["success"].as_bool() != Some(true) {
+                return wb_res;
+            }
+        }
+    }
+
+    let old_rule_opt = resolved_part.as_ref().map(|p| p.rule.clone());
     let res = update_config(|c| {
         let fs_hint = rule_val["filesystem"].as_str().unwrap_or("");
         let entry = c
@@ -599,21 +638,34 @@ fn handle_save_rule(payload: &Value) -> Value {
         }
         if let Some(v) = rule_val["write_blocker"].as_bool() {
             entry.write_blocker = v;
-        }
-        if let Some(v) = rule_val["symlink_path"].as_str() {
-            let expanded = expand_user_path(v);
-            if validate_symlink_pin_path(v, &expanded).is_ok() {
-                entry.symlink_path = v.trim().to_string();
+            if v {
+                entry.mount_mode = "ro".to_string();
             }
+        }
+        if let Some(ref sym) = validated_symlink {
+            entry.symlink_path = sym.clone();
         }
         if let Some(v) = rule_val["notes"].as_str() {
             entry.notes = v.to_string();
         }
+        entry.clone()
     });
 
     invalidate_partition_cache();
     match res {
-        Ok(()) => json!({ "success": true, "message": format!("SUKSES: Partition rule saved for {}.", uuid) }),
+        Ok(new_rule) => {
+            if validated_symlink.is_some() {
+                if let Some(old_r) = old_rule_opt {
+                    remove_symlink_pin(&old_r);
+                }
+                if let Some(ref part) = resolved_part {
+                    if part.mounted && !part.mount_point.is_empty() && !new_rule.symlink_path.is_empty() {
+                        apply_symlink_pin(&new_rule, &part.mount_point);
+                    }
+                }
+            }
+            json!({ "success": true, "message": format!("SUKSES: Partition rule saved for {}.", uuid) })
+        }
         Err(e) => json!({ "success": false, "message": e }),
     }
 }

@@ -209,7 +209,9 @@ pub fn mount_os_rescue(id: &str) -> Value {
         });
     }
 
-    let Some(part) = resolve_partition(id) else {
+    let Some(part) = resolve_partition(id)
+        .or_else(|| crate::linux_disk::inspect_explicit_block_partition(id))
+    else {
         return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
     };
 
@@ -442,7 +444,9 @@ pub fn mount_os_rescue(id: &str) -> Value {
 /// Launch a desktop terminal window directly inside `unimount rescue <id>` (root chroot),
 /// which automatically tears down all bind-mounts when the user exits or closes the terminal!
 pub fn launch_rescue_terminal(id: &str) -> Value {
-    let Some(part) = resolve_partition(id) else {
+    let Some(part) = resolve_partition(id)
+        .or_else(|| crate::linux_disk::inspect_explicit_block_partition(id))
+    else {
         return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
     };
     if part.is_host_os_drive {
@@ -502,20 +506,56 @@ pub fn launch_rescue_terminal(id: &str) -> Value {
     inner_args.push(part.gpt_uuid.clone());
 
     let spawned = if is_root() {
-        let (uid, _, user, _) = crate::security::resolve_desktop_user();
+        let (uid, _, user, home_dir) = crate::security::resolve_desktop_user();
+        let xdg_runtime = format!("/run/user/{}", uid);
+        let wayland_sock = PathBuf::from(&xdg_runtime).join("wayland-0");
+        let dbus_sock = PathBuf::from(&xdg_runtime).join("bus");
+        let has_x11 = Path::new("/tmp/.X11-unix/X0").exists();
+        let has_env_display =
+            std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+
+        if uid >= 1000 && !user.is_empty() && !has_env_display && !wayland_sock.exists() && !has_x11 {
+            return json!({
+                "success": true,
+                "delegated_to_client": true,
+                "terminal": term_bin,
+                "partition_id": part.gpt_uuid,
+                "message": format!(
+                    "Delegated rescue terminal launch to desktop session (or run `sudo unimount rescue {}`).",
+                    part.device_node
+                )
+            });
+        }
+
         if uid >= 1000 && !user.is_empty() {
             if let Some(runuser) = find_binary("runuser") {
                 let mut cmd = Command::new(runuser);
                 cmd.arg("-u").arg(&user).arg("--");
-                // Inherit desktop DISPLAY / WAYLAND_DISPLAY / XAUTHORITY if present
-                for k in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+                cmd.env("HOME", &home_dir)
+                    .env("USER", &user)
+                    .env("XDG_RUNTIME_DIR", &xdg_runtime);
+                for k in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] {
                     if let Ok(v) = std::env::var(k) {
                         cmd.env(k, v);
                     }
                 }
-                if std::env::var("DISPLAY").is_err() && std::env::var("WAYLAND_DISPLAY").is_err() {
+                if std::env::var_os("WAYLAND_DISPLAY").is_none() && wayland_sock.exists() {
+                    cmd.env("WAYLAND_DISPLAY", "wayland-0");
+                }
+                if std::env::var_os("DISPLAY").is_none() && has_x11 {
                     cmd.env("DISPLAY", ":0");
-                    cmd.env("XDG_RUNTIME_DIR", format!("/run/user/{}", uid));
+                }
+                if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && dbus_sock.exists() {
+                    cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", xdg_runtime));
+                }
+                if std::env::var_os("XAUTHORITY").is_none() {
+                    let user_xauth = home_dir.join(".Xauthority");
+                    let gdm_xauth = PathBuf::from(&xdg_runtime).join("gdm/Xauthority");
+                    if user_xauth.is_file() {
+                        cmd.env("XAUTHORITY", user_xauth);
+                    } else if gdm_xauth.is_file() {
+                        cmd.env("XAUTHORITY", gdm_xauth);
+                    }
                 }
                 cmd.arg(&term_bin)
                     .args(&inner_args)
@@ -549,7 +589,10 @@ pub fn launch_rescue_terminal(id: &str) -> Value {
     };
 
     match spawned {
-        Ok(_) => {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
             log("INFO", &format!("[RESCUE] Launched root chroot terminal ({}) for {}", term_bin, part.resolved_name));
             json!({
                 "success": true,

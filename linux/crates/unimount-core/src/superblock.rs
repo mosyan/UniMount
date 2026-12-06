@@ -243,7 +243,7 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         });
     }
     if buf0.len() >= 62 && (&buf0[54..62] == b"FAT16   " || &buf0[54..62] == b"FAT12   ") {
-        let fs_tag = if &buf0[54..62] == b"FAT16   " { "fat16" } else { "fat32" };
+        let fs_tag = if &buf0[54..62] == b"FAT16   " { "fat16" } else { "fat12" };
         let label = cstr_from_slice(&buf0[43..54]);
         return Some(SuperblockInfo {
             fs: fs_tag.to_string(),
@@ -313,14 +313,15 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         }
     }
 
-    // 14. OpenZFS Uberblock (0x00bab10c magic in vdev label 0 at 128 KB .. 132 KB)
+    // 14. OpenZFS Uberblock (0x00bab10c magic across vdev label 0 slots at 128 KB .. 256 KB)
     if reader.seek(SeekFrom::Start(131_072)).is_ok() {
-        let mut buf_zfs = vec![0u8; 4096];
+        let mut buf_zfs = vec![0u8; 131_072];
         if let Some(nz) = read_some(reader, &mut buf_zfs) {
             buf_zfs.truncate(nz);
-            if buf_zfs.len() >= 8 {
-                let le = u64::from_le_bytes(buf_zfs[0..8].try_into().unwrap_or([0; 8]));
-                let be = u64::from_be_bytes(buf_zfs[0..8].try_into().unwrap_or([0; 8]));
+            let mut off = 0usize;
+            while off + 8 <= buf_zfs.len() {
+                let le = u64::from_le_bytes(buf_zfs[off..off + 8].try_into().unwrap_or([0; 8]));
+                let be = u64::from_be_bytes(buf_zfs[off..off + 8].try_into().unwrap_or([0; 8]));
                 if le == 0x0000_0000_00ba_b10c || be == 0x0000_0000_00ba_b10c {
                     return Some(SuperblockInfo {
                         fs: "zfs".to_string(),
@@ -331,6 +332,7 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
                         encryption_type: None,
                     });
                 }
+                off += 1024;
             }
         }
     }

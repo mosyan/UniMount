@@ -4,17 +4,23 @@
 //! All secrets are piped exclusively via `stdin` (never exposed on CLI `argv` or logged)
 //! and scrubbed in memory with `zeroize_string()` immediately after use.
 
-use crate::config::{load_config, load_mounted_images_raw, save_mounted_images};
+use crate::config::{load_config, update_mounted_images};
 use crate::engines::{find_binary, staging_base_dir};
-use crate::linux_disk::{default_mount_base, invalidate_partition_cache, resolve_partition};
+use crate::linux_disk::{
+    default_mount_base, invalidate_partition_cache, normalize_fs_name, read_active_mounts,
+    resolve_partition,
+};
 use crate::logging::log;
-use crate::models::MountedImage;
-use crate::naming::sanitize_volume_name;
+use crate::models::{MountedImage, PartitionInfo};
+use crate::naming::{resolve_collision_safe_mount_point, sanitize_volume_name};
 use crate::security::{is_root, resolve_desktop_user, validate_recovery_key, zeroize_string};
 use chrono::Utc;
 use serde_json::{json, Value};
-use std::fs;
-use std::io::Write;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -30,25 +36,95 @@ struct UnlockedContainerMeta<'a> {
 }
 
 fn register_unlocked_container(meta: UnlockedContainerMeta<'_>) {
-    let mut items = load_mounted_images_raw();
-    items.retain(|i| i.mount_point != meta.mount_point);
-    items.push(MountedImage {
-        id: format!("enc_{}_{}", sanitize_volume_name(meta.display_name), rand::random::<u16>()),
-        file_path: meta.source_path.to_string(),
-        file_name: meta.display_name.to_string(),
-        format: meta.format.to_string(),
-        engine: meta.engine.to_string(),
-        mount_point: meta.mount_point.to_string(),
-        dev_node: meta.dev_node,
-        staging_dir: None,
-        pid: None,
-        mode: if meta.readonly { "ro" } else { "rw" }.to_string(),
-        overlay: false,
-        overlay_path: None,
-        sub_mounts: meta.sub_mounts,
-        mounted_at: Utc::now().to_rfc3339(),
+    update_mounted_images(|items| {
+        items.retain(|i| i.mount_point != meta.mount_point);
+        items.push(MountedImage {
+            id: format!("enc_{}_{}", sanitize_volume_name(meta.display_name), rand::random::<u16>()),
+            file_path: meta.source_path.to_string(),
+            file_name: meta.display_name.to_string(),
+            format: meta.format.to_string(),
+            engine: meta.engine.to_string(),
+            mount_point: meta.mount_point.to_string(),
+            dev_node: meta.dev_node,
+            staging_dir: None,
+            pid: None,
+            mode: if meta.readonly { "ro" } else { "rw" }.to_string(),
+            overlay: false,
+            overlay_path: None,
+            sub_mounts: meta.sub_mounts,
+            mounted_at: Utc::now().to_rfc3339(),
+        });
     });
-    save_mounted_images(&items);
+}
+
+/// Deliver a passphrase via a Linux kernel PTY (`/dev/ptmx` + `/dev/pts/<n>`) with zero `argv` leak
+/// and zero `libutil` dependency (works on static `musl` 32/64-bit as well as `glibc`).
+/// Required for `apfs-fuse` FileVault prompts which read from `/dev/tty`.
+fn run_with_pty_secret(program: &str, args: &[&str], secret: &str) -> Result<String, String> {
+    let mut master = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/ptmx")
+        .map_err(|e| format!("Failed opening /dev/ptmx: {}", e))?;
+    let mfd = master.as_raw_fd();
+    let unlock: libc::c_int = 0;
+    if unsafe { libc::ioctl(mfd, libc::TIOCSPTLCK as _, &unlock as *const libc::c_int) } != 0 {
+        return Err("ioctl(TIOCSPTLCK) failed on PTY master".to_string());
+    }
+    let mut ptn: libc::c_uint = 0;
+    if unsafe { libc::ioctl(mfd, libc::TIOCGPTN as _, &mut ptn as *mut libc::c_uint) } != 0 {
+        return Err("ioctl(TIOCGPTN) failed on PTY master".to_string());
+    }
+    let slave_path = format!("/dev/pts/{}", ptn);
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&slave_path)
+        .map_err(|e| format!("Failed opening {}: {}", slave_path, e))?;
+    let sfd = slave.as_raw_fd();
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::from(slave.try_clone().map_err(|e| e.to_string())?))
+        .stdout(Stdio::from(slave.try_clone().map_err(|e| e.to_string())?))
+        .stderr(Stdio::from(slave));
+
+    unsafe {
+        cmd.pre_exec(move || {
+            let _ = libc::setsid();
+            let _ = libc::ioctl(sfd, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed spawning {} with PTY: {}", program, e))?;
+
+    // Give apfs-fuse a brief moment to display prompt, then send secret + newline
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let _ = master.write_all(secret.as_bytes());
+    let _ = master.write_all(b"\n");
+    let _ = master.flush();
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for {}: {}", program, e))?;
+
+    let mut out_buf = Vec::new();
+    let _ = unsafe { libc::fcntl(mfd, libc::F_SETFL, libc::O_NONBLOCK) };
+    let _ = master.read_to_end(&mut out_buf);
+    let txt = String::from_utf8_lossy(&out_buf).trim().to_string();
+
+    if status.success() {
+        Ok(txt)
+    } else {
+        Err(if txt.is_empty() {
+            format!("{} exited with status {:?}", program, status.code())
+        } else {
+            txt
+        })
+    }
 }
 
 fn run_with_stdin_secret(program: &str, args: &[&str], secret: &str) -> Result<String, String> {
@@ -166,11 +242,10 @@ fn unlock_encrypted_inner(
     }
 
     let cfg = load_config();
-    let force_ro = cfg.global_settings.mount_profile == "forensic" || mode.eq_ignore_ascii_case("ro");
-
     // Target can be a block partition identifier OR a container image file (.hc/.tc/.luks)
     let mut is_container_file = false;
-    let (device_node, display_name, detected_type) = if let Some(part) = resolve_partition(target) {
+    let resolved_part: Option<PartitionInfo> = resolve_partition(target);
+    let (device_node, display_name, detected_type, part_wb) = if let Some(ref part) = resolved_part {
         if part.is_host_os_drive {
             return json!({ "success": false, "message": "PROTECTED: Cannot unlock/alter active Host OS partition." });
         }
@@ -178,7 +253,7 @@ fn unlock_encrypted_inner(
             .map(|s| s.to_lowercase())
             .or(part.encryption_type.clone())
             .unwrap_or_else(|| part.filesystem.clone());
-        (part.device_node, part.resolved_name, t)
+        (part.device_node.clone(), part.resolved_name.clone(), t, part.rule.write_blocker)
     } else if Path::new(target).is_file() {
         is_container_file = true;
         let fname = Path::new(target)
@@ -186,13 +261,30 @@ fn unlock_encrypted_inner(
             .and_then(|s| s.to_str())
             .unwrap_or("container")
             .to_string();
+        let default_t = if fname.to_lowercase().ends_with(".tc") {
+            "truecrypt".to_string()
+        } else {
+            "veracrypt".to_string()
+        };
         let t = enc_type_hint
             .map(|s| s.to_lowercase())
-            .unwrap_or_else(|| "veracrypt".to_string());
-        (target.to_string(), fname, t)
+            .unwrap_or(default_t);
+        (target.to_string(), fname, t, false)
     } else {
         return json!({ "success": false, "message": format!("Target '{}' not found.", target) });
     };
+
+    let write_blocked = cfg.global_settings.mount_profile == "forensic" || part_wb;
+    let force_ro = write_blocked || mode.eq_ignore_ascii_case("ro");
+    if write_blocked && !is_container_file {
+        if let Err(e) = crate::mount::set_block_device_readonly(&device_node, true) {
+            return json!({
+                "success": false,
+                "write_blocked": true,
+                "message": format!("FORENSIC ABORT: Failed enforcing BLKROSET on {}: {}", device_node, e)
+            });
+        }
+    }
 
     let enc_type = detected_type.to_lowercase();
     let mapper_name = format!(
@@ -200,7 +292,16 @@ fn unlock_encrypted_inner(
         sanitize_volume_name(&display_name).to_lowercase(),
         rand::random::<u16>()
     );
-    let mount_dir = default_mount_base().join(sanitize_volume_name(&display_name));
+    let occupied: HashSet<String> = read_active_mounts()
+        .into_iter()
+        .map(|m| m.mount_point)
+        .collect();
+    let mount_dir = resolve_collision_safe_mount_point(
+        &default_mount_base(),
+        &sanitize_volume_name(&display_name),
+        &mapper_name,
+        &occupied,
+    );
     let _ = fs::create_dir_all(&mount_dir);
     let mount_str = mount_dir.to_string_lossy().to_string();
 
@@ -208,6 +309,7 @@ fn unlock_encrypted_inner(
     //    Supports passwordless TPM2 & YubiKey (FIDO2) hardware token unlock (`systemd-cryptenroll`)!
     if matches!(enc_type.as_str(), "luks" | "luks2" | "crypto_luks") {
         let Some(cs) = find_binary("cryptsetup") else {
+            let _ = fs::remove_dir(&mount_dir);
             return json!({
                 "success": false,
                 "missing_engine": true,
@@ -266,13 +368,20 @@ fn unlock_encrypted_inner(
                 }
             }
             if !unlocked {
+                let _ = fs::remove_dir(&mount_dir);
                 return json!({
                     "success": false,
                     "message": format!("LUKS2 hardware token ({}) unlock failed: {}", tmode, token_err)
                 });
             }
             let engine_lbl = format!("LUKS2 ({} Hardware Token)", tmode.to_uppercase());
-            return mount_unlocked_mapper(&mapper_name, &mount_str, force_ro, &engine_lbl);
+            return mount_unlocked_mapper(
+                &mapper_name,
+                &mount_str,
+                force_ro,
+                &engine_lbl,
+                resolved_part.as_ref(),
+            );
         }
 
         let mut args = vec!["open", "--type", "luks"];
@@ -282,9 +391,16 @@ fn unlock_encrypted_inner(
         args.extend([device_node.as_str(), mapper_name.as_str()]);
 
         if let Err(e) = run_with_stdin_secret(&cs, &args, password) {
+            let _ = fs::remove_dir(&mount_dir);
             return json!({ "success": false, "message": format!("LUKS unlock failed: {}", e) });
         }
-        let res = mount_unlocked_mapper(&mapper_name, &mount_str, force_ro, "LUKS2 (dm-crypt)");
+        let res = mount_unlocked_mapper(
+            &mapper_name,
+            &mount_str,
+            force_ro,
+            "LUKS2 (dm-crypt)",
+            resolved_part.as_ref(),
+        );
         if is_container_file && res["success"].as_bool() == Some(true) {
             register_unlocked_container(UnlockedContainerMeta {
                 source_path: &device_node,
@@ -324,6 +440,7 @@ fn unlock_encrypted_inner(
                         &mount_str,
                         force_ro,
                         "BitLocker (kernel dm-crypt bitlk)",
+                        resolved_part.as_ref(),
                     );
                     if is_container_file && res["success"].as_bool() == Some(true) {
                         register_unlocked_container(UnlockedContainerMeta {
@@ -396,7 +513,7 @@ fn unlock_encrypted_inner(
                     if !mounted_ok {
                         if let Some(ntfs3g) = find_binary("ntfs-3g") {
                             let n_opts = format!(
-                                "loop,{},uid={},gid={}",
+                                "{},uid={},gid={}",
                                 if force_ro { "ro,noatime" } else { "rw" },
                                 uid,
                                 gid
@@ -436,6 +553,7 @@ fn unlock_encrypted_inner(
                 }
             }
         }
+        let _ = fs::remove_dir(&mount_dir);
         return json!({
             "success": false,
             "missing_engine": last_err.is_empty(),
@@ -449,8 +567,12 @@ fn unlock_encrypted_inner(
 
     // 3. VeraCrypt / TrueCrypt via `veracrypt --stdin` or `cryptsetup --type tcrypt`
     if matches!(enc_type.as_str(), "veracrypt" | "truecrypt" | "hc" | "tc") {
+        let is_truecrypt = matches!(enc_type.as_str(), "truecrypt" | "tc");
         if let Some(vc) = find_binary("veracrypt") {
             let mut args = vec!["--text", "--non-interactive", "--stdin", "--pim=0", "--protect-hidden=no"];
+            if is_truecrypt {
+                args.push("--truecrypt");
+            }
             if force_ro {
                 args.extend(["-m", "ro"]);
             }
@@ -460,7 +582,7 @@ fn unlock_encrypted_inner(
                     register_unlocked_container(UnlockedContainerMeta {
                         source_path: &device_node,
                         display_name: &display_name,
-                        format: "veracrypt",
+                        format: if is_truecrypt { "truecrypt" } else { "veracrypt" },
                         engine: "veracrypt",
                         mount_point: &mount_str,
                         dev_node: None,
@@ -476,24 +598,37 @@ fn unlock_encrypted_inner(
                         "message": format!("SUKSES: VeraCrypt volume unlocked at {}", mount_str)
                     })
                 }
-                Err(e) => json!({ "success": false, "message": format!("VeraCrypt unlock failed: {}", e) }),
+                Err(e) => {
+                    let _ = fs::remove_dir(&mount_dir);
+                    json!({ "success": false, "message": format!("VeraCrypt unlock failed: {}", e) })
+                }
             };
         }
         if let Some(cs) = find_binary("cryptsetup") {
-            let mut args = vec!["open", "--type", "tcrypt", "--veracrypt"];
+            let mut args = vec!["open", "--type", "tcrypt"];
+            if !is_truecrypt {
+                args.push("--veracrypt");
+            }
             if force_ro {
                 args.push("--readonly");
             }
             args.extend([device_node.as_str(), mapper_name.as_str()]);
             if let Err(e) = run_with_stdin_secret(&cs, &args, password) {
-                return json!({ "success": false, "message": format!("VeraCrypt (tcrypt) unlock failed: {}", e) });
+                let _ = fs::remove_dir(&mount_dir);
+                return json!({ "success": false, "message": format!("VeraCrypt/TrueCrypt (tcrypt) unlock failed: {}", e) });
             }
-            let res = mount_unlocked_mapper(&mapper_name, &mount_str, force_ro, "VeraCrypt (dm-crypt tcrypt)");
+            let res = mount_unlocked_mapper(
+                &mapper_name,
+                &mount_str,
+                force_ro,
+                if is_truecrypt { "TrueCrypt (dm-crypt tcrypt)" } else { "VeraCrypt (dm-crypt tcrypt)" },
+                resolved_part.as_ref(),
+            );
             if res["success"].as_bool() == Some(true) {
                 register_unlocked_container(UnlockedContainerMeta {
                     source_path: &device_node,
                     display_name: &display_name,
-                    format: "veracrypt",
+                    format: if is_truecrypt { "truecrypt" } else { "veracrypt" },
                     engine: "VeraCrypt (dm-crypt tcrypt)",
                     mount_point: &mount_str,
                     dev_node: Some(format!("/dev/mapper/{}", mapper_name)),
@@ -503,6 +638,7 @@ fn unlock_encrypted_inner(
             }
             return res;
         }
+        let _ = fs::remove_dir(&mount_dir);
         return json!({
             "success": false,
             "missing_engine": true,
@@ -510,14 +646,17 @@ fn unlock_encrypted_inner(
         });
     }
 
-    // 4. Apple FileVault (encrypted APFS via `apfs-fuse`)
+    // 4. Apple FileVault (encrypted APFS via `apfs-fuse` using Linux PTY — zero argv leak!)
     if enc_type == "filevault" || enc_type == "apfs" {
         if let Some(apfs) = find_binary("apfs-fuse") {
             let (uid, gid, _, _) = resolve_desktop_user();
             let opts = format!("allow_other,uid={},gid={}", uid, gid);
             let args = ["-o", opts.as_str(), device_node.as_str(), mount_str.as_str()];
-            return match run_with_stdin_secret(&apfs, &args, password) {
+            return match run_with_pty_secret(&apfs, &args, password) {
                 Ok(_) => {
+                    if let Some(ref part) = resolved_part {
+                        crate::mount::record_mount_sentinel(part, &mount_str, "ro");
+                    }
                     if is_container_file {
                         register_unlocked_container(UnlockedContainerMeta {
                             source_path: &device_node,
@@ -538,9 +677,13 @@ fn unlock_encrypted_inner(
                         "message": format!("SUKSES: FileVault APFS mounted Read-Only at {}", mount_str)
                     })
                 }
-                Err(e) => json!({ "success": false, "message": format!("FileVault unlock failed: {}", e) }),
+                Err(e) => {
+                    let _ = fs::remove_dir(&mount_dir);
+                    json!({ "success": false, "message": format!("FileVault unlock failed: {}", e) })
+                }
             };
         }
+        let _ = fs::remove_dir(&mount_dir);
         return json!({
             "success": false,
             "missing_engine": true,
@@ -548,41 +691,71 @@ fn unlock_encrypted_inner(
         });
     }
 
+    let _ = fs::remove_dir(&mount_dir);
     json!({
         "success": false,
         "message": format!("Unsupported encryption type '{}'. Supported: luks2, bitlocker, veracrypt, filevault.", enc_type)
     })
 }
 
-fn mount_unlocked_mapper(mapper_name: &str, mount_point: &str, readonly: bool, engine: &str) -> Value {
+fn mount_unlocked_mapper(
+    mapper_name: &str,
+    mount_point: &str,
+    readonly: bool,
+    engine: &str,
+    part: Option<&PartitionInfo>,
+) -> Value {
     let mapper_dev = format!("/dev/mapper/{}", mapper_name);
     let (uid, gid, _, _) = resolve_desktop_user();
     let opts = if readonly { "ro,noatime" } else { "rw" };
 
-    // Try auto mount first; fallback to ntfs3/ntfs-3g if BitLocker contains NTFS
-    let mut ok = Command::new("mount")
-        .args(["-o", opts, &mapper_dev, mount_point])
+    // Probe unlocked mapper filesystem FIRST so NTFS/exFAT/vfat get desktop uid/gid/iocharset=utf8!
+    let probed_fs = Command::new("blkid")
+        .args(["-o", "value", "-s", "TYPE", &mapper_dev])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| normalize_fs_name(&String::from_utf8_lossy(&o.stdout)))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            crate::superblock::inspect_block_device(Path::new(&mapper_dev)).map(|s| s.fs)
+        })
+        .unwrap_or_default();
 
-    if !ok {
+    let mut ok = false;
+    if probed_fs == "ntfs" {
         let ntfs_opts = format!("{},uid={},gid={},iocharset=utf8", opts, uid, gid);
         ok = Command::new("mount")
             .args(["-t", "ntfs3", "-o", &ntfs_opts, &mapper_dev, mount_point])
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-    }
-    if !ok {
-        if let Some(ntfs3g) = find_binary("ntfs-3g") {
-            let ntfs_opts = format!("{},uid={},gid={}", opts, uid, gid);
-            ok = Command::new(ntfs3g)
-                .args(["-o", &ntfs_opts, &mapper_dev, mount_point])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+        if !ok {
+            if let Some(ntfs3g) = find_binary("ntfs-3g") {
+                let n_opts = format!("{},uid={},gid={}", opts, uid, gid);
+                ok = Command::new(ntfs3g)
+                    .args(["-o", &n_opts, &mapper_dev, mount_point])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+            }
         }
+    } else if matches!(probed_fs.as_str(), "exfat" | "fat32" | "fat16" | "fat12") {
+        let fat_type = if probed_fs == "exfat" { "exfat" } else { "vfat" };
+        let fat_opts = format!("{},uid={},gid={}", opts, uid, gid);
+        ok = Command::new("mount")
+            .args(["-t", fat_type, "-o", &fat_opts, &mapper_dev, mount_point])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+
+    if !ok {
+        ok = Command::new("mount")
+            .args(["-o", opts, &mapper_dev, mount_point])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
     }
 
     if !ok {
@@ -597,6 +770,9 @@ fn mount_unlocked_mapper(mapper_name: &str, mount_point: &str, readonly: bool, e
         });
     }
 
+    if let Some(p) = part {
+        crate::mount::record_mount_sentinel(p, mount_point, if readonly { "ro" } else { "rw" });
+    }
     invalidate_partition_cache();
     log(
         "INFO",

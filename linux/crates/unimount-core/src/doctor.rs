@@ -271,8 +271,13 @@ pub fn repair_partition(id: &str) -> Value {
             )
             .trim()
             .to_string();
-            // e2fsck / fsck exit code 0 = clean, 1 = errors corrected
-            let ok = code == 0 || code == 1;
+            // `e2fsck`/`fsck.vfat`/`fsck.exfat` exit 0 = clean, 1 = errors corrected;
+            // `ntfsfix`/`xfs_repair`/`fsck.hfsplus` require strict exit 0 for success!
+            let ok = if matches!(tool_name, "e2fsck" | "fsck.vfat" | "fsck.exfat") {
+                code == 0 || code == 1
+            } else {
+                code == 0
+            };
             if ok {
                 clear_crash_guard_uuid(&part.gpt_uuid);
                 invalidate_partition_cache();

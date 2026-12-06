@@ -199,6 +199,21 @@ pub fn detect_host_os_devices(mounts: &[ActiveMount]) -> HashSet<String> {
         if CRITICAL_MOUNTS.contains(&m.mount_point.as_str()) {
             if let Some(kname) = resolve_dev_kname(&m.source) {
                 collect_backing_slaves(&kname, &mut protected);
+            } else if m.fs_type == "zfs" {
+                // OpenZFS root/boot pool (e.g. `rpool/ROOT/ubuntu` -> pool `rpool`)
+                if let Some(pool) = m.source.split('/').next().filter(|s| !s.is_empty()) {
+                    if let Some(zpool) = crate::engines::find_binary("zpool") {
+                        if let Ok(out) = Command::new(zpool).args(["status", "-P", pool]).output() {
+                            for tok in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+                                if tok.starts_with("/dev/") {
+                                    if let Some(kn) = resolve_dev_kname(tok) {
+                                        collect_backing_slaves(&kn, &mut protected);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -507,15 +522,24 @@ fn parse_smartctl_text_fallback(stdout: &str) -> (Option<i32>, Option<String>) {
                 health = Some("FAILED".to_string());
             }
         }
-        if temp_c.is_none()
-            && (line.contains("Temperature_Celsius")
-                || line.contains("Airflow_Temperature_Cel")
-                || line.starts_with("Temperature:"))
-        {
-            if let Some(tok) = line.split_whitespace().last() {
-                if let Ok(t) = tok.parse::<i32>() {
-                    if (5..120).contains(&t) {
-                        temp_c = Some(t);
+        if temp_c.is_none() {
+            if line.contains("Temperature_Celsius") || line.contains("Airflow_Temperature_Cel") {
+                // SATA format: `194 Temperature_Celsius ... - 38 (Min/Max 21/45)`
+                let raw_part = line.split(" - ").nth(1).unwrap_or(line);
+                if let Some(tok) = raw_part.split_whitespace().next() {
+                    if let Ok(t) = tok.parse::<i32>() {
+                        if (5..120).contains(&t) {
+                            temp_c = Some(t);
+                        }
+                    }
+                }
+            } else if let Some(rest) = line.trim_start().strip_prefix("Temperature:") {
+                // NVMe format: `Temperature:                        42 Celsius`
+                if let Some(tok) = rest.split_whitespace().next() {
+                    if let Ok(t) = tok.parse::<i32>() {
+                        if (5..120).contains(&t) {
+                            temp_c = Some(t);
+                        }
                     }
                 }
             }
@@ -674,11 +698,21 @@ pub fn list_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
     parts
 }
 
+fn is_allowed_remote_nbd(kname: &str, remote_nbd_bases: &HashSet<String>) -> bool {
+    if !kname.starts_with("nbd") {
+        return false;
+    }
+    remote_nbd_bases
+        .iter()
+        .any(|base| kname == base || kname.starts_with(&format!("{}p", base)))
+}
+
 fn flatten_lsblk(
     dev: &LsblkDevice,
     disk_idx: u32,
     parent_disk: &str,
     parent_rm: bool,
+    remote_nbd_bases: &HashSet<String>,
     out: &mut Vec<(LsblkDevice, u32, String, bool)>,
 ) {
     let is_rm = dev.rm.unwrap_or(parent_rm);
@@ -688,11 +722,11 @@ fn flatten_lsblk(
         parent_disk.to_string()
     };
 
-    // Skip loop, zram, sr/rom, and UniMount-managed ram/nbd devices in the main partition list
+    // Skip loop, zram, sr/rom, and non-remote NBD devices (e.g. image CoW nbd) in the main partition list
     if matches!(dev.dev_type.as_str(), "loop" | "rom")
         || dev.kname.starts_with("loop")
         || dev.kname.starts_with("zram")
-        || dev.kname.starts_with("nbd")
+        || (dev.kname.starts_with("nbd") && !is_allowed_remote_nbd(&dev.kname, remote_nbd_bases))
     {
         return;
     }
@@ -727,7 +761,7 @@ fn flatten_lsblk(
     }
 
     for child in &dev.children {
-        flatten_lsblk(child, disk_idx, &cur_parent, is_rm, out);
+        flatten_lsblk(child, disk_idx, &cur_parent, is_rm, remote_nbd_bases, out);
     }
 }
 
@@ -737,20 +771,31 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
     let host_os_devs = detect_host_os_devices(&mounts);
     let mount_base = default_mount_base();
 
+    let remote_nbd_bases: HashSet<String> = crate::remote::list_remote_mounts()
+        .into_iter()
+        .filter(|r| r.protocol == "nbd")
+        .filter_map(|r| r.dev_node)
+        .filter_map(|d| resolve_dev_kname(&d))
+        .collect();
+
     let mut mount_by_kname: HashMap<String, ActiveMount> = HashMap::new();
+    let mut mount_by_mp: HashMap<String, ActiveMount> = HashMap::new();
     let mut occupied_mounts: HashSet<String> = HashSet::new();
     for m in &mounts {
         occupied_mounts.insert(m.mount_point.clone());
+        mount_by_mp
+            .entry(m.mount_point.clone())
+            .or_insert_with(|| m.clone());
         if let Some(kname) = resolve_dev_kname(&m.source) {
             mount_by_kname.entry(kname).or_insert_with(|| m.clone());
         }
     }
 
     // Tiered block discovery for universal Linux compatibility (Kernel 3.x / CentOS 7 through Kernel 7.x):
-    // 1. `lsblk -b -J` without `PATH` column (util-linux >= 2.27; PATH was only added in 2.33)
+    // 1. `lsblk -b -J` without `PATH` or `TRAN` columns (util-linux >= 2.27; safe on CentOS 7)
     // 2. `lsblk -b -P` (`--pairs`, util-linux >= 2.20 / Kernel 3.10+)
     // 3. Pure `/sys/class/block` fallback (minimal BusyBox / Alpine without util-linux lsblk)
-    const LSBLK_COLS: &str = "NAME,KNAME,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTUUID,UUID,MOUNTPOINT,SIZE,RM,RO,TRAN,PKNAME";
+    const LSBLK_COLS: &str = "NAME,KNAME,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTUUID,UUID,MOUNTPOINT,SIZE,RM,RO,PKNAME";
     let mut flat = Vec::new();
 
     let json_ok = Command::new("lsblk")
@@ -762,7 +807,14 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
 
     if let Some(parsed) = json_ok {
         for (idx, disk) in parsed.blockdevices.iter().enumerate() {
-            flatten_lsblk(disk, idx as u32, &disk.kname, disk.rm.unwrap_or(false), &mut flat);
+            flatten_lsblk(
+                disk,
+                idx as u32,
+                &disk.kname,
+                disk.rm.unwrap_or(false),
+                &remote_nbd_bases,
+                &mut flat,
+            );
         }
     } else {
         let pairs_devs = Command::new("lsblk")
@@ -774,12 +826,21 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(scan_sysfs_block_fallback);
 
+        let disks_with_children: HashSet<String> = pairs_devs
+            .iter()
+            .filter_map(|d| d.pkname.clone())
+            .collect();
         let mut disk_idx_map: HashMap<String, u32> = HashMap::new();
         for dev in pairs_devs {
-            if matches!(dev.dev_type.as_str(), "loop" | "rom" | "disk")
+            if matches!(dev.dev_type.as_str(), "loop" | "rom")
                 || dev.kname.starts_with("loop")
                 || dev.kname.starts_with("zram")
-                || dev.kname.starts_with("nbd")
+                || (dev.kname.starts_with("nbd") && !is_allowed_remote_nbd(&dev.kname, &remote_nbd_bases))
+            {
+                continue;
+            }
+            if dev.dev_type == "disk"
+                && (dev.fstype.is_none() || disks_with_children.contains(&dev.kname))
             {
                 continue;
             }
@@ -812,7 +873,12 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
         let gpt_kind = classify_gpt_type_guid(&parttype_str);
         let mbr_type = parse_mbr_parttype(&parttype_str);
 
-        let active_mount = mount_by_kname.get(&kname);
+        let active_mount = mount_by_kname.get(&kname).or_else(|| {
+            // `apfs-fuse` reports `source = "apfs-fuse"` in `/proc/self/mountinfo` instead of `/dev/sdX`;
+            // correlate via the recorded mount sentinel so APFS volumes show as mounted & unmountable!
+            crate::mount::sentinel_mount_point_for_dev(&device_node)
+                .and_then(|mp| mount_by_mp.get(&mp))
+        });
         let mounted = active_mount.is_some() || dev.mountpoint.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
         let mount_point = active_mount
             .map(|m| m.mount_point.clone())
@@ -995,6 +1061,97 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
     results
 }
 
+/// Inspect an explicit block device node (such as `/dev/loop8`) that is intentionally excluded
+/// from `list_partitions()` so targeted commands (`btrfs`, `rescue`) can operate on loopback images.
+pub fn inspect_explicit_block_partition(identifier: &str) -> Option<PartitionInfo> {
+    use std::os::unix::fs::FileTypeExt;
+    let needle = identifier.trim();
+    if !needle.starts_with("/dev/loop") {
+        return None;
+    }
+    let meta = fs::metadata(needle).ok()?;
+    if !meta.file_type().is_block_device() {
+        return None;
+    }
+    let kname = resolve_dev_kname(needle)?;
+    let mounts = read_active_mounts();
+    let active_mount = mounts
+        .iter()
+        .find(|m| resolve_dev_kname(&m.source).as_deref() == Some(kname.as_str()));
+    let raw_sb = inspect_block_device(Path::new(needle));
+    let blkid_fs = Command::new("blkid")
+        .args(["-o", "value", "-s", "TYPE", needle])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| normalize_fs_name(&String::from_utf8_lossy(&o.stdout)))
+        .filter(|s| !s.is_empty());
+    let filesystem = blkid_fs
+        .or_else(|| active_mount.map(|m| normalize_fs_name(&m.fs_type)).filter(|s| !s.is_empty()))
+        .or_else(|| raw_sb.as_ref().map(|s| s.fs.clone()))
+        .unwrap_or_default();
+    let fs_label = raw_sb
+        .as_ref()
+        .and_then(|s| s.label.clone())
+        .unwrap_or_default();
+    let gpt_uuid = format!("LOOP-{}", kname.to_uppercase());
+    let rule = PartitionRule::default_for(&gpt_uuid, &filesystem);
+    let resolved_name = if !fs_label.is_empty() {
+        fs_label.clone()
+    } else {
+        kname.clone()
+    };
+    let mount_point = active_mount.map(|m| m.mount_point.clone()).unwrap_or_default();
+    let mounted = active_mount.is_some();
+    let read_write = active_mount.map(|m| m.read_write).unwrap_or(false);
+    let target_mp = if mounted && !mount_point.is_empty() {
+        mount_point.clone()
+    } else {
+        default_mount_base()
+            .join(&resolved_name)
+            .to_string_lossy()
+            .to_string()
+    };
+    Some(PartitionInfo {
+        bsd_name: kname.clone(),
+        device_node: needle.to_string(),
+        parent_disk: kname,
+        disk_number: 99,
+        partition_number: 1,
+        volume_guid_path: String::new(),
+        gpt_uuid,
+        volume_uuid: String::new(),
+        filesystem,
+        fs_label,
+        gpt_name: String::new(),
+        content_type: String::new(),
+        size_bytes: 0,
+        free_bytes: 0,
+        internal: false,
+        mounted,
+        mount_point,
+        read_write,
+        read_only: mounted && !read_write,
+        driver: active_mount.map(|m| m.fs_type.clone()),
+        engine_label: "Loopback Block".to_string(),
+        smart_temp_c: None,
+        smart_health: None,
+        usb_speed_mbps: None,
+        usb_bottleneck: false,
+        luks_tokens: Vec::new(),
+        is_system_partition: false,
+        is_host_os_drive: false,
+        apple_ro_trap: false,
+        superblock_state: "clean".to_string(),
+        encrypted: false,
+        encryption_type: None,
+        resolved_name,
+        target_mount_point: target_mp,
+        naming_source: "LOOP".to_string(),
+        rule,
+    })
+}
+
 /// Resolve a user-provided target identifier (device name, `/dev/...`, label, mount point, or GPT UUID).
 pub fn resolve_partition(identifier: &str) -> Option<PartitionInfo> {
     let needle = identifier.trim();
@@ -1073,5 +1230,24 @@ mod tests {
         assert_eq!(mounts[1].mount_point, "/run/media/mosyans/Win 11");
         assert!(!mounts[1].read_write);
         assert_eq!(mounts[1].fs_type, "ntfs3");
+    }
+
+    #[test]
+    fn test_parse_smartctl_text_fallback_sata_and_nvme() {
+        let sata = "\
+SMART overall-health self-assessment test result: PASSED
+194 Temperature_Celsius     0x0022   062   055   000    Old_age   Always       -       38 (Min/Max 21/45)
+";
+        let (t1, h1) = parse_smartctl_text_fallback(sata);
+        assert_eq!(t1, Some(38));
+        assert_eq!(h1.as_deref(), Some("PASSED"));
+
+        let nvme = "\
+SMART overall-health self-assessment test result: PASSED
+Temperature:                        42 Celsius
+";
+        let (t2, h2) = parse_smartctl_text_fallback(nvme);
+        assert_eq!(t2, Some(42));
+        assert_eq!(h2.as_deref(), Some("PASSED"));
     }
 }

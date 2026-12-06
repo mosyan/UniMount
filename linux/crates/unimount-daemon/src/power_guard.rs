@@ -8,7 +8,9 @@ use std::thread;
 use unimount_core::config::load_config;
 use unimount_core::engines::find_binary;
 use unimount_core::logging::log;
-use unimount_core::mount::{flush_active_rw_volumes, unmount_all_managed};
+use unimount_core::mount::{
+    flush_active_rw_volumes, unmount_all_managed, unmount_managed_partitions_for_sleep,
+};
 use unimount_core::security::is_root;
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -166,11 +168,18 @@ pub fn spawn_logind_power_monitor(shutdown_flag: Arc<AtomicBool>) {
                     if ev == "sleep" {
                         log(
                             "INFO",
-                            "[POWER-GUARD] System entering Sleep/Suspend — flushing active RW volumes...",
+                            "[POWER-GUARD] System entering Sleep/Suspend — flushing active RW & CoW volumes...",
                         );
                         let _ = flush_active_rw_volumes();
                         if cfg.global_settings.unmount_on_sleep {
-                            let _ = unmount_all_managed(true);
+                            // Unmount managed physical partitions cleanly without discarding uncommitted CoW overlays!
+                            let n = unmount_managed_partitions_for_sleep();
+                            log(
+                                "INFO",
+                                &format!("[POWER-GUARD] Sleep Guard cleanly unmounted {} managed partition(s) (preserving active CoW overlays).", n),
+                            );
+                        } else {
+                            unsafe { libc::sync() };
                         }
                         release_inhibit_lock();
                     } else if ev == "shutdown" {

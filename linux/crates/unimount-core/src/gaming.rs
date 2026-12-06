@@ -89,7 +89,23 @@ pub fn setup_steam_ntfs_library(id: &str) -> Value {
     });
 
     // Ensure the NTFS volume is mounted RW with the new `exec` + `uid/gid` policy
-    let mp = if part.mounted && part.read_write && !part.mount_point.is_empty() {
+    // (if already mounted without `exec` or before the rule existed, remount so `exec` takes effect!)
+    let needs_remount = part.mounted
+        && part.read_write
+        && (!part.rule.steam_ntfs_guard
+            || crate::linux_disk::read_active_mounts()
+                .iter()
+                .find(|m| m.mount_point == part.mount_point)
+                .map(|m| m.options.split(',').any(|o| o == "noexec"))
+                .unwrap_or(false));
+    if needs_remount {
+        let um = crate::mount::unmount_partition(&part.gpt_uuid, false);
+        if um["success"].as_bool() != Some(true) {
+            return um;
+        }
+    }
+    crate::linux_disk::invalidate_partition_cache();
+    let mp = if part.mounted && part.read_write && !needs_remount && !part.mount_point.is_empty() {
         part.mount_point.clone()
     } else {
         let mres = mount_partition(&part.gpt_uuid, Some("rw"));
@@ -104,6 +120,19 @@ pub fn setup_steam_ntfs_library(id: &str) -> Value {
 
     let (desktop_uid, desktop_gid, _, home_dir) = resolve_desktop_user();
     let native_compat = home_dir.join(".local/share/Steam/steamapps/compatdata");
+    // Track which ancestor dirs do not yet exist so we lchown every newly created one
+    let ancestors = [
+        home_dir.join(".local"),
+        home_dir.join(".local/share"),
+        home_dir.join(".local/share/Steam"),
+        home_dir.join(".local/share/Steam/steamapps"),
+        native_compat.clone(),
+    ];
+    let created_dirs: Vec<std::path::PathBuf> = ancestors
+        .iter()
+        .filter(|d| !d.exists())
+        .cloned()
+        .collect();
     if let Err(e) = fs::create_dir_all(&native_compat) {
         return json!({
             "success": false,
@@ -111,9 +140,11 @@ pub fn setup_steam_ntfs_library(id: &str) -> Value {
         });
     }
     if is_root() && desktop_uid >= 1000 {
-        if let Ok(cpath) = std::ffi::CString::new(native_compat.to_string_lossy().as_bytes()) {
-            unsafe {
-                libc::chown(cpath.as_ptr(), desktop_uid, desktop_gid);
+        for dir in created_dirs.iter().chain(std::iter::once(&native_compat)) {
+            if let Ok(cpath) = std::ffi::CString::new(dir.to_string_lossy().as_bytes()) {
+                unsafe {
+                    libc::lchown(cpath.as_ptr(), desktop_uid, desktop_gid);
+                }
             }
         }
     }
@@ -201,12 +232,18 @@ pub fn bridge_flatpak_permission(mount_point: &str, app_id: Option<&str>) -> Val
     }
 
     let out = if is_root() {
-        let (uid, _, user, _) = resolve_desktop_user();
+        let (uid, _, user, home_dir) = resolve_desktop_user();
         if uid >= 1000 && !user.is_empty() {
             if let Some(runuser) = find_binary("runuser") {
                 let mut r_args = vec!["-u", &user, "--", &flatpak];
                 r_args.extend(fp_args);
-                Command::new(runuser).args(&r_args).output()
+                Command::new(runuser)
+                    .env("HOME", &home_dir)
+                    .env("USER", &user)
+                    .env("XDG_RUNTIME_DIR", format!("/run/user/{}", uid))
+                    .env("XDG_DATA_HOME", home_dir.join(".local/share"))
+                    .args(&r_args)
+                    .output()
             } else {
                 Command::new(&flatpak).args(&fp_args).output()
             }

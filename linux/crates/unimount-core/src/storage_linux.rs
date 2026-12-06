@@ -3,20 +3,94 @@
 //! - Btrfs Subvolumes (`@`, `@home`, `@snapshots`) 1-click inspection & mount
 //! - Btrfs Snapper (`.snapshots/<id>/snapshot` + `info.xml`) & Timeshift Time-Travel Mounter
 
-use crate::config::load_config;
+use crate::config::{atomic_write, load_config};
 use crate::engines::find_binary;
 use crate::linux_disk::{
-    default_mount_base, invalidate_partition_cache, read_active_mounts, resolve_partition,
+    default_mount_base, inspect_explicit_block_partition, invalidate_partition_cache,
+    read_active_mounts, resolve_partition,
 };
-use crate::logging::{log, runtime_dir};
+use crate::logging::{log, runtime_dir, system_data_dir};
 use crate::naming::{resolve_collision_safe_mount_point, sanitize_volume_name};
 use crate::security::is_root;
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackedBtrfsMount {
+    pub device_node: String,
+    pub subvolume: String,
+    pub mount_point: String,
+    pub mode: String,
+}
+
+type LvmVgCacheSlot = Option<(Instant, Vec<LvmVgInfo>)>;
+static LVM_VG_CACHE: Lazy<Mutex<LvmVgCacheSlot>> = Lazy::new(|| Mutex::new(None));
+const LVM_CACHE_TTL: Duration = Duration::from_secs(15);
+
+fn btrfs_mounts_path() -> PathBuf {
+    system_data_dir().join("btrfs_mounts.json")
+}
+
+pub fn list_tracked_btrfs_mounts() -> Vec<TrackedBtrfsMount> {
+    let active: HashSet<String> = read_active_mounts()
+        .into_iter()
+        .map(|m| m.mount_point)
+        .collect();
+    let list: Vec<TrackedBtrfsMount> = fs::read_to_string(btrfs_mounts_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    list.into_iter()
+        .filter(|b| active.contains(&b.mount_point))
+        .collect()
+}
+
+fn save_tracked_btrfs_mounts(items: &[TrackedBtrfsMount]) {
+    if let Ok(json) = serde_json::to_string_pretty(items) {
+        let _ = atomic_write(&btrfs_mounts_path(), &json);
+    }
+}
+
+pub fn unmount_all_btrfs_subvolumes(force: bool) -> usize {
+    let items = list_tracked_btrfs_mounts();
+    let mut remaining = Vec::new();
+    let mut count = 0usize;
+    let mount_base = default_mount_base();
+    for bm in items {
+        if bm.mode == "rw" {
+            let _ = crate::mount::syncfs_path(&bm.mount_point);
+        }
+        let mut ok = Command::new("umount")
+            .arg(&bm.mount_point)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok && force {
+            ok = Command::new("umount")
+                .args(["-f", "-l", &bm.mount_point])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        }
+        if ok {
+            if Path::new(&bm.mount_point).starts_with(&mount_base) {
+                let _ = fs::remove_dir(&bm.mount_point);
+            }
+            count += 1;
+        } else {
+            remaining.push(bm);
+        }
+    }
+    save_tracked_btrfs_mounts(&remaining);
+    count
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LvmVgInfo {
@@ -38,8 +112,15 @@ pub struct BtrfsSubvolume {
     pub description: Option<String>,
 }
 
-/// Enumerate all LVM2 Volume Groups on the system via `vgs`.
+/// Enumerate all LVM2 Volume Groups on the system via `vgs` (cached 15s to keep status fast).
 pub fn list_lvm_vgs() -> Vec<LvmVgInfo> {
+    if let Ok(g) = LVM_VG_CACHE.lock() {
+        if let Some((ts, ref cached)) = *g {
+            if ts.elapsed() < LVM_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
     let Some(vgs) = find_binary("vgs") else {
         return Vec::new();
     };
@@ -74,6 +155,9 @@ pub fn list_lvm_vgs() -> Vec<LvmVgInfo> {
             });
         }
     }
+    if let Ok(mut g) = LVM_VG_CACHE.lock() {
+        *g = Some((Instant::now(), list.clone()));
+    }
     list
 }
 
@@ -105,6 +189,9 @@ pub fn activate_lvm_vgs(vg_name: Option<&str>) -> Value {
     }
     match Command::new(vgchange).args(&args).output() {
         Ok(out) if out.status.success() => {
+            if let Ok(mut g) = LVM_VG_CACHE.lock() {
+                *g = None;
+            }
             invalidate_partition_cache();
             let vgs = list_lvm_vgs();
             log("INFO", &format!("[LVM] Activated LVM2 Volume Groups ({} detected)", vgs.len()));
@@ -172,11 +259,20 @@ pub fn parse_btrfs_subvolume_list(stdout: &str, top_mount_root: Option<&Path>) -
             kind = "snapper".to_string();
             if let Some(root) = top_mount_root {
                 let info_rel = path.trim_end_matches("/snapshot");
-                let info_xml = root.join(info_rel).join("info.xml");
-                if let Ok(xml) = fs::read_to_string(info_xml) {
-                    let (d, desc) = parse_snapper_info_xml(&xml);
-                    snapshot_date = d;
-                    description = desc;
+                let mut candidates = vec![root.join(info_rel).join("info.xml")];
+                if let Some((_, rest)) = info_rel.split_once('/') {
+                    candidates.push(root.join(rest).join("info.xml"));
+                }
+                if let Some(idx) = info_rel.find(".snapshots/") {
+                    candidates.push(root.join(&info_rel[idx..]).join("info.xml"));
+                }
+                for info_xml in candidates {
+                    if let Ok(xml) = fs::read_to_string(&info_xml) {
+                        let (d, desc) = parse_snapper_info_xml(&xml);
+                        snapshot_date = d;
+                        description = desc;
+                        break;
+                    }
                 }
             }
         } else if path.contains("timeshift-btrfs/snapshots/") {
@@ -232,7 +328,7 @@ where
 
 /// Enumerate all Btrfs subvolumes (including Snapper & Timeshift snapshots) on a partition.
 pub fn list_btrfs_subvolumes(id: &str) -> Value {
-    let Some(part) = resolve_partition(id) else {
+    let Some(part) = resolve_partition(id).or_else(|| inspect_explicit_block_partition(id)) else {
         return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
     };
     if part.filesystem != "btrfs" {
@@ -255,10 +351,18 @@ pub fn list_btrfs_subvolumes(id: &str) -> Value {
             .output();
         return match out {
             Ok(o) if o.status.success() => {
-                let subs = parse_btrfs_subvolume_list(
-                    &String::from_utf8_lossy(&o.stdout),
-                    Some(Path::new(&part.mount_point)),
-                );
+                let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+                let mut subs = parse_btrfs_subvolume_list(&stdout, Some(Path::new(&part.mount_point)));
+                let missing_snapper_meta = subs
+                    .iter()
+                    .any(|s| s.kind == "snapper" && s.snapshot_date.is_none() && s.description.is_none());
+                if missing_snapper_meta && is_root() {
+                    if let Ok(enriched) = with_btrfs_toplevel_mount(&part.device_node, |top_mp| {
+                        Ok(parse_btrfs_subvolume_list(&stdout, Some(top_mp)))
+                    }) {
+                        subs = enriched;
+                    }
+                }
                 json!({
                     "success": true,
                     "partition": part.resolved_name,
@@ -323,7 +427,7 @@ pub fn mount_btrfs_subvolume(id: &str, subvol: &str, requested_ro: bool) -> Valu
             "message": "Root privileges required to mount a Btrfs subvolume."
         });
     }
-    let Some(part) = resolve_partition(id) else {
+    let Some(part) = resolve_partition(id).or_else(|| inspect_explicit_block_partition(id)) else {
         return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
     };
     if part.filesystem != "btrfs" {
@@ -336,11 +440,21 @@ pub fn mount_btrfs_subvolume(id: &str, subvol: &str, requested_ro: bool) -> Valu
 
     let cfg = load_config();
     let is_snapshot = clean_sub.contains(".snapshots/") || clean_sub.contains("timeshift-btrfs/");
+    let write_blocked = cfg.global_settings.mount_profile == "forensic" || part.rule.write_blocker;
     let effective_ro = requested_ro
         || is_snapshot
-        || cfg.global_settings.mount_profile == "forensic"
-        || part.rule.write_blocker
+        || write_blocked
         || part.is_host_os_drive;
+
+    if write_blocked {
+        if let Err(e) = crate::mount::set_block_device_readonly(&part.device_node, true) {
+            return json!({
+                "success": false,
+                "write_blocked": true,
+                "message": format!("FORENSIC ABORT: Failed enforcing BLKROSET on {}: {}", part.device_node, e)
+            });
+        }
+    }
 
     let occupied: HashSet<String> = read_active_mounts()
         .into_iter()
@@ -361,16 +475,32 @@ pub fn mount_btrfs_subvolume(id: &str, subvol: &str, requested_ro: bool) -> Valu
     let mp_str = target_mp.to_string_lossy().to_string();
 
     let opts = if effective_ro {
-        format!("ro,noatime,subvol={}", clean_sub)
+        format!("ro,noatime,nologreplay,subvol={}", clean_sub)
     } else {
         format!("rw,subvol={}", clean_sub)
     };
 
-    match Command::new("mount")
+    let mut out = Command::new("mount")
         .args(["-t", "btrfs", "-o", &opts, &part.device_node, &mp_str])
-        .output()
-    {
+        .output();
+    if effective_ro && !out.as_ref().map(|o| o.status.success()).unwrap_or(false) {
+        let fallback_opts = format!("ro,noatime,subvol={}", clean_sub);
+        out = Command::new("mount")
+            .args(["-t", "btrfs", "-o", &fallback_opts, &part.device_node, &mp_str])
+            .output();
+    }
+
+    match out {
         Ok(o) if o.status.success() => {
+            let mut tracked = list_tracked_btrfs_mounts();
+            tracked.retain(|b| b.mount_point != mp_str);
+            tracked.push(TrackedBtrfsMount {
+                device_node: part.device_node.clone(),
+                subvolume: clean_sub.to_string(),
+                mount_point: mp_str.clone(),
+                mode: if effective_ro { "ro" } else { "rw" }.to_string(),
+            });
+            save_tracked_btrfs_mounts(&tracked);
             invalidate_partition_cache();
             log(
                 "INFO",
@@ -418,9 +548,12 @@ pub fn clone_btrfs_snapshot(id: &str, snapshot_path: &str, new_name: &str) -> Va
             "message": "Root privileges required to clone Btrfs snapshots."
         });
     }
-    let Some(part) = resolve_partition(id) else {
+    let Some(part) = resolve_partition(id).or_else(|| inspect_explicit_block_partition(id)) else {
         return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
     };
+    if part.filesystem != "btrfs" {
+        return json!({ "success": false, "message": format!("{} is '{}' (not Btrfs).", part.resolved_name, part.filesystem) });
+    }
     let cfg = load_config();
     if cfg.global_settings.mount_profile == "forensic" || part.rule.write_blocker {
         return json!({
@@ -467,6 +600,22 @@ pub fn clone_btrfs_snapshot(id: &str, snapshot_path: &str, new_name: &str) -> Va
 
     let src = probe_dir.join(clean_snap);
     let dst = probe_dir.join(clean_new);
+    if !src.exists() {
+        let _ = Command::new("umount").arg(&probe_str).status();
+        let _ = fs::remove_dir(&probe_dir);
+        return json!({
+            "success": false,
+            "message": format!("Source snapshot '{}' not found on Btrfs top-level.", clean_snap)
+        });
+    }
+    if dst.exists() {
+        let _ = Command::new("umount").arg(&probe_str).status();
+        let _ = fs::remove_dir(&probe_dir);
+        return json!({
+            "success": false,
+            "message": format!("Target subvolume '{}' already exists.", clean_new)
+        });
+    }
     let out = Command::new(btrfs_bin)
         .args(["subvolume", "snapshot", &src.to_string_lossy(), &dst.to_string_lossy()])
         .output();

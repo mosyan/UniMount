@@ -101,7 +101,7 @@ pub fn mount_sshfs(spec: &str, identity_file: Option<&str>, requested_ro: bool) 
 
     let cfg = load_config();
     let ro = requested_ro || cfg.global_settings.mount_profile == "forensic";
-    let (uid, gid, _, _) = resolve_desktop_user();
+    let (uid, gid, user, home_dir) = resolve_desktop_user();
 
     let clean_name = sanitize_volume_name(&spec.replace([':', '/', '@'], "_"));
     let mount_dir = default_mount_base().join(format!("SSHFS_{}", clean_name));
@@ -110,13 +110,22 @@ pub fn mount_sshfs(spec: &str, identity_file: Option<&str>, requested_ro: bool) 
     }
     let mp_str = mount_dir.to_string_lossy().to_string();
 
+    let run_as_desktop_user = is_root() && uid >= 1000 && !user.is_empty() && find_binary("runuser").is_some();
+    if run_as_desktop_user {
+        if let Ok(cpath) = std::ffi::CString::new(mp_str.as_bytes()) {
+            unsafe {
+                libc::lchown(cpath.as_ptr(), uid, gid);
+            }
+        }
+    }
+
     let mut opts = vec![
         "reconnect".to_string(),
         "ServerAliveInterval=15".to_string(),
         "ServerAliveCountMax=3".to_string(),
         "BatchMode=yes".to_string(),
     ];
-    if is_root() {
+    if is_root() && !run_as_desktop_user {
         opts.push("allow_other".to_string());
         if uid >= 1000 {
             opts.push(format!("uid={}", uid));
@@ -135,10 +144,32 @@ pub fn mount_sshfs(spec: &str, identity_file: Option<&str>, requested_ro: bool) 
         opts.push(format!("IdentityFile={}", key));
     }
 
-    match Command::new(sshfs)
-        .args([spec.trim(), &mp_str, "-o", &opts.join(",")])
-        .output()
-    {
+    let output = if run_as_desktop_user {
+        let runuser = find_binary("runuser").unwrap_or_else(|| "runuser".to_string());
+        let xdg_runtime = format!("/run/user/{}", uid);
+        let mut cmd = Command::new(runuser);
+        cmd.args(["-u", &user, "--", &sshfs, spec.trim(), &mp_str, "-o", &opts.join(",")])
+            .env("HOME", &home_dir)
+            .env("USER", &user)
+            .env("XDG_RUNTIME_DIR", &xdg_runtime);
+        for sock in [
+            format!("{}/ssh-agent.socket", xdg_runtime),
+            format!("{}/keyring/ssh", xdg_runtime),
+            format!("{}/gnupg/S.gpg-agent.ssh", xdg_runtime),
+        ] {
+            if Path::new(&sock).exists() {
+                cmd.env("SSH_AUTH_SOCK", sock);
+                break;
+            }
+        }
+        cmd.output()
+    } else {
+        Command::new(sshfs)
+            .args([spec.trim(), &mp_str, "-o", &opts.join(",")])
+            .output()
+    };
+
+    match output {
         Ok(o) if o.status.success() => {
             let item = RemoteMount {
                 id: format!("sshfs_{}_{}", clean_name, rand::random::<u16>()),
@@ -319,10 +350,24 @@ pub fn iscsi_login(portal: &str, iqn: &str) -> Value {
         .output()
     {
         Ok(o) if o.status.success() => {
+            let item = RemoteMount {
+                id: format!("iscsi_{}_{}", sanitize_volume_name(clean_iqn), rand::random::<u16>()),
+                protocol: "iscsi".to_string(),
+                target: clean_iqn.to_string(),
+                mount_point: portal.trim().to_string(),
+                dev_node: None,
+                mode: "rw".to_string(),
+                mounted_at: Utc::now().to_rfc3339(),
+            };
+            let mut list = list_remote_mounts();
+            list.retain(|i| !(i.protocol == "iscsi" && i.target == clean_iqn));
+            list.push(item.clone());
+            save_remote_mounts(&list);
             invalidate_partition_cache();
             log("INFO", &format!("[ISCSI] Logged into {} on {}", clean_iqn, portal.trim()));
             json!({
                 "success": true,
+                "remote": item,
                 "message": format!("SUKSES: Logged into iSCSI target {} ({}). LUNs now visible in UniMount.", clean_iqn, portal.trim())
             })
         }
@@ -354,6 +399,9 @@ pub fn iscsi_logout(iqn: &str) -> Value {
         .output()
     {
         Ok(o) if o.status.success() => {
+            let mut list = list_remote_mounts();
+            list.retain(|i| !(i.protocol == "iscsi" && i.target == clean_iqn));
+            save_remote_mounts(&list);
             invalidate_partition_cache();
             json!({ "success": true, "message": format!("SUKSES: Logged out iSCSI target {}.", clean_iqn) })
         }
@@ -425,6 +473,13 @@ pub fn rbd_unmap(dev_or_spec: &str) -> Value {
     let Some(rbd) = find_binary("rbd") else {
         return json!({ "success": false, "missing_engine": true, "message": "`rbd` is not installed." });
     };
+    if clean.starts_with("/dev/rbd") && has_mounted_child_partition(clean) {
+        return json!({
+            "success": false,
+            "locked": true,
+            "message": format!("Cannot unmap {}: one or more partitions on this RBD device are still mounted.", clean)
+        });
+    }
     match Command::new(rbd).args(["unmap", clean]).output() {
         Ok(o) if o.status.success() => {
             let mut list = list_remote_mounts();
@@ -441,7 +496,14 @@ pub fn rbd_unmap(dev_or_spec: &str) -> Value {
     }
 }
 
-/// Safely detach a tracked SSHFS, NBD, or Ceph RBD remote mount.
+fn has_mounted_child_partition(dev: &str) -> bool {
+    let prefix = format!("{}p", dev);
+    read_active_mounts()
+        .iter()
+        .any(|m| m.source == dev || m.source.starts_with(&prefix))
+}
+
+/// Safely detach a tracked SSHFS, NBD, iSCSI, or Ceph RBD remote mount.
 pub fn unmount_remote_mount(target: &str) -> Value {
     let mut items = list_remote_mounts();
     let needle = target.trim();
@@ -455,7 +517,21 @@ pub fn unmount_remote_mount(target: &str) -> Value {
     };
 
     let item = items[idx].clone();
-    if !item.mount_point.is_empty() {
+    if item.protocol == "iscsi" {
+        return iscsi_logout(&item.target);
+    }
+
+    if let Some(dev) = &item.dev_node {
+        if has_mounted_child_partition(dev) {
+            return json!({
+                "success": false,
+                "locked": true,
+                "message": format!("Cannot detach {}: child partitions are still mounted. Unmount them first.", dev)
+            });
+        }
+    }
+
+    if !item.mount_point.is_empty() && item.protocol == "sshfs" {
         let mut ok = Command::new("umount")
             .arg(&item.mount_point)
             .status()

@@ -27,10 +27,12 @@ pub fn spawn_watchdog(shutdown: Arc<AtomicBool>) {
             thread::sleep(Duration::from_millis(500));
             ticks = ticks.wrapping_add(1);
 
-            if ticks.is_multiple_of(30) {
+            #[allow(clippy::manual_is_multiple_of)]
+            if ticks % 30 == 0 {
                 let _ = flush_active_rw_volumes();
             }
-            if ticks.is_multiple_of(120) {
+            #[allow(clippy::manual_is_multiple_of)]
+            if ticks % 120 == 0 {
                 let cleaned = cleanup_zombie_fuse_mounts();
                 if cleaned > 0 {
                     log(

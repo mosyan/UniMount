@@ -32,6 +32,58 @@ const WORKER_COUNT: usize = 4;
 const QUEUE_BOUND: usize = 32;
 const MAX_BODY_BYTES: usize = 1024 * 1024; // 1 MB cap
 
+static PROMPT_REFRESH_RUNNING: AtomicBool = AtomicBool::new(false);
+static PROMPT_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Coalesce prompt.state refreshes into at most one background worker thread (prevents thread bursts).
+fn schedule_prompt_refresh() {
+    PROMPT_REFRESH_PENDING.store(true, Ordering::SeqCst);
+    if PROMPT_REFRESH_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(|| {
+        loop {
+            PROMPT_REFRESH_PENDING.store(false, Ordering::SeqCst);
+            unimount_core::prompt_state::refresh_prompt_state();
+            if !PROMPT_REFRESH_PENDING.load(Ordering::SeqCst) {
+                PROMPT_REFRESH_RUNNING.store(false, Ordering::SeqCst);
+                if PROMPT_REFRESH_PENDING.load(Ordering::SeqCst)
+                    && !PROMPT_REFRESH_RUNNING.swap(true, Ordering::SeqCst)
+                {
+                    continue;
+                }
+                break;
+            }
+        }
+    });
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn json_response(status: u16, body: &Value, origin: Option<&str>) -> Response<std::io::Cursor<Vec<u8>>> {
     let payload = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
     let mut resp = Response::from_data(payload).with_status_code(StatusCode(status));
@@ -154,18 +206,32 @@ fn process_http_request(mut req: Request, expected_token: &str, web_session_secr
         return;
     }
 
-    // 6. Parse request body (with strict 1 MB cap) or GET query action
+    // 6. Parse request body (with strict 1 MB cap) or GET query params (URL-decoded)
     let payload: Value = if method == Method::Get {
-        let mut action = "status".to_string();
+        let mut map = serde_json::Map::new();
+        map.insert("action".to_string(), Value::String("status".to_string()));
         if let Some((_, qs)) = url.split_once('?') {
             for pair in qs.split('&') {
                 if let Some((k, v)) = pair.split_once('=') {
-                    if k == "action" {
-                        action = v.to_string();
+                    let dk = percent_decode_query(k);
+                    let dv = percent_decode_query(v);
+                    if dk == "refresh_engines" || dk == "dry_run" || dk == "lazy" {
+                        map.insert(dk, Value::Bool(dv == "true" || dv == "1"));
+                    } else if dk == "limit" {
+                        if let Ok(n) = dv.parse::<u64>() {
+                            map.insert(dk, Value::Number(n.into()));
+                        }
+                    } else if !dk.is_empty() {
+                        map.insert(dk, Value::String(dv));
                     }
                 }
             }
         }
+        let action = map
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("status")
+            .to_string();
         if !is_readonly_action(&action) {
             let _ = req.respond(json_response(
                 405,
@@ -174,7 +240,7 @@ fn process_http_request(mut req: Request, expected_token: &str, web_session_secr
             ));
             return;
         }
-        json!({ "action": action })
+        Value::Object(map)
     } else if method == Method::Post {
         if let Some(len) = req.body_length() {
             if len > MAX_BODY_BYTES {
@@ -254,15 +320,32 @@ fn process_http_request(mut req: Request, expected_token: &str, web_session_secr
     let result = handle_action(action, &payload);
     if !is_readonly_action(action) {
         invalidate_partition_cache();
-        thread::spawn(|| {
-            unimount_core::prompt_state::refresh_prompt_state();
-        });
+        schedule_prompt_refresh();
     }
     let _ = req.respond(json_response(200, &result, origin.as_deref()));
 }
 
+fn peer_has_supplementary_gid(pid: i32, target_gid: u32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let Ok(status) = fs::read_to_string(format!("/proc/{}/status", pid)) else {
+        return false;
+    };
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Groups:") {
+            return rest
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok())
+                .any(|g| g == target_gid);
+        }
+    }
+    false
+}
+
 /// Verify Unix domain socket peer credentials using Linux `SO_PEERCRED`.
-/// Permits root (`uid == 0`), the active desktop user, or members of the authorized `unimount`/desktop GID.
+/// Permits root (`uid == 0`), the active desktop user, or members of the authorized `unimount`/desktop GID
+/// (checking both primary GID and supplementary `Groups:` from `/proc/<pid>/status`).
 fn verify_unix_peer_cred(stream: &UnixStream, desktop_uid: u32, auth_gid: Option<u32>) -> Result<(u32, u32), String> {
     let mut cred = libc::ucred {
         pid: 0,
@@ -286,7 +369,9 @@ fn verify_unix_peer_cred(stream: &UnixStream, desktop_uid: u32, auth_gid: Option
     let allowed = cred.uid == 0
         || cred.uid == my_uid
         || (desktop_uid >= 1000 && cred.uid == desktop_uid)
-        || auth_gid.map(|g| cred.gid == g).unwrap_or(false);
+        || auth_gid
+            .map(|g| cred.gid == g || peer_has_supplementary_gid(cred.pid, g))
+            .unwrap_or(false);
     if allowed {
         Ok((cred.uid, cred.gid))
     } else {
@@ -406,9 +491,7 @@ fn handle_unix_client(mut stream: UnixStream, expected_token: &str, desktop_uid:
                 let r = handle_action(action, &val);
                 if !is_readonly_action(action) {
                     invalidate_partition_cache();
-                    thread::spawn(|| {
-                        unimount_core::prompt_state::refresh_prompt_state();
-                    });
+                    schedule_prompt_refresh();
                 }
                 r
             }

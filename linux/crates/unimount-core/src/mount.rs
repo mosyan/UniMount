@@ -113,6 +113,16 @@ pub fn clear_all_mount_sentinels() {
     save_sentinel_unlocked(&HashMap::new());
 }
 
+/// Lookup an active sentinel mount point by block device node (used to match FUSE mounts like
+/// `apfs-fuse` whose `/proc/self/mountinfo` source column is `"apfs-fuse"` rather than `/dev/...`).
+pub fn sentinel_mount_point_for_dev(device_node: &str) -> Option<String> {
+    let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    load_sentinel_unlocked()
+        .values()
+        .find(|e| e.device_node == device_node && !e.mount_point.is_empty())
+        .map(|e| e.mount_point.clone())
+}
+
 /// Write-Ahead Crash Sentinel Startup Recovery (parity with commit `0a8fbe9`).
 /// Runs on elevated daemon startup before boot auto-mount:
 /// - Detects any RW mounts that were active when power was lost / kernel crashed.
@@ -265,6 +275,12 @@ pub fn flush_active_rw_volumes() -> usize {
 
     for img in crate::config::load_mounted_images_raw() {
         if matches!(img.mode.as_str(), "rw" | "cow") && syncfs_path(&img.mount_point) {
+            flushed += 1;
+        }
+    }
+
+    for bm in crate::storage_linux::list_tracked_btrfs_mounts() {
+        if bm.mode == "rw" && syncfs_path(&bm.mount_point) {
             flushed += 1;
         }
     }
@@ -467,8 +483,8 @@ pub fn remove_symlink_pin(rule: &PartitionRule) {
 }
 
 /// Scan non-active Linux swap partitions on the machine for active `swsusp` hibernation images
-/// (`S1SUSPEND`, `S2SUSPEND`, `ULSUSPEND` at offset 4086..4096) so UniMount never corrupts a
-/// hibernated sibling Linux OS by mounting its EXT4/Btrfs/XFS/F2FS partitions R/W!
+/// (`S1SUSPEND`, `S2SUSPEND`, `ULSUSPEND` at `page_size - 10`, checking both dynamic system page
+/// size for 16K/64K ARM64 kernels and standard 4096-byte x86/ARM pages).
 fn detect_hibernated_linux_swap() -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let active_swaps: HashSet<String> = fs::read_to_string("/proc/swaps")
@@ -477,6 +493,15 @@ fn detect_hibernated_linux_swap() -> Option<String> {
         .skip(1)
         .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
         .collect();
+
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let mut offsets: Vec<u64> = Vec::new();
+    if page_size >= 4096 {
+        offsets.push((page_size as u64) - 10);
+    }
+    if !offsets.contains(&4086) {
+        offsets.push(4086);
+    }
 
     let Ok(out) = Command::new("lsblk")
         .args(["-ln", "-o", "KNAME,FSTYPE"])
@@ -502,15 +527,46 @@ fn detect_hibernated_linux_swap() -> Option<String> {
         }
         if let Ok(mut f) = File::open(&dev) {
             let mut sig = [0u8; 10];
-            if f.seek(SeekFrom::Start(4086)).is_ok()
-                && f.read_exact(&mut sig).is_ok()
-                && (&sig == b"S1SUSPEND\0" || &sig == b"S2SUSPEND\0" || &sig == b"ULSUSPEND\0")
-            {
-                return Some(dev);
+            for &off in &offsets {
+                if f.seek(SeekFrom::Start(off)).is_ok()
+                    && f.read_exact(&mut sig).is_ok()
+                    && (&sig == b"S1SUSPEND\0" || &sig == b"S2SUSPEND\0" || &sig == b"ULSUSPEND\0")
+                {
+                    return Some(dev);
+                }
             }
         }
     }
     None
+}
+
+/// Build a full, non-overlapping Kernel 5.12+ `X-mount.idmap=...` specification covering `0..65534`
+/// that swaps `src_uid <-> dst_uid` and `src_gid <-> dst_gid` while preserving 1:1 identity for
+/// all other IDs (preventing unrelated inodes from collapsing to `65534/nobody`).
+pub fn build_idmap_mount_option(src_uid: u32, dst_uid: u32, src_gid: u32, dst_gid: u32) -> String {
+    fn emit_axis(prefix: char, src: u32, dst: u32, out: &mut Vec<String>) {
+        const MAX_ID: u32 = 65534;
+        if src == dst || src >= MAX_ID || dst >= MAX_ID {
+            out.push(format!("{}:0:0:{}", prefix, MAX_ID));
+            return;
+        }
+        let (lo, hi) = if src < dst { (src, dst) } else { (dst, src) };
+        if lo > 0 {
+            out.push(format!("{}:0:0:{}", prefix, lo));
+        }
+        out.push(format!("{}:{}:{}:1", prefix, lo, hi));
+        if hi > lo + 1 {
+            out.push(format!("{}:{}:{}:{}", prefix, lo + 1, lo + 1, hi - lo - 1));
+        }
+        out.push(format!("{}:{}:{}:1", prefix, hi, lo));
+        if MAX_ID > hi + 1 {
+            out.push(format!("{}:{}:{}:{}", prefix, hi + 1, hi + 1, MAX_ID - hi - 1));
+        }
+    }
+    let mut parts = Vec::new();
+    emit_axis('u', src_uid, dst_uid, &mut parts);
+    emit_axis('g', src_gid, dst_gid, &mut parts);
+    format!("X-mount.idmap={}", parts.join(" "))
 }
 
 /// Mount a Linux partition using native kernel drivers (or FUSE3 fallback) with full
@@ -846,28 +902,28 @@ fn execute_linux_mount(
     //    then `ntfs-3g` fallback (with FUSE3 `big_writes` retry for legacy/modern compatibility)
     if fs == "ntfs" {
         if kernel_fs_available("ntfs3") {
-            let base_opts = vec![
+            let mut base_opts = vec![
                 if is_ro { "ro" } else { "rw" }.to_string(),
                 format!("uid={}", uid),
                 format!("gid={}", gid),
                 "iocharset=utf8".to_string(),
             ];
-            let mut opts = base_opts.clone();
             if is_ro {
-                opts.push("noatime".to_string());
-            } else {
-                opts.push("windows_names".to_string());
-                if part.rule.steam_ntfs_guard {
-                    opts.push("exec".to_string());
-                }
+                base_opts.push("noatime".to_string());
+            } else if part.rule.steam_ntfs_guard {
+                base_opts.push("exec".to_string());
             }
             if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
-                opts.push("context=\"system_u:object_r:container_file_t:s0\"".to_string());
+                base_opts.push("context=system_u:object_r:container_file_t:s0".to_string());
+            }
+            let mut opts = base_opts.clone();
+            if !is_ro {
+                opts.push("windows_names".to_string());
             }
             if run_mount_cmd("ntfs3", &opts.join(","), dev, mount_point).is_ok() {
                 return Ok(("kernel:ntfs3".to_string(), is_ro || write_blocked));
             }
-            // Retry without `windows_names` (unsupported on Kernel 5.15 - 6.1 ntfs3)
+            // Retry without `windows_names` (unsupported on Kernel 5.15 - 6.1 ntfs3), preserving `exec` & SELinux context
             if !is_ro && run_mount_cmd("ntfs3", &base_opts.join(","), dev, mount_point).is_ok() {
                 return Ok(("kernel:ntfs3".to_string(), false));
             }
@@ -887,6 +943,9 @@ fn execute_linux_mount(
                     base_opts.push("exec".to_string());
                     base_opts.push("permissions".to_string());
                 }
+            }
+            if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
+                base_opts.push("context=system_u:object_r:container_file_t:s0".to_string());
             }
             let mut opts_bw = base_opts.clone();
             opts_bw.push("big_writes".to_string());
@@ -944,26 +1003,31 @@ fn execute_linux_mount(
 
     // SELinux Container/VM Auto-Labeling (Fedora / RHEL / openSUSE Enforcing)
     if part.rule.selinux_container_context && crate::gaming::is_selinux_enforcing() {
-        opts.push("context=\"system_u:object_r:container_file_t:s0\"".to_string());
+        opts.push("context=system_u:object_r:container_file_t:s0".to_string());
     }
 
     // Kernel 5.12+ Non-Destructive `idmap` Ownership Mount (zero disk inode modification!)
-    // Handles cross-distro UID mismatches (e.g. foreign UID 1001 vs local UID 1000) as well as root-owned dirs.
-    let (desktop_uid, _, _, _) = resolve_desktop_user();
+    // Uses full non-overlapping `u:` and `g:` mappings covering 0..65534 so unrelated inodes stay valid.
+    let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
     let target_uid = if desktop_uid >= 1000 { desktop_uid } else { uid };
+    let target_gid = if desktop_gid >= 1000 { desktop_gid } else { gid };
     let try_idmap = part.rule.idmap_current_user
         && target_uid >= 1000
         && crate::gaming::kernel_supports_idmap()
         && matches!(kernel_type, "ext4" | "ext3" | "ext2" | "btrfs" | "xfs");
     if try_idmap {
-        // Explicit foreign UID override (e.g., rule.linux_uid = 1001) or auto-map UID 0 -> desktop_uid
         let src_uid = if part.rule.linux_uid > 0 && part.rule.linux_uid != target_uid {
             part.rule.linux_uid
         } else {
             0
         };
+        let src_gid = if part.rule.linux_gid > 0 && part.rule.linux_gid != target_gid {
+            part.rule.linux_gid
+        } else {
+            0
+        };
         let mut idmap_opts = opts.clone();
-        idmap_opts.push(format!("X-mount.idmap=b:{}:{}:1", src_uid, target_uid));
+        idmap_opts.push(build_idmap_mount_option(src_uid, target_uid, src_gid, target_gid));
         if run_mount_cmd(kernel_type, &idmap_opts.join(","), dev, mount_point).is_ok() {
             return Ok((format!("kernel:{} (idmap {}->{})", kernel_type, src_uid, target_uid), forced_ro));
         }
@@ -1135,21 +1199,48 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         let _ = syncfs_path(&part.mount_point);
     }
 
-    // ZFS pool export (target specific pool name, never global `-a` on single partition)
+    // ZFS pool export (target specific pool name, never global `-a` on single partition; skip `umount`)
     if part.filesystem == "zfs" {
-        if let Some(zpool) = find_binary("zpool") {
-            let pool_name = if !part.fs_label.is_empty() {
-                part.fs_label.as_str()
+        let Some(zpool) = find_binary("zpool") else {
+            return json!({
+                "success": false,
+                "missing_engine": true,
+                "message": "OpenZFS (`zpool`) is not installed."
+            });
+        };
+        let pool_name = detect_zfs_pool_name(&part).unwrap_or_else(|| {
+            if !part.fs_label.is_empty() {
+                part.fs_label.clone()
             } else {
-                part.resolved_name.as_str()
-            };
-            let mut args = vec!["export"];
-            if force {
-                args.push("-f");
+                part.resolved_name.clone()
             }
-            args.push(pool_name);
-            let _ = Command::new(zpool).args(&args).status();
+        });
+        let mut args = vec!["export"];
+        if force {
+            args.push("-f");
         }
+        args.push(&pool_name);
+        return match Command::new(zpool).args(&args).output() {
+            Ok(out) if out.status.success() => {
+                clear_mount_sentinel(&part.gpt_uuid);
+                remove_symlink_pin(&part.rule);
+                invalidate_partition_cache();
+                log("INFO", &format!("[UNMOUNT] SUKSES: Exported OpenZFS pool '{}'", pool_name));
+                json!({
+                    "success": true,
+                    "message": format!("SUKSES: Exported OpenZFS pool '{}'.", pool_name)
+                })
+            }
+            Ok(out) => json!({
+                "success": false,
+                "message": format!(
+                    "zpool export '{}' failed: {}",
+                    pool_name,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            }),
+            Err(e) => json!({ "success": false, "message": e.to_string() }),
+        };
     }
 
     let mut umount_ok = Command::new("umount")
@@ -1250,6 +1341,12 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
     if part.is_host_os_drive {
         return json!({ "success": false, "message": "PROTECTED: Cannot wrap active Host OS partition in CoW Sandbox." });
     }
+    if part.mounted {
+        return json!({
+            "success": false,
+            "message": format!("{} is currently mounted at {}. Unmount it first before launching CoW Sandbox.", part.resolved_name, part.mount_point)
+        });
+    }
     if part.encrypted {
         return json!({ "success": false, "message": "Unlock the encrypted partition first before launching CoW Sandbox." });
     }
@@ -1262,7 +1359,16 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
     let stage = crate::engines::staging_base_dir("overlays").join(&ov_id);
     let lower_dir = stage.join("lower");
     let ram_dir = stage.join("ram");
-    let mount_dir = crate::linux_disk::default_mount_base().join(format!("{}_CoW_Sandbox", safe_name));
+    let occupied: HashSet<String> = read_active_mounts()
+        .into_iter()
+        .map(|m| m.mount_point)
+        .collect();
+    let mount_dir = crate::naming::resolve_collision_safe_mount_point(
+        &crate::linux_disk::default_mount_base(),
+        &format!("{}_CoW_Sandbox", safe_name),
+        &part.bsd_name,
+        &occupied,
+    );
 
     if let Err(e) = fs::create_dir_all(&lower_dir)
         .and_then(|_| fs::create_dir_all(&ram_dir))
@@ -1271,6 +1377,7 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
         return json!({ "success": false, "message": e.to_string() });
     }
 
+    let prev_ro = get_block_device_readonly(&part.device_node).unwrap_or(false);
     let _ = set_block_device_readonly(&part.device_node, true);
     let lower_str = lower_dir.to_string_lossy().to_string();
     let ram_str = ram_dir.to_string_lossy().to_string();
@@ -1280,6 +1387,9 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
     let mut ro_part = part.clone();
     ro_part.rule.write_blocker = true;
     if let Err(e) = execute_linux_mount(&ro_part, &lower_str, true, true, desktop_uid, desktop_gid) {
+        if !prev_ro {
+            let _ = set_block_device_readonly(&part.device_node, false);
+        }
         let _ = fs::remove_dir_all(&stage);
         let _ = fs::remove_dir(&mount_dir);
         return json!({ "success": false, "message": format!("Failed mounting CoW lowerdir R/O: {}", e) });
@@ -1292,6 +1402,9 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
         .unwrap_or(false)
     {
         let _ = Command::new("umount").arg(&lower_str).status();
+        if !prev_ro {
+            let _ = set_block_device_readonly(&part.device_node, false);
+        }
         let _ = fs::remove_dir_all(&stage);
         let _ = fs::remove_dir(&mount_dir);
         return json!({ "success": false, "message": "Failed mounting tmpfs RAM upperdir." });
@@ -1328,9 +1441,9 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
                 sub_mounts: vec![ram_str, lower_str],
                 mounted_at: Utc::now().to_rfc3339(),
             };
-            let mut imgs = crate::config::load_mounted_images_raw();
-            imgs.push(item);
-            crate::config::save_mounted_images(&imgs);
+            crate::config::update_mounted_images(|imgs| {
+                imgs.push(item);
+            });
             invalidate_partition_cache();
             log(
                 "INFO",
@@ -1350,6 +1463,9 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
         Ok(o) => {
             let _ = Command::new("umount").arg(&ram_str).status();
             let _ = Command::new("umount").arg(&lower_str).status();
+            if !prev_ro {
+                let _ = set_block_device_readonly(&part.device_node, false);
+            }
             let _ = fs::remove_dir_all(&stage);
             let _ = fs::remove_dir(&mount_dir);
             json!({
@@ -1360,6 +1476,9 @@ pub fn mount_partition_cow_sandbox(id: &str) -> Value {
         Err(e) => {
             let _ = Command::new("umount").arg(&ram_str).status();
             let _ = Command::new("umount").arg(&lower_str).status();
+            if !prev_ro {
+                let _ = set_block_device_readonly(&part.device_node, false);
+            }
             let _ = fs::remove_dir_all(&stage);
             let _ = fs::remove_dir(&mount_dir);
             json!({ "success": false, "message": e.to_string() })
@@ -1442,6 +1561,13 @@ pub fn toggle_write_blocker(gpt_uuid: &str, enabled: bool) -> Value {
 }
 
 pub fn kill_locks_and_eject(id: &str) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required to terminate locking processes and eject partitions."
+        });
+    }
     let Some(part) = resolve_partition(id) else {
         return json!({ "success": false, "message": format!("Partition '{}' not found.", id) });
     };
@@ -1530,15 +1656,16 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     );
     let _ = flush_active_rw_volumes();
 
-    // 0. Tear down active QEMU/KVM virtiofs bridges, OS Rescue chroots & remote mounts first
+    // 0. Tear down active QEMU/KVM virtiofs bridges & OS Rescue chroots first
     let _ = crate::virtiofs::stop_all_virtiofs_bridges();
     let _ = crate::rescue::cleanup_all_rescue_sessions();
-    let _ = crate::remote::unmount_all_remote_mounts();
 
-    // 1. Unmount all mounted images first
+    // 1. Unmount all mounted images and tracked Btrfs subvolume mounts
     let img_count = crate::images::unmount_all_images(shutdown_mode);
+    let _ = crate::storage_linux::unmount_all_btrfs_subvolumes(shutdown_mode);
 
-    // 2. Unmount ONLY UniMount-managed non-Host-OS partitions (protects unrelated /etc/fstab mounts!)
+    // 2. Unmount ONLY UniMount-managed non-Host-OS partitions BEFORE detaching NBD/RBD/iSCSI remotes!
+    //    (Allows unmounting user-mounted foreign OS partitions that are tracked in our sentinel.)
     let sentinel_uuids: HashSet<String> = {
         let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         load_sentinel_unlocked().keys().cloned().collect()
@@ -1550,7 +1677,7 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     let mut managed_zfs_pools: Vec<String> = Vec::new();
 
     for p in parts {
-        if is_protected_from_bulk_ops(&p) || !p.mounted {
+        if p.is_host_os_drive || !p.mounted {
             continue;
         }
         if !is_unimount_managed_mount(&p, &sentinel_uuids, &mount_base) {
@@ -1567,7 +1694,10 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
         }
     }
 
-    // 3. Export only UniMount-managed ZFS pools on shutdown
+    // 3. Detach remote mounts (SSHFS, NBD, RBD, iSCSI) AFTER all child partitions are unmounted
+    let _ = crate::remote::unmount_all_remote_mounts();
+
+    // 4. Export only UniMount-managed ZFS pools on shutdown
     if shutdown_mode {
         if !managed_zfs_pools.is_empty() {
             if let Some(zpool) = find_binary("zpool") {
@@ -1591,6 +1721,31 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
             img_count
         )
     })
+}
+
+/// Sleep/Suspend helper: flushes all RW/CoW mounts and cleanly unmounts ONLY standard managed
+/// partitions (never discarding active QEMU CoW or volatile RAM overlay sessions across laptop sleep!).
+pub fn unmount_managed_partitions_for_sleep() -> usize {
+    let _ = flush_active_rw_volumes();
+    let sentinel_uuids: HashSet<String> = {
+        let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        load_sentinel_unlocked().keys().cloned().collect()
+    };
+    let mount_base = crate::linux_disk::default_mount_base();
+    let mut count = 0usize;
+    for p in list_partitions(true) {
+        if p.is_host_os_drive || !p.mounted {
+            continue;
+        }
+        if !is_unimount_managed_mount(&p, &sentinel_uuids, &mount_base) {
+            continue;
+        }
+        if unmount_partition(&p.gpt_uuid, false)["success"].as_bool() == Some(true) {
+            count += 1;
+        }
+    }
+    unsafe { libc::sync() };
+    count
 }
 
 #[cfg(test)]
@@ -1648,5 +1803,16 @@ mod tests {
         clear_mount_sentinel("TEST-UUID-1234");
         let after = load_sentinel_unlocked();
         assert!(after.is_empty());
+    }
+
+    #[test]
+    fn test_build_idmap_mount_option_covers_full_range() {
+        let opt = build_idmap_mount_option(0, 1000, 0, 1000);
+        assert!(opt.starts_with("X-mount.idmap="));
+        assert!(opt.contains("u:0:1000:1"));
+        assert!(opt.contains("u:1:1:999"));
+        assert!(opt.contains("u:1000:0:1"));
+        assert!(opt.contains("g:0:1000:1"));
+        assert!(opt.contains("g:1001:1001:64533"));
     }
 }

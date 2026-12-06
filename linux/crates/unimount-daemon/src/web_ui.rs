@@ -153,6 +153,32 @@ pub fn has_valid_session_cookie(cookie_header: Option<&str>, session_secret: &st
         .unwrap_or(false)
 }
 
+fn form_url_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn extract_query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     let qs = query?;
     for pair in qs.split('&') {
@@ -220,7 +246,8 @@ pub fn handle_web_ui_request(
         let mut buf = Vec::new();
         let _ = req.as_reader().take(4096).read_to_end(&mut buf);
         let body = String::from_utf8_lossy(&buf);
-        if let Some(tok) = extract_query_param(Some(body.trim()), "token") {
+        if let Some(tok_raw) = extract_query_param(Some(body.trim()), "token") {
+            let tok = form_url_decode(tok_raw);
             if constant_time_eq(tok.trim(), api_token) {
                 respond_with_session_redirect(req, session_secret);
                 return;

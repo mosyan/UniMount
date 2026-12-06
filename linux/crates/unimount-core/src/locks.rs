@@ -17,6 +17,7 @@ const PROTECTED_PROCESSES: &[&str] = &[
     "dbus-daemon",
     "dbus-broker",
     "systemd-udevd",
+    "systemd-journal",
     "systemd-journald",
     "systemd-logind",
     "udevd",
@@ -121,11 +122,32 @@ pub fn find_mount_locks(mount_point: &str) -> Vec<LockInfo> {
             }
 
             if matched_path.is_none() {
+                if let Ok(exe) = fs::read_link(format!("/proc/{}/exe", pid)) {
+                    if is_under_mount(&exe, mp) {
+                        matched_path = Some(exe.to_string_lossy().to_string());
+                    }
+                }
+            }
+
+            if matched_path.is_none() {
                 if let Ok(fds) = fs::read_dir(format!("/proc/{}/fd", pid)) {
                     for fd_entry in fds.flatten() {
                         if let Ok(target) = fs::read_link(fd_entry.path()) {
                             if is_under_mount(&target, mp) {
                                 matched_path = Some(target.to_string_lossy().to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if matched_path.is_none() {
+                if let Ok(maps) = fs::read_to_string(format!("/proc/{}/maps", pid)) {
+                    for line in maps.lines() {
+                        if let Some(path_part) = line.split_whitespace().nth(5) {
+                            if path_part.starts_with('/') && is_under_mount(Path::new(path_part), mp) {
+                                matched_path = Some(path_part.to_string());
                                 break;
                             }
                         }
@@ -150,10 +172,11 @@ pub fn find_mount_locks(mount_point: &str) -> Vec<LockInfo> {
         }
     }
 
-    // Always supplement with `lsof +f -- <mp>` when installed (catches mmap-only & cross-user locks)
+    // Always supplement with `lsof -b -F pcLn +c 0 +f -- <mp>` when installed
+    // (-b avoids blocking on stale NFS/FUSE, L yields username, +c 0 yields untruncated command name)
     if let Some(lsof_bin) = find_binary("lsof") {
         if let Ok(out) = Command::new(lsof_bin)
-            .args(["-F", "pcun", "+f", "--", mp])
+            .args(["-b", "-F", "pcLn", "+c", "0", "+f", "--", mp])
             .output()
         {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -165,7 +188,7 @@ pub fn find_mount_locks(mount_point: &str) -> Vec<LockInfo> {
                     cur_pid = v.parse().unwrap_or(0);
                 } else if let Some(v) = line.strip_prefix('c') {
                     cur_cmd = v.to_string();
-                } else if let Some(v) = line.strip_prefix('u') {
+                } else if let Some(v) = line.strip_prefix('L') {
                     cur_user = v.to_string();
                 } else if let Some(v) = line.strip_prefix('n') {
                     if cur_pid > 1 && cur_pid != self_pid && seen.insert((cur_pid, v.to_string())) {

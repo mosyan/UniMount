@@ -354,6 +354,7 @@ pub fn probe_image_engines(force_refresh: bool) -> Value {
     let ewfmount = find_binary("ewfmount");
     let affuse = find_binary("affuse");
     let dmg2img = find_binary("dmg2img");
+    let simg2img = find_binary("simg2img");
 
     let val = json!({
         "losetup": losetup.is_some(),
@@ -370,6 +371,7 @@ pub fn probe_image_engines(force_refresh: bool) -> Value {
         "ewfmount": ewfmount.is_some(),
         "affuse": affuse.is_some(),
         "dmg2img": dmg2img.is_some(),
+        "simg2img": simg2img.is_some(),
         "overlayfs": kernel_fs_available("overlay"),
     });
 

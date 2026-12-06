@@ -29,11 +29,46 @@ fn escape_fstab_field(s: &str) -> String {
         .replace(['\n', '\r'], "")
 }
 
+/// Collect uppercase UUID=/PARTUUID= specs already declared outside UniMount's managed block.
+fn collect_existing_unmanaged_specs(existing: &str) -> std::collections::HashSet<String> {
+    let mut specs = std::collections::HashSet::new();
+    let mut in_block = false;
+    for line in existing.lines() {
+        let t = line.trim();
+        if t == BEGIN_MARKER {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            if t == END_MARKER {
+                in_block = false;
+            }
+            continue;
+        }
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(first) = t.split_whitespace().next() {
+            specs.insert(first.to_uppercase());
+        }
+    }
+    specs
+}
+
 /// Build the `# BEGIN UNIMOUNT MANAGED`..`# END UNIMOUNT MANAGED` fstab block from Per-UUID rules.
 pub fn generate_managed_fstab_block(
     cfg: &UniMountConfig,
     parts: &[PartitionInfo],
     lazy_automount: bool,
+) -> String {
+    generate_managed_fstab_block_filtered(cfg, parts, lazy_automount, &std::collections::HashSet::new())
+}
+
+fn generate_managed_fstab_block_filtered(
+    cfg: &UniMountConfig,
+    parts: &[PartitionInfo],
+    lazy_automount: bool,
+    existing_specs: &std::collections::HashSet<String>,
 ) -> String {
     let (desktop_uid, desktop_gid, _, _) = resolve_desktop_user();
     let ntfs_driver = {
@@ -47,15 +82,22 @@ pub fn generate_managed_fstab_block(
     let mut lines = vec![BEGIN_MARKER.to_string()];
 
     for p in parts {
-        if p.is_host_os_drive || p.encrypted || p.rule.ignored || !p.rule.enabled || !p.rule.auto_mount_boot {
+        if p.is_host_os_drive
+            || p.is_system_partition
+            || p.encrypted
+            || p.rule.ignored
+            || !p.rule.enabled
+            || !p.rule.auto_mount_boot
+            || p.rule.auto_mount_policy.as_deref() == Some("ask")
+        {
             continue;
         }
         // Only generate fstab entries for standard mountable kernel/FUSE filesystems with stable UUID
         let fstab_fs = match p.filesystem.as_str() {
             "ext4" | "ext3" | "ext2" | "btrfs" | "xfs" | "f2fs" | "exfat" => p.filesystem.as_str(),
-            "fat32" | "fat16" => "vfat",
+            "fat32" | "fat16" | "fat12" => "vfat",
             "ntfs" => ntfs_driver,
-            "hfs+" => "hfsplus",
+            "hfs+" | "hfsx" => "hfsplus",
             _ => continue,
         };
 
@@ -66,6 +108,9 @@ pub fn generate_managed_fstab_block(
         } else {
             continue;
         };
+        if existing_specs.contains(&spec.to_uppercase()) {
+            continue;
+        }
 
         let target_mp = escape_fstab_field(&p.target_mount_point);
         if !target_mp.starts_with('/') {
@@ -88,8 +133,20 @@ pub fn generate_managed_fstab_block(
         }
 
         if matches!(fstab_fs, "ntfs3" | "ntfs-3g" | "exfat" | "vfat" | "hfsplus") {
-            let uid = if p.rule.linux_uid > 0 { p.rule.linux_uid } else { desktop_uid };
-            let gid = if p.rule.linux_gid > 0 { p.rule.linux_gid } else { desktop_gid };
+            let uid = if p.rule.linux_uid > 0 {
+                p.rule.linux_uid
+            } else if cfg.global_settings.default_linux_uid > 0 {
+                cfg.global_settings.default_linux_uid
+            } else {
+                desktop_uid
+            };
+            let gid = if p.rule.linux_gid > 0 {
+                p.rule.linux_gid
+            } else if cfg.global_settings.default_linux_gid > 0 {
+                cfg.global_settings.default_linux_gid
+            } else {
+                desktop_gid
+            };
             opts.push(format!("uid={}", uid));
             opts.push(format!("gid={}", gid));
         }
@@ -138,13 +195,17 @@ pub fn generate_managed_fstab_block(
 }
 
 /// Idempotently replace (or append) UniMount's managed block inside an existing `/etc/fstab` text.
-pub fn merge_fstab_content(existing: &str, managed_block: &str) -> String {
+/// Returns `Err` if a `BEGIN_MARKER` exists without a matching `END_MARKER` (refuses swallowing user entries!).
+pub fn merge_fstab_content(existing: &str, managed_block: &str) -> Result<String, String> {
     let mut out: Vec<String> = Vec::new();
     let mut in_block = false;
     let mut replaced = false;
 
     for line in existing.lines() {
         if line.trim() == BEGIN_MARKER {
+            if in_block {
+                return Err("Nested BEGIN UNIMOUNT MANAGED marker found in /etc/fstab.".to_string());
+            }
             in_block = true;
             if !replaced {
                 out.push(managed_block.to_string());
@@ -161,6 +222,10 @@ pub fn merge_fstab_content(existing: &str, managed_block: &str) -> String {
         out.push(line.to_string());
     }
 
+    if in_block {
+        return Err("Unterminated BEGIN UNIMOUNT MANAGED marker (missing END marker) in /etc/fstab — refusing to overwrite user lines.".to_string());
+    }
+
     if !replaced {
         if !out.is_empty() && !out.last().map(|l| l.is_empty()).unwrap_or(true) {
             out.push(String::new());
@@ -172,7 +237,7 @@ pub fn merge_fstab_content(existing: &str, managed_block: &str) -> String {
     if !result.ends_with('\n') {
         result.push('\n');
     }
-    result
+    Ok(result)
 }
 
 fn verify_fstab_file(path: &Path) -> Result<String, String> {
@@ -203,9 +268,44 @@ fn verify_fstab_file(path: &Path) -> Result<String, String> {
 pub fn sync_safe_fstab(dry_run: bool, lazy_automount: bool) -> Value {
     let cfg = load_config();
     let parts = list_partitions(true);
-    let managed = generate_managed_fstab_block(&cfg, &parts, lazy_automount);
     let existing = fs::read_to_string(FSTAB_PATH).unwrap_or_default();
-    let merged = merge_fstab_content(&existing, &managed);
+    let existing_specs = collect_existing_unmanaged_specs(&existing);
+    let managed = generate_managed_fstab_block_filtered(&cfg, &parts, lazy_automount, &existing_specs);
+    let merged = match merge_fstab_content(&existing, &managed) {
+        Ok(m) => m,
+        Err(e) => {
+            return json!({
+                "success": false,
+                "preview": managed,
+                "message": format!("ANTI-EMERGENCY-MODE GUARD BLOCKED SAVE: {}", e)
+            });
+        }
+    };
+
+    if !dry_run && !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "managed_block": managed,
+            "message": "Root privileges required to write /etc/fstab."
+        });
+    }
+
+    // On real apply, create mountpoint directories BEFORE `findmnt --verify` so target-dir checks pass
+    if !dry_run {
+        for p in &parts {
+            if !p.is_host_os_drive
+                && !p.is_system_partition
+                && !p.rule.ignored
+                && p.rule.enabled
+                && p.rule.auto_mount_boot
+                && p.rule.auto_mount_policy.as_deref() != Some("ask")
+                && p.target_mount_point.starts_with('/')
+            {
+                let _ = fs::create_dir_all(&p.target_mount_point);
+            }
+        }
+    }
 
     // Always validate generated content via `findmnt --verify --tab-file` even on dry-run!
     let tmp_verify = std::env::temp_dir().join(format!(
@@ -242,24 +342,8 @@ pub fn sync_safe_fstab(dry_run: bool, lazy_automount: bool) -> Value {
         });
     }
 
-    if !is_root() {
-        return json!({
-            "success": false,
-            "requires_root": true,
-            "managed_block": managed,
-            "message": "Root privileges required to write /etc/fstab."
-        });
-    }
-
-    // Create mountpoint directories so systemd/mount never complains on boot
-    for p in &parts {
-        if !p.is_host_os_drive && !p.rule.ignored && p.rule.auto_mount_boot && p.target_mount_point.starts_with('/') {
-            let _ = fs::create_dir_all(&p.target_mount_point);
-        }
-    }
-
-    // Preserve backup for instant rollback
-    if Path::new(FSTAB_PATH).exists() {
+    // Preserve the original pre-UniMount `/etc/fstab.unimount.bak` without clobbering it on subsequent syncs
+    if Path::new(FSTAB_PATH).exists() && !Path::new(FSTAB_BACKUP_PATH).exists() {
         let _ = fs::copy(FSTAB_PATH, FSTAB_BACKUP_PATH);
     }
 
@@ -329,16 +413,20 @@ mod tests {
     fn test_merge_fstab_idempotent_and_escapes() {
         let orig = "UUID=root-1 / ext4 errors=remount-ro 0 1\n";
         let block1 = format!("{}\nUUID=win-1  /run/media/u/Win\\04011  ntfs3  rw,nofail,x-systemd.device-timeout=5s  0  0\n{}", BEGIN_MARKER, END_MARKER);
-        let merged1 = merge_fstab_content(orig, &block1);
+        let merged1 = merge_fstab_content(orig, &block1).unwrap();
         assert!(merged1.contains("UUID=root-1"));
         assert!(merged1.contains("nofail,x-systemd.device-timeout=5s"));
 
         // Re-merging with an updated block must replace cleanly without duplicating
         let block2 = format!("{}\nUUID=win-2  /mnt/data  ext4  ro,nofail,x-systemd.device-timeout=5s,x-systemd.automount  0  0\n{}", BEGIN_MARKER, END_MARKER);
-        let merged2 = merge_fstab_content(&merged1, &block2);
+        let merged2 = merge_fstab_content(&merged1, &block2).unwrap();
         assert!(!merged2.contains("UUID=win-1"));
         assert!(merged2.contains("UUID=win-2"));
         assert_eq!(merged2.matches(BEGIN_MARKER).count(), 1);
         assert_eq!(escape_fstab_field("/run/media/u/My Drive"), "/run/media/u/My\\040Drive");
+
+        // Unterminated BEGIN_MARKER must be rejected instead of swallowing trailing user lines
+        let broken = format!("UUID=root-1 / ext4 defaults 0 1\n{}\nUUID=user-2 /home ext4 defaults 0 2\n", BEGIN_MARKER);
+        assert!(merge_fstab_content(&broken, &block2).is_err());
     }
 }
