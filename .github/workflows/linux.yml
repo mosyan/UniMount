@@ -75,7 +75,7 @@ jobs:
           if [ "${{ matrix.arch }}" != "x86_64" ] && [ "${{ matrix.arch }}" != "i686" ]; then
             cargo build --release -p unimount-cli --manifest-path linux/Cargo.toml
           fi
-          CORE_DIR="linux/target/${{ matrix.target }}/release"
+          CORE_DIR="${PWD}/linux/target/${{ matrix.target }}/release"
           CORE_ONLY=1 bash linux/packaging/tarball/build-tarball.sh 1.0.0 ${{ matrix.arch }} "${CORE_DIR}"
           CORE_ONLY=1 bash linux/packaging/run/build-run.sh 1.0.0 ${{ matrix.arch }}
           bash linux/packaging/deb/build-deb.sh 1.0.0 ${{ matrix.deb_arch }} "${CORE_DIR}" "/nonexistent"
@@ -174,15 +174,15 @@ jobs:
     name: Alpine Linux (.apk musl + OpenRC)
     runs-on: ubuntu-22.04
     container:
-      image: alpine:3.21
+      image: alpine:latest
     steps:
       - uses: actions/checkout@v4
       - name: Build Alpine .apk packages
         run: |
-          apk add --no-cache alpine-sdk bash cargo rust pkgconf webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev
+          apk add alpine-sdk bash cargo rust pkgconf util-linux webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev
           adduser -D builder && addgroup builder abuild
           chown -R builder:builder linux
-          su - builder -c "cd $PWD && bash linux/packaging/alpine/build-alpine.sh 1.0.0"
+          su - builder -c "cd $PWD && ABUILD_NO_DEPS=1 bash linux/packaging/alpine/build-alpine.sh 1.0.0"
       - uses: actions/upload-artifact@v4
         with:
           name: UniMount-Linux-Alpine-apk
@@ -226,8 +226,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y flatpak flatpak-builder
-          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
           mkdir -p linux/target/release
           tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
           cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/

@@ -15,6 +15,6 @@ if ! command -v flatpak-builder >/dev/null 2>&1; then
   exit 1
 fi
 
-flatpak-builder --force-clean --repo="${WORK}/repo" "${WORK}/build" "${FP_DIR}/com.mosyans.UniMount.yml"
+flatpak-builder --user --force-clean --repo="${WORK}/repo" "${WORK}/build" "${FP_DIR}/com.mosyans.UniMount.yml"
 flatpak build-bundle "${WORK}/repo" "${OUT_DIR}/UniMount-${VERSION}-linux-${ARCH}.flatpak" com.mosyans.UniMount
 echo "[FLATPAK] Built ${OUT_DIR}/UniMount-${VERSION}-linux-${ARCH}.flatpak"

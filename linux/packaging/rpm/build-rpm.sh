@@ -29,6 +29,14 @@ else
 fi
 GUI_BIN_DIR="${4:-${LINUX_DIR}/target/release}"
 
+# Canonicalize to absolute paths because rpmbuild executes %install inside BUILD/
+if [[ -d "${CORE_BIN_DIR}" ]]; then
+  CORE_BIN_DIR="$(cd "${CORE_BIN_DIR}" && pwd)"
+fi
+if [[ -d "${GUI_BIN_DIR}" ]]; then
+  GUI_BIN_DIR="$(cd "${GUI_BIN_DIR}" && pwd)"
+fi
+
 COMP_BIN="${CORE_BIN_DIR}/unimount"
 if ! "${COMP_BIN}" version >/dev/null 2>&1; then
   COMP_BIN="${LINUX_DIR}/target/release/unimount"
@@ -74,6 +82,8 @@ ${AUTOREQ_LINE}
 Recommends:     fuse3, ntfs-3g, exfatprogs, e2fsprogs, cryptsetup, qemu-img, smartmontools, lsof
 
 %define _build_id_links none
+%define debug_package %{nil}
+%define __strip /bin/true
 
 %description
 Native Rust universal partition mounter, kernel BLKROSET 0-bit write-blocker,

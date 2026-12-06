@@ -12,13 +12,17 @@ if command -v abuild >/dev/null 2>&1; then
   rm -rf "${WORK}" && mkdir -p "${WORK}"
   cp "${REPO_ROOT}/linux/packaging/alpine/APKBUILD" "${WORK}/APKBUILD"
   sed -i "s|^pkgver=.*|pkgver=${VERSION}|" "${WORK}/APKBUILD"
-  (cd "${WORK}" && abuild-keygen -a -n && UNIMOUNT_REPO_ROOT="${REPO_ROOT}" REPODEST="${OUT_DIR}" abuild -r)
+  ABUILD_FLAGS="-r"
+  if [[ "${CI:-}" == "true" || "${ABUILD_NO_DEPS:-0}" == "1" ]]; then
+    ABUILD_FLAGS="-d"
+  fi
+  (cd "${WORK}" && abuild-keygen -a -n && UNIMOUNT_REPO_ROOT="${REPO_ROOT}" REPODEST="${OUT_DIR}" abuild ${ABUILD_FLAGS})
   echo "[ALPINE] Built .apk packages in ${OUT_DIR}"
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-  docker run --rm -v "${REPO_ROOT}:/src" alpine:3.21 sh -c "
-    apk add --no-cache alpine-sdk bash cargo rust pkgconf webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev &&
+  docker run --rm -v "${REPO_ROOT}:/src" alpine:latest sh -c "
+    apk add alpine-sdk bash cargo rust pkgconf util-linux webkit2gtk-4.1-dev gtk+3.0-dev libayatana-appindicator-dev librsvg-dev openssl-dev &&
     adduser -D builder && addgroup builder abuild &&
-    su - builder -c 'bash /src/linux/packaging/alpine/build-alpine.sh ${VERSION}'
+    su - builder -c 'ABUILD_NO_DEPS=1 bash /src/linux/packaging/alpine/build-alpine.sh ${VERSION}'
   "
 else
   echo "[ALPINE] Neither abuild nor running Docker daemon found; build inside Alpine container or GitHub Actions." >&2
