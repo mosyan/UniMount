@@ -466,6 +466,53 @@ pub fn remove_symlink_pin(rule: &PartitionRule) {
     }
 }
 
+/// Scan non-active Linux swap partitions on the machine for active `swsusp` hibernation images
+/// (`S1SUSPEND`, `S2SUSPEND`, `ULSUSPEND` at offset 4086..4096) so UniMount never corrupts a
+/// hibernated sibling Linux OS by mounting its EXT4/Btrfs/XFS/F2FS partitions R/W!
+fn detect_hibernated_linux_swap() -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let active_swaps: HashSet<String> = fs::read_to_string("/proc/swaps")
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+        .collect();
+
+    let Ok(out) = Command::new("lsblk")
+        .args(["-ln", "-o", "KNAME,FSTYPE"])
+        .output()
+    else {
+        return None;
+    };
+    if !out.status.success() {
+        return None;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let Some(kname) = parts.next() else {
+            continue;
+        };
+        let fstype = parts.next().unwrap_or("");
+        if !fstype.eq_ignore_ascii_case("swap") && !fstype.eq_ignore_ascii_case("swsuspend") {
+            continue;
+        }
+        let dev = format!("/dev/{}", kname);
+        if active_swaps.contains(&dev) {
+            continue;
+        }
+        if let Ok(mut f) = File::open(&dev) {
+            let mut sig = [0u8; 10];
+            if f.seek(SeekFrom::Start(4086)).is_ok()
+                && f.read_exact(&mut sig).is_ok()
+                && (&sig == b"S1SUSPEND\0" || &sig == b"S2SUSPEND\0" || &sig == b"ULSUSPEND\0")
+            {
+                return Some(dev);
+            }
+        }
+    }
+    None
+}
+
 /// Mount a Linux partition using native kernel drivers (or FUSE3 fallback) with full
 /// Forensic Write-Blocker, Dirty/Hibernation RO fallback, and Crash Sentinel recording.
 pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
@@ -604,6 +651,30 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                         "success": false,
                         "dirty": true,
                         "message": format!("{} superblock is '{}'. Run repair first or mount Read-Only.", part.resolved_name, part.superblock_state)
+                    });
+                }
+            }
+        }
+
+        // Cross-Distro Linux `swsusp` Hibernate Guard: if a sibling OS is hibernated in a swap partition,
+        // force Safe-RO on Linux filesystems to prevent kernel panic / filesystem corruption on resume!
+        if effective_mode == "rw"
+            && matches!(part.filesystem.as_str(), "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs")
+        {
+            if let Some(hib_swap) = detect_hibernated_linux_swap() {
+                let reason = format!(
+                    "Active Linux hibernation image (swsusp) detected on swap partition {} — blocking R/W to protect hibernated sibling OS",
+                    hib_swap
+                );
+                if safe_ro {
+                    effective_mode = "ro".to_string();
+                    ro_fallback = true;
+                    fallback_reason = reason;
+                } else {
+                    return json!({
+                        "success": false,
+                        "hibernated": true,
+                        "message": reason
                     });
                 }
             }
@@ -1283,6 +1354,9 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
         &format!("[SAFE-UNMOUNT] Running unmount_all (shutdown_mode={})...", shutdown_mode),
     );
     let _ = flush_active_rw_volumes();
+
+    // 0. Tear down any active OS Rescue chroot bind-mounts first
+    let _ = crate::rescue::cleanup_all_rescue_sessions();
 
     // 1. Unmount all mounted images first
     let img_count = crate::images::unmount_all_images(shutdown_mode);

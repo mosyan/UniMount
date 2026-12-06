@@ -163,6 +163,12 @@ COMMANDS:
   kill-eject <id>                        Terminate non-system lockers and force eject
   unlock <target> [--rw|--ro] [--type bitlocker|luks2|veracrypt|filevault]
                   [--password PW | --key 48-DIGIT | --stdin]
+  rescue <id> [--no-chroot | --cleanup]  1-Click OS Rescue & Chroot Mount (auto-cleanup)
+  lvm [ls | activate [vg]]               List or activate LVM2 Volume Groups (`vgchange -ay`)
+  btrfs <ls <id> | mount <id> <subvol> [--ro|--rw] | clone <id> <snap> <new>>
+                                         Btrfs subvolumes & Snapper/Timeshift Time-Travel
+  fstab <sync [--dry-run] [--lazy] | rollback>
+                                         Safe /etc/fstab sync (`findmnt --verify` + nofail)
   image mount <file> [--rw|--ro|--overlay|--cow]
   image unmount | detach <id|mp|name> [--discard|--commit]
   image inspect <file>                   Inspect 64KB+512B magic signature & disk metadata
@@ -595,6 +601,10 @@ fn main() {
             zeroize_string(&mut recovery_key);
             print_result(&opts, &res)
         }
+        "rescue" => handle_rescue_cmd(&opts, rest),
+        "lvm" => handle_lvm_cmd(&opts, rest),
+        "btrfs" => handle_btrfs_cmd(&opts, rest),
+        "fstab" => handle_fstab_cmd(&opts, rest),
         "image" => handle_image_cmd(&opts, rest),
         "bench" | "benchmark" => {
             let Some(id) = rest.first() else {
@@ -981,4 +991,154 @@ fn handle_logs_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
         }
     }
     EXIT_OK
+}
+
+fn handle_rescue_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    if rest.is_empty() || rest.first().map(|s| s.as_str()) == Some("ls") {
+        let res = call_api("list_rescue", json!({}));
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        return EXIT_OK;
+    }
+    if rest.iter().any(|a| a == "--cleanup") {
+        let Some(target) = rest.iter().find(|a| !a.starts_with('-')) else {
+            eprintln!("Usage: unimount rescue --cleanup <id|rescue_root>");
+            return EXIT_INVALID_ARGS;
+        };
+        let res = call_api("cleanup_rescue", json!({ "id": target }));
+        return print_result(opts, &res);
+    }
+    let Some(id) = rest.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("Usage: unimount rescue <id> [--no-chroot] [--cleanup]");
+        return EXIT_INVALID_ARGS;
+    };
+    let no_chroot = rest.iter().any(|a| a == "--no-chroot");
+    let res = call_api("mount_rescue", json!({ "id": id }));
+    let code = print_result(opts, &res);
+    if code != EXIT_OK || no_chroot || opts.json_out {
+        return code;
+    }
+    let Some(root) = res["rescue_root"].as_str() else {
+        return code;
+    };
+    let shell = if std::path::Path::new(root).join("bin/bash").exists() {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    };
+    println!("Entering chroot at {} ({}). Exit shell to automatically unmount all bind-mounts...", root, shell);
+    let _ = if unimount_core::security::is_root() {
+        Command::new("chroot").args([root, shell, "-l"]).status()
+    } else if let Some(sudo) = find_binary("sudo") {
+        Command::new(sudo).args(["chroot", root, shell, "-l"]).status()
+    } else {
+        eprintln!("Run manually as root: sudo chroot {} {}", root, shell);
+        return EXIT_OK;
+    };
+    println!("Chroot shell exited — cleaning up bind-mounts at {}...", root);
+    let cleanup = call_api("cleanup_rescue", json!({ "id": root }));
+    print_result(opts, &cleanup)
+}
+
+fn handle_lvm_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+    match sub {
+        "ls" | "list" => {
+            let res = call_api("lvm_list", json!({}));
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            EXIT_OK
+        }
+        "activate" => {
+            let mut payload = json!({});
+            if let Some(vg) = rest.get(1) {
+                payload["vg"] = json!(vg);
+            }
+            let res = call_api("lvm_activate", payload);
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Usage: unimount lvm [ls | activate [vg_name]]");
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_btrfs_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let Some(sub) = rest.first().map(|s| s.as_str()) else {
+        eprintln!("Usage: unimount btrfs <ls <id> | mount <id> <subvol> [--ro|--rw] | clone <id> <snap> <new_name>>");
+        return EXIT_INVALID_ARGS;
+    };
+    match sub {
+        "ls" | "list" => {
+            let Some(id) = rest.get(1) else {
+                eprintln!("Usage: unimount btrfs ls <id>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_api("btrfs_list", json!({ "id": id }));
+            if opts.json_out {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                return exit_code_for_response(&res);
+            }
+            if let Some(subs) = res["subvolumes"].as_array() {
+                println!("{:<6} {:<10} {:<22} PATH", "ID", "KIND", "DATE");
+                for s in subs {
+                    println!(
+                        "{:<6} {:<10} {:<22} {}",
+                        s["id"].as_u64().unwrap_or(0),
+                        s["kind"].as_str().unwrap_or("standard"),
+                        s["snapshot_date"].as_str().unwrap_or("-"),
+                        s["path"].as_str().unwrap_or("-")
+                    );
+                }
+                EXIT_OK
+            } else {
+                print_result(opts, &res)
+            }
+        }
+        "mount" => {
+            if rest.len() < 3 {
+                eprintln!("Usage: unimount btrfs mount <id> <subvol> [--ro|--rw]");
+                return EXIT_INVALID_ARGS;
+            }
+            let mode = if rest.iter().any(|a| a == "--ro") { "ro" } else { "rw" };
+            let res = call_api("btrfs_mount", json!({ "id": rest[1], "subvol": rest[2], "mode": mode }));
+            print_result(opts, &res)
+        }
+        "clone" => {
+            if rest.len() < 4 {
+                eprintln!("Usage: unimount btrfs clone <id> <snapshot_path> <new_subvol_name>");
+                return EXIT_INVALID_ARGS;
+            }
+            let res = call_api("btrfs_clone", json!({ "id": rest[1], "snapshot": rest[2], "new_name": rest[3] }));
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Unknown btrfs subcommand '{}'.", sub);
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+fn handle_fstab_cmd(opts: &GlobalOpts, rest: &[String]) -> i32 {
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("sync");
+    match sub {
+        "sync" => {
+            let dry_run = rest.iter().any(|a| a == "--dry-run");
+            let lazy = rest.iter().any(|a| a == "--lazy" || a == "--automount");
+            let res = call_api("fstab_sync", json!({ "dry_run": dry_run, "lazy": lazy }));
+            if !opts.json_out {
+                if let Some(block) = res["managed_block"].as_str() {
+                    println!("{}", block);
+                }
+            }
+            print_result(opts, &res)
+        }
+        "rollback" => {
+            let res = call_api("fstab_rollback", json!({}));
+            print_result(opts, &res)
+        }
+        _ => {
+            eprintln!("Usage: unimount fstab <sync [--dry-run] [--lazy] | rollback>");
+            EXIT_INVALID_ARGS
+        }
+    }
 }

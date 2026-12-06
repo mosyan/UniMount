@@ -57,12 +57,26 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "image_engines": image_engines,
         "mounted_images": mounted_images,
         "recent_images": cfg.recent_images,
+        "lvm_vgs": crate::storage_linux::list_lvm_vgs(),
+        "rescue_sessions": crate::rescue::list_rescue_sessions(),
         "recent_logs": recent_logs
     })
 }
 
 pub fn is_readonly_action(action: &str) -> bool {
-    matches!(action, "status" | "health" | "doctor" | "lsof" | "locks" | "logs" | "inspect_image")
+    matches!(
+        action,
+        "status"
+            | "health"
+            | "doctor"
+            | "lsof"
+            | "locks"
+            | "logs"
+            | "inspect_image"
+            | "list_rescue"
+            | "lvm_list"
+            | "btrfs_list"
+    )
 }
 
 pub fn handle_action(action: &str, payload: &Value) -> Value {
@@ -205,6 +219,51 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let enc_type = payload["encryption_type"].as_str();
             unlock_encrypted_volume(target, password, recovery_key, mode, enc_type)
         }
+        "mount_rescue" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::rescue::mount_os_rescue(id)
+        }
+        "cleanup_rescue" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::rescue::cleanup_os_rescue(id)
+        }
+        "list_rescue" => json!({
+            "success": true,
+            "sessions": crate::rescue::list_rescue_sessions()
+        }),
+        "lvm_list" => json!({
+            "success": true,
+            "volume_groups": crate::storage_linux::list_lvm_vgs()
+        }),
+        "lvm_activate" => {
+            let vg = payload["vg"].as_str();
+            crate::storage_linux::activate_lvm_vgs(vg)
+        }
+        "btrfs_list" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            crate::storage_linux::list_btrfs_subvolumes(id)
+        }
+        "btrfs_mount" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let subvol = payload["subvol"].as_str().unwrap_or("");
+            let ro = payload["mode"]
+                .as_str()
+                .map(|m| m.eq_ignore_ascii_case("ro"))
+                .unwrap_or(false);
+            crate::storage_linux::mount_btrfs_subvolume(id, subvol, ro)
+        }
+        "btrfs_clone" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let snap = payload["snapshot"].as_str().unwrap_or("");
+            let new_name = payload["new_name"].as_str().unwrap_or("");
+            crate::storage_linux::clone_btrfs_snapshot(id, snap, new_name)
+        }
+        "fstab_sync" => {
+            let dry_run = payload["dry_run"].as_bool().unwrap_or(false);
+            let lazy = payload["lazy"].as_bool().unwrap_or(false);
+            crate::fstab::sync_safe_fstab(dry_run, lazy)
+        }
+        "fstab_rollback" => crate::fstab::rollback_fstab(),
         "export_debug_bundle" => {
             let snap = build_status_snapshot(false);
             export_debug_bundle(&snap)

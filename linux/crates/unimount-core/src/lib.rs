@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
+pub mod fstab;
 pub mod images;
 pub mod linux_disk;
 pub mod locks;
@@ -20,7 +21,9 @@ pub mod magic;
 pub mod models;
 pub mod mount;
 pub mod naming;
+pub mod rescue;
 pub mod security;
+pub mod storage_linux;
 pub mod superblock;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
