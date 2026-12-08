@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "UniMount",
+  "version": "2.0.0",
+  "identifier": "com.mosyans.unimount",
+  "build": {
+    "frontendDist": "../../../app/ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "UniMount by Mosyans",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 960,
+        "minHeight": 620,
+        "center": true,
+        "resizable": true,
+        "decorations": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost ipc://localhost tauri://localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost asset://localhost; connect-src 'self' ipc: http://ipc.localhost ipc://localhost tauri://localhost http://127.0.0.1:19845",
+      "dangerousDisableAssetCspModification": ["script-src", "style-src"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
+    "publisher": "Mochamad Syaiful Anwar (Mosyans)",
+    "copyright": "Copyright (c) 2026 Mochamad Syaiful Anwar",
+    "category": "Utility",
+    "shortDescription": "Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Multi-Boot Guard for macOS",
+    "longDescription": "Universal2 (Apple Silicon + Intel/AMD) macOS Native Rust Edition: NTFS, EXT2/3/4, UFS2, OpenZFS, Btrfs/XFS/F2FS/LUKS2/BitLocker/VeraCrypt, APFS clonefile CoW & Snapshots, Chain-of-Custody BLAKE3/SHA-256 Forensics, and Multi-Boot Protection for macOS 11 Big Sur through macOS 27.",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "fileAssociations": [
+      {
+        "name": "UniMount Disk Image or Archive",
+        "description": "Disk Image or Archive handled by UniMount",
+        "ext": [
+          "iso", "img", "raw", "dd", "vhd", "vhdx", "qcow2", "vmdk", "vdi",
+          "dmg", "cdr", "sparseimage", "sparsebundle", "wim", "esd", "squashfs",
+          "erofs", "appimage", "e01", "ex01", "aff", "chd", "ova", "ipsw",
+          "aar", "yaa", "hc", "tc", "bin", "cue", "nrg", "mdf", "ccd",
+          "zip", "7z", "rar", "tar", "tgz", "txz", "tzst"
+        ]
+      }
+    ]
+  }
+}
+

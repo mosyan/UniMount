@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniMount macOS Setup Wizard</title>
+<style>
+  :root{--bg:#0d1017;--card:#151a24;--border:#273043;--accent:#3b82f6;--ok:#10b981;--warn:#f59e0b;--txt:#f1f5f9;--mut:#94a3b8}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;height:100vh;display:flex;flex-direction:column;user-select:none}
+  header{padding:18px 26px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;-webkit-app-region:drag}
+  h1{margin:0;font-size:18px;font-weight:700}
+  .steps{display:flex;gap:10px;padding:14px 26px;background:#10141e;border-bottom:1px solid var(--border)}
+  .step{font-size:12px;padding:6px 12px;border-radius:999px;background:var(--card);color:var(--mut);border:1px solid var(--border)}
+  .step.active{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+  main{flex:1;padding:24px 28px;overflow:auto}
+  .panel{display:none}.panel.active{display:block}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+  .box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .box h3{margin:0 0 8px;font-size:14px;color:#93c5fd}
+  .kv{font-size:13px;margin:5px 0;color:var(--mut)}.kv b{color:var(--txt)}
+  .preset{cursor:pointer;transition:.15s}.preset:hover,.preset.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .log{background:#090c12;border:1px solid var(--border);border-radius:10px;padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;height:210px;overflow:auto;color:#cbd5e1}
+  .bar{height:8px;background:#1e293b;border-radius:99px;overflow:hidden;margin:14px 0}
+  .bar>div{height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#10b981);transition:width .25s}
+  footer{padding:16px 26px;border-top:1px solid var(--border);display:flex;justify-content:space-between}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;min-height:36px}
+  button.sec{background:var(--card);border:1px solid var(--border);color:var(--txt)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+</style>
+</head>
+<body>
+<header>
+  <h1>UniMount macOS Native Rust — Setup Wizard v2.0</h1>
+  <span id="chipBadge" style="font-size:12px;color:#93c5fd">Probing hardware...</span>
+</header>
+<div class="steps">
+  <div class="step active" id="st1">1. Hardware & OS Audit</div>
+  <div class="step" id="st2">2. Profile & Engines</div>
+  <div class="step" id="st3">3. Install Daemon & CLI</div>
+  <div class="step" id="st4">4. Permissions & Verify</div>
+</div>
+<main>
+  <section class="panel active" id="p1">
+    <h2>macOS System & Architecture Audit (Big Sur 11 → macOS 27)</h2>
+    <p style="color:var(--mut);font-size:13px">UniMount Universal2 automatically adapts FUSE, Virtualization.framework, GPU blur, and bootloader guards to your exact Mac.</p>
+    <div class="grid">
+      <div class="box">
+        <h3>Hardware & macOS Tier</h3>
+        <div class="kv">macOS Version: <b id="osVer">-</b></div>
+        <div class="kv">Hardware Class: <b id="hwClass">-</b></div>
+        <div class="kv">Architecture / HVF: <b id="archHv">-</b></div>
+        <div class="kv">GPU / OCLP Tier: <b id="gpuTier">-</b></div>
+      </div>
+      <div class="box">
+        <h3>Recommended Engines</h3>
+        <div class="kv">FUSE Backend: <b id="recFuse">-</b></div>
+        <div class="kv">Linux VM Bridge: <b id="recVm">-</b></div>
+        <div class="kv">Homebrew Prefix: <b id="hbPrefix">-</b></div>
+        <div class="kv">Daemon Status: <b id="daemonStat">-</b></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="p2">
+    <h2>Select Installation Profile</h2>
+    <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
+      <div class="box preset selected" onclick="selectPreset('workstation', this)">
+        <h3>Workstation (Default)</h3>
+        <p class="kv">Auto-mount NTFS/EXT4/UFS2 R/W with 4-Layer Multi-Boot Hygiene & Safe Shutdown Guard.</p>
+      </div>
+      <div class="box preset" onclick="selectPreset('forensic', this)">
+        <h3>Forensic Investigator</h3>
+        <p class="kv">Enforces 0-Bit Write-Blocker (Strict R/O) on all disks & images + Chain-of-Custody BLAKE3/SHA-256.</p>
+      </div>
+      <div class="box preset" onclick="selectPreset('developer', this)">
+        <h3>Developer / Multi-Boot</h3>
+        <p class="kv">Enables CLI completions, SketchyBar/Prompt status, APFS clonefile CoW, & Unicode NFC bridge.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="p3">
+    <h2>Installing Privileged LaunchDaemon & CLI</h2>
+    <div class="bar"><div id="progFill"></div></div>
+    <div class="log" id="installLog">Ready to install UniMount root LaunchDaemon, `unimount` CLI, shell completions, and manpage...</div>
+  </section>
+
+  <section class="panel" id="p4">
+    <h2>Full Disk Access & Live Verification</h2>
+    <div class="box">
+      <h3>Final Step: Grant Full Disk Access (macOS TCC)</h3>
+      <p class="kv">Grant Full Disk Access to <b>UniMount.app</b> and <b>unimountd</b> so raw `/dev/rdisk*` superblock probing and Finder mounting work with zero repeated pop-ups.</p>
+      <div style="display:flex;gap:10px;margin-top:14px">
+        <button onclick="openFda()">Open Full Disk Access Settings</button>
+        <button class="sec" onclick="verifyHealth()">Re-Verify Daemon</button>
+      </div>
+      <div class="kv" style="margin-top:14px">Verification: <b id="verifyOut">Waiting...</b></div>
+    </div>
+  </section>
+</main>
+<footer>
+  <button class="sec" id="btnBack" onclick="nav(-1)" disabled>Back</button>
+  <button id="btnNext" onclick="nav(1)">Next</button>
+</footer>
+<script>
+let step = 1, selectedPreset = 'workstation';
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+
+function selectPreset(p, el) {
+  selectedPreset = p;
+  document.querySelectorAll('.preset').forEach(x => x.classList.remove('selected'));
+  el.classList.add('selected');
+}
+
+function renderStep() {
+  for (let i = 1; i <= 4; i++) {
+    document.getElementById('p' + i).classList.toggle('active', i === step);
+    document.getElementById('st' + i).classList.toggle('active', i === step);
+  }
+  document.getElementById('btnBack').disabled = step === 1;
+  document.getElementById('btnNext').textContent = step === 2 ? 'Install Now' : (step === 4 ? 'Finish' : 'Next');
+}
+
+async function nav(delta) {
+  if (step === 2 && delta === 1) {
+    step = 3; renderStep();
+    document.getElementById('btnNext').disabled = true;
+    const res = await invoke('run_macos_install', { preset: selectedPreset });
+    const log = document.getElementById('installLog');
+    log.textContent += '\n' + (res.message || JSON.stringify(res));
+    document.getElementById('progFill').style.width = '100%';
+    document.getElementById('btnNext').disabled = false;
+    return;
+  }
+  if (step === 4 && delta === 1) {
+    window.__TAURI__.window.getCurrentWindow().close();
+    return;
+  }
+  step = Math.max(1, Math.min(4, step + delta));
+  renderStep();
+  if (step === 4) verifyHealth();
+}
+
+async function openFda() { await invoke('open_fda_settings'); }
+async function verifyHealth() {
+  const r = await invoke('verify_daemon_health');
+  document.getElementById('verifyOut').textContent =
+    `Daemon Running: ${r.daemon_ready ? 'YES' : 'NO'} | LaunchDaemon Plist: ${r.plist_installed ? 'Installed' : 'Not Installed'}`;
+}
+
+window.addEventListener('DOMContentLoaded', async () => {
+  try {
+    if (window.__TAURI__?.event?.listen) {
+      window.__TAURI__.event.listen('setup-progress', (ev) => {
+        const d = ev.payload || {};
+        if (d.pct) document.getElementById('progFill').style.width = d.pct + '%';
+        if (d.msg) document.getElementById('installLog').textContent += '\n' + d.msg;
+      });
+    }
+    const env = await invoke('probe_macos_environment');
+    const c = env.capabilities || {};
+    document.getElementById('chipBadge').textContent = `${c.hardware_class || 'macOS'} (${c.arch || ''})`;
+    document.getElementById('osVer').textContent = `macOS ${c.os_version || '?'} (${c.os_codename || ''})`;
+    document.getElementById('hwClass').textContent = c.hardware_class || '-';
+    document.getElementById('archHv').textContent = `${c.arch || '-'} / HV=${c.hv_support}`;
+    document.getElementById('gpuTier').textContent = `${c.gpu_tier || '-'} (OCLP=${c.is_oclp})`;
+    document.getElementById('recFuse').textContent = c.recommended_fuse_backend || '-';
+    document.getElementById('recVm').textContent = c.recommended_vm_backend || '-';
+    document.getElementById('hbPrefix').textContent = `${c.preferred_homebrew_prefix || '-'} (Dual=${c.dual_homebrew_detected})`;
+    document.getElementById('daemonStat').textContent = env.daemon_running ? 'Running' : 'Not Running';
+  } catch (e) {
+    document.getElementById('chipBadge').textContent = 'Probe error: ' + e;
+  }
+});
+</script>
+</body>
+</html>

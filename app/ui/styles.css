@@ -1843,3 +1843,27 @@ html[data-theme="light"] .dirty-warning-strip {
   gap: 6px;
   flex-shrink: 0;
 }
+
+/* === macOS OCLP Non-Metal GPU Adaptive Guard (Big Sur 11 -> Tahoe 26 OCLP) === */
+html[data-gpu="legacy"] *,
+html[data-gpu="legacy"] *::before,
+html[data-gpu="legacy"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* === macOS 26 Tahoe / macOS 27 Golden Gate Liquid Glass & Touch-Friendly Tier === */
+html[data-macos-tier="liquid-glass"] .sidebar,
+html[data-macos-tier="liquid-glass"] .card,
+html[data-macos-tier="liquid-glass"] .modal-sheet {
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+}
+html[data-touch-ui="true"] button,
+html[data-touch-ui="true"] .nav-item,
+html[data-touch-ui="true"] .btn {
+  min-height: 36px;
+  min-width: 36px;
+}

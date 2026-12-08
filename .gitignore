@@ -32,6 +32,12 @@ linux/crates/unimount-setup/Cargo.lock
 linux/packaging/out/
 linux/packaging/work/
 
+# macOS Native Rust / Tauri & Helper build artifacts
+macos/target/
+macos/Cargo.lock
+macos/crates/unimount-setup/target/
+macos/crates/unimount-setup/Cargo.lock
+
 # Private Engineering Notes & Non-Redistributable Binaries
 ARTIKEL_ENGINEERING_UNIMOUNT.md
 IMPLEMENTATION_PLAN.md
