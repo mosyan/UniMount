@@ -12,8 +12,7 @@
   </p>
   <p>
     Created &amp; Engineered by <strong>Mochamad Syaiful Anwar</strong> (<a href="https://mosyans.web.id">mosyans.web.id</a>) ·
-    Repo Owner: <a href="https://github.com/mosyans"><strong>@mosyans</strong></a> ·
-    Contributor: <a href="https://github.com/mosyan"><strong>@mosyan</strong></a>
+    Repository: <a href="https://github.com/mosyan/UniMount"><strong>github.com/mosyan/UniMount</strong></a>
   </p>
 </div>
 
@@ -103,9 +102,12 @@ UniMount supports a **Hybrid Dual-Mode** FUSE strategy so it remains **100% open
 ### Option 1: Homebrew Tap (CLI + Completions + Man Page + GUI Cask)
 
 ```zsh
-brew tap mosyans/unimount
-brew install unimount            # Official CLI + man page + Zsh/Bash/Fish completions
-brew install --cask unimount     # (Optional) UniMount.app GUI & Menu Bar
+brew tap mosyan/unimount
+brew install unimount-rust          # macOS Native Rust Universal2 CLI + Daemon (Recommended)
+brew install --cask unimount-rust   # macOS Native Rust Universal2 GUI App & Menu Bar
+# Legacy v1.0 Ruby Edition:
+brew install unimount               # Official CLI + man page + Zsh/Bash/Fish completions
+brew install --cask unimount        # (Optional) UniMount.app GUI & Menu Bar
 ```
 
 ### Option 2: macOS Installer (`.pkg` / `.dmg`)
@@ -209,7 +211,6 @@ To build `.app`, `.pkg`, and `.dmg` from source:
 ## 👥 Author & Maintainers
 
 - **Author & Lead Engineer:** **Mochamad Syaiful Anwar** — [mosyans.web.id](https://mosyans.web.id)
-- **Primary Repo Owner:** [@mosyans](https://github.com/mosyans)
-- **Core Contributor:** [@mosyan](https://github.com/mosyan)
+- **Official Repository:** [github.com/mosyan/UniMount](https://github.com/mosyan/UniMount) ([@mosyan](https://github.com/mosyan))
 
 Released under the **MIT License**.

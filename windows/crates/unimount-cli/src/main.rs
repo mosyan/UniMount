@@ -401,8 +401,8 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                         "version": VERSION,
                         "platform": "windows",
                         "author": "Mochamad Syaiful Anwar",
-                        "github_owner": "https://github.com/mosyans",
-                        "github_contributor": "https://github.com/mosyan",
+                        "github_owner": "https://github.com/mosyan",
+                        "repository": "https://github.com/mosyan/UniMount",
                         "url": "https://mosyans.web.id"
                     })
                 );
@@ -421,7 +421,8 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                         "version": VERSION,
                         "platform": "windows",
                         "author": "Mochamad Syaiful Anwar",
-                        "github_owner": "https://github.com/mosyans/UniMount",
+                        "github_owner": "https://github.com/mosyan/UniMount",
+                        "repository": "https://github.com/mosyan/UniMount",
                         "github_contributor": "https://github.com/mosyan",
                         "website": "https://mosyans.web.id",
                         "description": "Universal Partition Mounter, Forensic Write-Blocker, Images/Archives & Crypto Mounter for Windows (Strict Non-WSL)."
@@ -439,8 +440,7 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
                     opts.color("4;34", "https://mosyans.web.id")
                 );
                 println!(
-                    "GitHub: Owner {} (https://github.com/mosyans/UniMount) | Contributor {} (https://github.com/mosyan)",
-                    opts.color("36", "@mosyans"),
+                    "GitHub: Repository {} (https://github.com/mosyan/UniMount)",
                     opts.color("36", "@mosyan")
                 );
             }

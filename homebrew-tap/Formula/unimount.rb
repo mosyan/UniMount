@@ -1,11 +1,11 @@
-# Homebrew Formula for UniMount CLI (`brew install mosyans/unimount/unimount`)
+# Homebrew Formula for UniMount CLI (`brew install mosyan/unimount/unimount`)
 class Unimount < Formula
   desc "Universal Partition Mounter, Forensic Write-Blocker & Multi-Boot Daemon for macOS"
-  homepage "https://mosyans.web.id"
-  url "https://github.com/mosyans/UniMount/archive/refs/tags/v1.0.0.tar.gz"
+  homepage "https://github.com/mosyan/UniMount"
+  url "https://github.com/mosyan/UniMount/archive/refs/tags/v1.0.0.tar.gz"
   sha256 "3f81d01c7557751825e6803b8936643e60aa229bed6a61a44616d9c30dcab9f9"
   license "MIT"
-  head "https://github.com/mosyans/UniMount.git", branch: "main"
+  head "https://github.com/mosyan/UniMount.git", branch: "main"
 
   depends_on :macos
 

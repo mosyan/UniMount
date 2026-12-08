@@ -56,7 +56,7 @@ if command -v xbps-create >/dev/null 2>&1; then
       --architecture "${ARCH}" \
       --pkgver "unimount-${VERSION}_1" \
       --desc "Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine" \
-      --homepage "https://github.com/mosyans/UniMount" \
+      --homepage "https://github.com/mosyan/UniMount" \
       --license "MIT" \
       --maintainer "Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>" \
       --dependencies "${DEPS}" \

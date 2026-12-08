@@ -32,7 +32,7 @@ end
   ['about --json', -> {
     out, _, st = Open3.capture3('/usr/bin/ruby', CLI, 'about', '--json')
     data = JSON.parse(out) rescue {}
-    st.success? && data['github_owner'] == 'https://github.com/mosyans/UniMount' && data['github_contributor'] == 'https://github.com/mosyan'
+    st.success? && data['github_owner'] == 'https://github.com/mosyan/UniMount' && data['repository'] == 'https://github.com/mosyan/UniMount'
   }],
   ['completions zsh', -> {
     out, _, st = Open3.capture3('/usr/bin/ruby', CLI, 'completions', 'zsh')

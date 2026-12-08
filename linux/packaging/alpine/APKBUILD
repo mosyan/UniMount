@@ -3,7 +3,7 @@ pkgname=unimount
 pkgver=1.0.0
 pkgrel=0
 pkgdesc="Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Crypto Unlocker & Disk Image Engine"
-url="https://github.com/mosyans/UniMount"
+url="https://github.com/mosyan/UniMount"
 arch="x86_64 aarch64 x86 armv7"
 license="MIT"
 depends="util-linux $pkgname-cli=$pkgver-r$pkgrel"

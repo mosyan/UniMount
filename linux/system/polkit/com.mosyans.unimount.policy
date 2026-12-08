@@ -4,7 +4,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>UniMount by Mosyans</vendor>
-  <vendor_url>https://github.com/mosyans/UniMount</vendor_url>
+  <vendor_url>https://github.com/mosyan/UniMount</vendor_url>
 
   <action id="com.mosyans.unimount.setup">
     <description>Install UniMount filesystem tools and configure unimountd daemon</description>

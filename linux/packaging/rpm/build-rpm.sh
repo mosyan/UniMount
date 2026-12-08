@@ -75,7 +75,7 @@ Version:        ${VERSION}
 Release:        1%{?dist}
 Summary:        Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine
 License:        MIT
-URL:            https://github.com/mosyans/UniMount
+URL:            https://github.com/mosyan/UniMount
 ${REQUIRES_LINE}
 ${CONFLICTS_LINE}
 ${AUTOREQ_LINE}

@@ -321,7 +321,7 @@ fn main() {
                 "arch": std::env::consts::ARCH,
                 "author": "Mochamad Syaiful Anwar (@mosyans)",
                 "website": "https://mosyans.web.id",
-                "repository": "https://github.com/mosyans/UniMount",
+                "repository": "https://github.com/mosyan/UniMount",
                 "license": "MIT"
             });
             if opts.json_out {
@@ -334,7 +334,7 @@ fn main() {
                 );
                 println!("Author : Mochamad Syaiful Anwar (@mosyans)");
                 println!("Web    : https://mosyans.web.id");
-                println!("Repo   : https://github.com/mosyans/UniMount");
+                println!("Repo   : https://github.com/mosyan/UniMount");
                 println!("License: MIT");
             }
             EXIT_OK

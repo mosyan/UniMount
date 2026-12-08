@@ -16,25 +16,43 @@ PLIST_DST="/Library/LaunchDaemons/com.mosyans.unimountd.plist"
 mkdir -p "${SUPPORT_DIR}/bin" "${SUPPORT_DIR}/helpers" "${SUPPORT_DIR}/scripts" "${SUPPORT_DIR}/vol_icons" "/var/run/unimount"
 chmod 0755 "${SUPPORT_DIR}" "${SUPPORT_DIR}/bin" "${SUPPORT_DIR}/helpers" "${SUPPORT_DIR}/scripts" "/var/run/unimount"
 
-# Locate staged binaries from .app bundle or local script directory
+# Locate staged binaries from .app bundle, extracted CLI tarball, Homebrew pkgshare, or source checkout
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SBIN_SRC=""
 if [ -d "${APP_DIR}/Contents/Resources/bin" ]; then
   BIN_SRC="${APP_DIR}/Contents/Resources/bin"
   HELPER_SRC="${APP_DIR}/Contents/Helpers"
   PLIST_SRC="${APP_DIR}/Contents/Resources/system/com.mosyans.unimountd.plist"
   ICON_SRC="${APP_DIR}/Contents/Resources/vol_icons"
+elif [ -d "${SCRIPT_DIR}/bin" ] && [ -f "${SCRIPT_DIR}/bin/unimountd" ]; then
+  # Extracted unimount-cli-<ver>-macos-*.tar.gz layout
+  BIN_SRC="${SCRIPT_DIR}/bin"
+  HELPER_SRC="${SCRIPT_DIR}/helpers"
+  PLIST_SRC="${SCRIPT_DIR}/system/com.mosyans.unimountd.plist"
+  ICON_SRC="${SCRIPT_DIR}/vol_icons"
+elif [ -f "${SCRIPT_DIR}/com.mosyans.unimountd.plist" ] && [ -f "${SCRIPT_DIR}/../../sbin/unimountd" ]; then
+  # Homebrew pkgshare layout (#{HOMEBREW_PREFIX}/share/unimount-rust)
+  BIN_SRC="${SCRIPT_DIR}/../../bin"
+  SBIN_SRC="${SCRIPT_DIR}/../../sbin"
+  HELPER_SRC="${SCRIPT_DIR}/helpers"
+  PLIST_SRC="${SCRIPT_DIR}/com.mosyans.unimountd.plist"
+  ICON_SRC="${SCRIPT_DIR}/vol_icons"
 else
+  # Source repository checkout layout
   BIN_SRC="${SCRIPT_DIR}/../../target/universal"
   HELPER_SRC="${SCRIPT_DIR}/../../target/helpers"
   PLIST_SRC="${SCRIPT_DIR}/../system/com.mosyans.unimountd.plist"
   ICON_SRC="${SCRIPT_DIR}/../../app/resources/vol_icons"
 fi
 
-for b in unimountd unimount; do
-  if [ -f "${BIN_SRC}/${b}" ]; then
-    install -m 0755 -o root -g wheel "${BIN_SRC}/${b}" "${SUPPORT_DIR}/bin/${b}"
-  fi
-done
+if [ -f "${BIN_SRC}/unimount" ]; then
+  install -m 0755 -o root -g wheel "${BIN_SRC}/unimount" "${SUPPORT_DIR}/bin/unimount"
+fi
+if [ -n "${SBIN_SRC}" ] && [ -f "${SBIN_SRC}/unimountd" ]; then
+  install -m 0755 -o root -g wheel "${SBIN_SRC}/unimountd" "${SUPPORT_DIR}/bin/unimountd"
+elif [ -f "${BIN_SRC}/unimountd" ]; then
+  install -m 0755 -o root -g wheel "${BIN_SRC}/unimountd" "${SUPPORT_DIR}/bin/unimountd"
+fi
 
 for h in unimount-da-guard unimount-vm-helper; do
   if [ -f "${HELPER_SRC}/${h}" ]; then

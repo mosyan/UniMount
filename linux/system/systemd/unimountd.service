@@ -1,6 +1,6 @@
 [Unit]
 Description=UniMount Linux Native Privileged Mount & Multi-Boot Protection Daemon
-Documentation=https://github.com/mosyans/UniMount
+Documentation=https://github.com/mosyan/UniMount
 After=local-fs.target dbus.service
 Before=shutdown.target reboot.target halt.target poweroff.target
 

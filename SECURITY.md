@@ -20,7 +20,7 @@ Because **UniMount** operates a privileged Root LaunchDaemon (`unimountd`) for m
 
 If you discover a security vulnerability in **UniMount**, please **do not open a public issue**. Instead, report it privately via:
 
-- **GitHub Security Advisories:** `https://github.com/mosyans/UniMount/security/advisories/new`
+- **GitHub Security Advisories:** `https://github.com/mosyan/UniMount/security/advisories/new`
 - **Maintainer Contact:** Mochamad Syaiful Anwar (`2023.syaiful.anwar@student.unsia.ac.id`) / Contributor `@mosyan` (`cipooel_4321@yahoo.com`)
 
 Please include steps to reproduce, macOS version/architecture (`arm64` or `x86_64`), and relevant logs (`unimount debug-bundle`).

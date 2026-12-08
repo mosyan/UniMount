@@ -19,7 +19,7 @@
 
     <Icon Id="UniMountIcon.ico" SourceFile="$(var.IconsDir)\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="UniMountIcon.ico" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/mosyans/UniMount" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/mosyan/UniMount" />
     <Property Id="ARPURLINFOABOUT" Value="https://mosyans.web.id" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.WixDir)\License.rtf" />

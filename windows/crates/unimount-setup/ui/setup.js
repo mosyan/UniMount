@@ -231,7 +231,7 @@ function renderFooter(stepNum) {
   if (stepNum === 1) {
     left.innerHTML = `
       <button type="button" class="btn btn-tertiary" onclick="closeWindow()">Cancel Setup</button>
-      <span class="body-sm">MIT Open Source · github.com/mosyans/UniMount</span>
+      <span class="body-sm">MIT Open Source · github.com/mosyan/UniMount</span>
     `;
     right.innerHTML = `
       <button type="button" class="btn btn-primary" onclick="goToStep(2)">

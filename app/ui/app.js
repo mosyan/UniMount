@@ -1760,16 +1760,12 @@ function openAboutModal() {
         </div>
         <div class="about-creator-box" style="margin-top:8px;">
           <div style="text-align:left;">
-            <div style="font-size:11px;color:var(--text-muted);">GitHub Maintainer &amp; Contributor</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Owner: <strong>@mosyans</strong> · Contributor: <strong>@mosyan</strong></div>
+            <div style="font-size:11px;color:var(--text-muted);">Official GitHub Repository</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Repository: <strong>mosyan/UniMount</strong></div>
           </div>
           <div style="display:flex;gap:6px;">
-            <button class="about-web-btn" onclick="openExternalUrl('https://github.com/mosyans/UniMount')">
-              <span>@mosyans</span>
-              <span>↗</span>
-            </button>
-            <button class="about-web-btn" onclick="openExternalUrl('https://github.com/mosyan')">
-              <span>@mosyan</span>
+            <button class="about-web-btn" onclick="openExternalUrl('https://github.com/mosyan/UniMount')">
+              <span>mosyan/UniMount</span>
               <span>↗</span>
             </button>
           </div>

@@ -1,4 +1,5 @@
 # Homebrew Cask for UniMount macOS Native Rust Edition (Universal2: Apple Silicon + Intel/AMD)
+# Install via: `brew install --cask mosyan/unimount/unimount-rust`
 cask "unimount-rust" do
   version "2.0.0"
   sha256 :no_check

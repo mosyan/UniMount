@@ -115,7 +115,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>
-Homepage: https://github.com/mosyans/UniMount
+Homepage: https://github.com/mosyan/UniMount
 Depends: ${DEPENDS_LINE}
 $(printf "%b" "${CONFLICTS_LINE}")
 Recommends: ntfs-3g, exfatprogs | exfat-fuse, e2fsprogs, cryptsetup, qemu-utils, libarchive-tools, smartmontools, lsof, polkitd | policykit-1

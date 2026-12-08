@@ -1,4 +1,5 @@
 # Homebrew Formula for UniMount macOS Native Rust CLI + Daemon (Universal2)
+# Install via: `brew install mosyan/unimount/unimount-rust`
 class UnimountRust < Formula
   desc "Universal2 Rust Partition Mounter, Forensic 0-Bit Write-Blocker & Multi-Boot Daemon for macOS"
   homepage "https://github.com/mosyan/UniMount"
@@ -14,6 +15,7 @@ class UnimountRust < Formula
     sbin.install "bin/unimountd"
     pkgshare.install "system/com.mosyans.unimountd.plist"
     pkgshare.install "install-macos-rust.sh"
+    generate_completions_from_executable(bin/"unimount", "completions")
   end
 
   def caveats

@@ -29,12 +29,14 @@
 
 ```zsh
 # Tambahkan official tap
-brew tap mosyans/unimount
+brew tap mosyan/unimount
 
-# Install CLI + man page + Zsh/Bash/Fish completions
+# Install macOS Native Rust Universal2 CLI + Daemon (Direkomendasikan)
+brew install unimount-rust
+brew install --cask unimount-rust
+
+# Atau install Legacy v1.0 Ruby Edition:
 brew install unimount
-
-# (Opsional) Install UniMount.app (Menu Bar & Control Center GUI)
 brew install --cask unimount
 ```
 

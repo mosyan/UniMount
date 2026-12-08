@@ -242,7 +242,7 @@ Get-FileHash .\\UniMount-{ver}-win-x64.msi -Algorithm SHA256
 
 <div align="center">
 
-<sub>Engineered & Maintained by <a href="https://github.com/mosyans">@mosyans</a> &amp; <a href="https://github.com/mosyan">@mosyan</a> · <a href="https://mosyans.web.id">mosyans.web.id</a> · Built with Rust, Tauri v2, and Zero Compromises</sub>
+<sub>Engineered & Maintained by <a href="https://github.com/mosyan/UniMount">@mosyan/UniMount</a> · <a href="https://mosyans.web.id">mosyans.web.id</a> · Built with Rust, Tauri v2, and Zero Compromises</sub>
 
 </div>
 """
@@ -250,7 +250,7 @@ Get-FileHash .\\UniMount-{ver}-win-x64.msi -Algorithm SHA256
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--repo", default="mosyans/UniMount")
+    ap.add_argument("--repo", default="mosyan/UniMount")
     ap.add_argument("--tag", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--assets-dir", default="")

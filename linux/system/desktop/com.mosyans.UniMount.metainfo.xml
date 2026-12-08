@@ -18,8 +18,8 @@
   </description>
   <launchable type="desktop-id">com.mosyans.UniMount.desktop</launchable>
   <url type="homepage">https://mosyans.web.id</url>
-  <url type="vcs-browser">https://github.com/mosyans/UniMount</url>
-  <url type="bugtracker">https://github.com/mosyans/UniMount/issues</url>
+  <url type="vcs-browser">https://github.com/mosyan/UniMount</url>
+  <url type="bugtracker">https://github.com/mosyan/UniMount/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
     <release version="1.0.0" date="2026-12-06">

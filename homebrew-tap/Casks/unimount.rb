@@ -1,12 +1,12 @@
-# Homebrew Cask for UniMount GUI + CLI (`brew install --cask mosyans/unimount/unimount`)
+# Homebrew Cask for UniMount GUI + CLI (`brew install --cask mosyan/unimount/unimount`)
 cask "unimount" do
   version "1.0.0"
   sha256 "bdad59f5746dbfa4429ba58cd773b8eddec48e3679ad9bb5898d0d8fa59531e3"
 
-  url "https://github.com/mosyans/UniMount/releases/download/v#{version}/UniMount-#{version}.dmg"
+  url "https://github.com/mosyan/UniMount/releases/download/v#{version}/UniMount-#{version}.dmg"
   name "UniMount"
   desc "Universal Partition Mounter, Forensic Write-Blocker & Multi-Boot Guard for macOS"
-  homepage "https://mosyans.web.id"
+  homepage "https://github.com/mosyan/UniMount"
 
   depends_on macos: ">= :big_sur"
 
