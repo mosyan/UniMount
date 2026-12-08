@@ -261,6 +261,36 @@ jobs:
             dist/UniMount-${{ needs.resolve-meta.outputs.version }}-Legacy-${{ matrix.arch }}.msi
             dist/UniMount-${{ needs.resolve-meta.outputs.version }}-Legacy-${{ matrix.arch }}-Portable.zip
 
+  # 4b. macOS Native Rust Universal2 (Apple Silicon arm64 + Intel/AMD x86_64, macOS 11-27)
+  macos-universal:
+    name: macOS Native Rust (Universal2 + arm64 + x86_64)
+    needs: resolve-meta
+    runs-on: macos-14
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build Universal2 & Arch-Specific macOS Artifacts
+        run: |
+          chmod +x macos/packaging/build-macos-universal.sh
+          ./macos/packaging/build-macos-universal.sh "${{ needs.resolve-meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-universal
+          path: |
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}.dmg
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}.pkg
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-macos-universal.dmg
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-macos-arm64.dmg
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-macos-x86_64.dmg
+            dist/UniMount-${{ needs.resolve-meta.outputs.version }}-macos-universal.pkg
+            dist/unimount-cli-${{ needs.resolve-meta.outputs.version }}-macos-universal.tar.gz
+            dist/unimount-cli-${{ needs.resolve-meta.outputs.version }}-macos-arm64.tar.gz
+            dist/unimount-cli-${{ needs.resolve-meta.outputs.version }}-macos-x86_64.tar.gz
+
   # 5. Aggregate ALL Multi-OS Artifacts, Generate SHA256SUMS.txt & Luxury Release Page
   publish-release:
     name: Publish Unified Multi-OS GitHub Release
@@ -274,6 +304,7 @@ jobs:
       - linux-alpine
       - windows-modern
       - windows-legacy
+      - macos-universal
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

@@ -1,0 +1,53 @@
+name: macOS Native Rust CI (Universal2 Big Sur 11 -> macOS 27)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'macos/**'
+      - 'app/ui/**'
+      - '.github/workflows/macos-rust.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'macos/**'
+      - 'app/ui/**'
+      - '.github/workflows/macos-rust.yml'
+
+jobs:
+  macos-rust-build-and-test:
+    name: Build, Test, Clippy & Universal2 Verify (arm64 + x86_64)
+    runs-on: macos-14
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust Universal2 Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Run Unit & Darwin FFI Integration Tests
+        run: cargo test --manifest-path macos/Cargo.toml --workspace -- --nocapture
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --manifest-path macos/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Build Universal2 Binaries, .dmg, .pkg & CLI Tarballs
+        run: |
+          chmod +x macos/packaging/build-macos-universal.sh
+          ./macos/packaging/build-macos-universal.sh 2.0.0
+      - name: Verify Universal2 Slices, minOS 11.0 & CLI Exit Codes
+        run: |
+          set -euo pipefail
+          for b in unimountd unimount UniMount unimount-setup; do
+            lipo -info "macos/target/universal/${b}" | grep -q "x86_64 arm64"
+            otool -l "macos/target/universal/${b}" | grep -q "minos 11.0"
+          done
+          macos/target/universal/unimount version | grep -q "2.0.0"
+          macos/target/universal/unimount --json capabilities | grep -q "hardware_class"
+          macos/target/universal/unimount --json doctor | grep -q "checks"
+          set +e
+          macos/target/universal/unimount __invalid_cmd__
+          RC=$?
+          set -e
+          test "$RC" -eq 2
+

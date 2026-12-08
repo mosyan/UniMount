@@ -33,6 +33,11 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 
     # Row builders — Desktop & Workstation Matrix
     mac_row = join_links([
+        L(f"UniMount-{ver}-macos-universal.dmg", "**Universal2 DMG**"),
+        L(f"UniMount-{ver}-macos-universal.pkg", "**Universal2 PKG**"),
+        L(f"UniMount-{ver}-macos-arm64.dmg", "Apple Silicon DMG"),
+        L(f"UniMount-{ver}-macos-x86_64.dmg", "Intel/AMD DMG"),
+        L(f"unimount-cli-{ver}-macos-universal.tar.gz", "CLI `.tar.gz`"),
         L(f"UniMount-{ver}.dmg", "**DMG**"),
         L(f"UniMount-{ver}.pkg", "**PKG**"),
     ])
@@ -114,7 +119,7 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 **Universal Partition Mounter · Kernel 0-Bit Write-Blocker · Unified Crypto Unlocker · Zero-Copy Disk Images & CoW Overlays · 60s Multi-Boot Safety Guard**
 
 [![Version](https://img.shields.io/badge/Release-{tag}-0ea5e9?style=for-the-badge&logo=github)](https://github.com/{repo}/releases/tag/{tag})
-[![macOS](https://img.shields.io/badge/macOS-Monterey%2B-111827?style=for-the-badge&logo=apple&logoColor=white)](#-desktop--workstation-downloads)
+[![macOS](https://img.shields.io/badge/macOS-Big%20Sur%2011%20%E2%86%92%2027-111827?style=for-the-badge&logo=apple&logoColor=white)](#-desktop--workstation-downloads)
 [![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%86%92%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#-desktop--workstation-downloads)
 [![Linux](https://img.shields.io/badge/Linux-Kernel%203.10%20%E2%86%92%207.x-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#-linux-universal-3264-bit-static-musl-core--embedded-web-ui)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](https://github.com/{repo}/blob/main/LICENSE)

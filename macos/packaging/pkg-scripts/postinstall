@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ -x "/Applications/UniMount.app/Contents/Resources/scripts/install-macos-rust.sh" ]; then
+  /bin/sh "/Applications/UniMount.app/Contents/Resources/scripts/install-macos-rust.sh"
+fi
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/UniMount.app" 2>/dev/null || true
+exit 0
+
