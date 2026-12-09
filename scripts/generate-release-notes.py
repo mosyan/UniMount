@@ -32,14 +32,18 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
         return link(base, available, fname, label)
 
     # Row builders — Desktop & Workstation Matrix
-    mac_row = join_links([
+    mac_primary = join_links([
         L(f"UniMount-{ver}-macos-universal.dmg", "**Universal2 DMG**"),
         L(f"UniMount-{ver}-macos-universal.pkg", "**Universal2 PKG**"),
         L(f"UniMount-{ver}-macos-arm64.dmg", "Apple Silicon DMG"),
         L(f"UniMount-{ver}-macos-x86_64.dmg", "Intel/AMD DMG"),
-        L(f"unimount-cli-{ver}-macos-universal.tar.gz", "CLI `.tar.gz`"),
-        L(f"UniMount-{ver}.dmg", "**DMG**"),
-        L(f"UniMount-{ver}.pkg", "**PKG**"),
+        L(f"UniMount-{ver}.dmg", "Legacy DMG"),
+        L(f"UniMount-{ver}.pkg", "Legacy PKG"),
+    ])
+    mac_cli = join_links([
+        L(f"unimount-cli-{ver}-macos-universal.tar.gz", "**CLI Universal** `.tar.gz`"),
+        L(f"unimount-cli-{ver}-macos-arm64.tar.gz", "CLI `arm64`"),
+        L(f"unimount-cli-{ver}-macos-x86_64.tar.gz", "CLI `x86_64`"),
     ])
 
     win_x64_modern = join_links([
@@ -138,7 +142,7 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 
 | Platform | Architecture / Edition | Primary Installer | Portable / Universal Packages | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **🍎 macOS** | Apple Silicon & Intel (`Universal`) | {mac_row} | — | Monterey 12+ · Native Cocoa GUI, LaunchDaemon, macFUSE + `ntfs-3g` + `fuse2fs` + `fuse-ufs` |
+| **🍎 macOS** | Apple Silicon (`arm64`) & Intel/AMD (`x86_64`) | {mac_primary} | {mac_cli} | Big Sur 11 → macOS 27 · Native Rust Universal2, Tauri v2 GUI, CLI/TUI, Web UI, LaunchDaemon, macFUSE + `ntfs-3g` + `fuse2fs` + `fuse-ufs` |
 | **🪟 Windows 10 / 11** | `x86_64` (64-bit Modern) | {win_x64_modern} | {win_whpx or '—'} | Strict Non-WSL · Native Rust Tauri v2 + SYSTEM Service + WinFsp/WinBtrfs |
 | **🪟 Windows 10 / 11** | `x86` (32-bit Modern) | {win_x86_modern} | — | Enterprise WiX MSI + CLI + PowerShell Completions |
 | **🪟 Windows Classic** | `x64` (XP SP3 → Win 11) | {win_x64_classic} | — | Zero WebView2 / Zero `.NET` native Win32 C++ Classic Edition |
@@ -201,8 +205,14 @@ msiexec /i UniMount-{ver}-win-x64.msi /qn
 ```
 
 ```bash
-# macOS PKG Install (Monterey 12+)
-sudo installer -pkg UniMount-{ver}.pkg -target /
+# macOS Universal2 PKG Install (Big Sur 11 → macOS 27, Apple Silicon & Intel/AMD)
+sudo installer -pkg UniMount-{ver}-macos-universal.pkg -target /
+
+# macOS Homebrew Cask (Desktop GUI + CLI) & Formula (Headless CLI + Daemon)
+brew tap mosyan/unimount https://github.com/mosyan/UniMount
+brew install --cask mosyan/unimount/unimount-rust
+# or CLI/Daemon only:
+brew install mosyan/unimount/unimount-rust
 ```
 
 </details>
@@ -210,6 +220,11 @@ sudo installer -pkg UniMount-{ver}.pkg -target /
 ---
 
 ## ✨ What's Included in {tag}
+
+### 🍎 macOS Native Rust Edition v2.0 (Universal2 `arm64` + `x86_64`, Big Sur 11 → macOS 27)
+- **5-Crate Native Rust Workspace & Split-Entitlement Darwin Helpers:** `unimount-core` (26 modules), `unimount-daemon` (Root LaunchDaemon + UDS + HTTP/Web Control Center), `unimount-cli` (with 4-tab `ratatui` TUI & shell completions), `unimount-app` (Tauri v2 Native GUI `unimount-gui`), `unimount-setup` (4-step Wizard), plus `unimount-da-guard` (DiskArbitration) & `unimount-vm-helper` (Virtualization.framework).
+- **Universal Disk Image & Archive Mounting + Genuine Volatile RAM-Overlay:** Full support for `.zip`, `.rar`, `.7z`, `.tar*`, `.gz`, `.xz`, `.bz2`, `.zst`, `.cpio`, `.cab`, `.deb`, `.xar`, `.ova`, `.ipsw`, `.aar`/`.yaa`, `.iso`, `.dmg`, `.img`, `.qcow2`, `.vmdk`, `.vdi`, `.vhdx`, `.e01`, `.aff`, `.erofs`, `.wim`, `.chd`, `.simg`, with non-root Finder readability (`chown` to desktop user) and genuine 256 MiB volatile `ram://` RAM-Overlay + APFS Copy-on-Write (`clonefile`) 0-bit SHA-256 overlays.
+- **macOS-Exclusive Forensic, Multi-Boot & Hardware Capabilities:** `libproc` open-file lock inspector, APFS Snapshot & Time Machine Time-Travel, Boot Camp / Hackintosh OpenCore EFI Guard, macOS Virtualization.framework Linux Micro-VM Bridge, Mach-O/SIP/macFUSE/FSKit probe, Keychain-backed BitLocker/LUKS/VeraCrypt/FileVault unlock, and bundled offline `vendor/` FUSE drivers (`ntfs-3g`, `ext4fuse`, `fuse-ufs`).
 
 ### 🐧 Linux Native 2-Tier Architecture & 27 Linux-Exclusive Capabilities
 - **2-Tier, 1-Codebase Rust Architecture:** Tier 1 Modern 64-bit Tauri v2 Desktop + Tier 2 Universal 32/64-bit Zero-GLIBC Static `musl` Core (`x86_64`, `aarch64`, `i686`, `armv7`) with Embedded Modern Web UI (`unimount web`) and init-agnostic services (**systemd**, **OpenRC**, **runit**, **SysVinit**).
