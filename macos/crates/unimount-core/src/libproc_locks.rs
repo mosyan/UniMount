@@ -22,7 +22,13 @@ const PROTECTED_COMMANDS: &[&str] = &[
     "loginwindow",
     "mds",
     "mds_stores",
+    "fseventsd",
     "diskarbitrationd",
+    "diskmanagementd",
+    "ntfs-3g",
+    "fuse2fs",
+    "fuse-ufs",
+    "go-nfsv4",
     "unimountd",
     "UniMount",
 ];
@@ -47,21 +53,40 @@ mod darwin_ffi {
         pub proc_fdtype: u32,
     }
 
-    #[repr(C)]
+    pub const PROC_PIDTBSDINFO: c_int = 3;
+
+    #[repr(C, align(8))]
+    pub struct ProcBsdInfo {
+        pub pbi_flags: u32,
+        pub pbi_status: u32,
+        pub pbi_xstatus: u32,
+        pub pbi_pid: u32,
+        pub pbi_ppid: u32,
+        pub pbi_uid: u32,
+        pub pbi_gid: u32,
+        pub pbi_ruid: u32,
+        pub pbi_rgid: u32,
+        pub pbi_svuid: u32,
+        pub pbi_svgid: u32,
+        pub rfu_1: u32,
+        pub _rest: [u8; 88],
+    }
+
+    #[repr(C, align(8))]
     pub struct VnodePathInfo {
         // sizeof(struct vnode_info) == 152, sizeof(struct vnode_info_path) == 1176
         pub _vnode_info: [u8; 152],
         pub vip_path: [c_char; MAXPATHLEN],
     }
 
-    #[repr(C)]
+    #[repr(C, align(8))]
     pub struct ProcVnodePathInfo {
         // sizeof(struct proc_vnodepathinfo) == 2352
         pub pvi_cdir: VnodePathInfo,
         pub pvi_rdir: VnodePathInfo,
     }
 
-    #[repr(C)]
+    #[repr(C, align(8))]
     pub struct VnodeFdInfoWithPath {
         // sizeof(struct proc_fileinfo) == 24, sizeof(struct vnode_fdinfowithpath) == 1200
         pub _pfi: [u8; 24],
@@ -106,8 +131,26 @@ fn path_matches_mount(candidate: &str, mount_point: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 fn pid_username(pid: i32) -> String {
-    // Best-effort process owner via ps only if needed, otherwise quick UID lookup
-    let _ = pid;
+    use darwin_ffi::*;
+    let mut bsd: ProcBsdInfo = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDTBSDINFO,
+            0,
+            &mut bsd as *mut ProcBsdInfo as *mut libc::c_void,
+            std::mem::size_of::<ProcBsdInfo>() as libc::c_int,
+        )
+    };
+    if rc > 0 {
+        unsafe {
+            let pw = libc::getpwuid(bsd.pbi_uid);
+            if !pw.is_null() {
+                return CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned();
+            }
+        }
+        return bsd.pbi_uid.to_string();
+    }
     String::new()
 }
 
@@ -115,10 +158,15 @@ fn pid_username(pid: i32) -> String {
 #[cfg(target_os = "macos")]
 pub fn find_locks_native(mount_point: &str) -> Vec<LockInfo> {
     use darwin_ffi::*;
-    let mp_clean = mount_point.trim_end_matches('/');
-    if mp_clean.is_empty() || !Path::new(mp_clean).exists() {
+    let mp_raw = mount_point.trim_end_matches('/');
+    if mp_raw.is_empty() || !Path::new(mp_raw).exists() {
         return Vec::new();
     }
+    // Canonicalize `/tmp/...` -> `/private/tmp/...` so it matches XNU vnode paths
+    let mp_canon = std::fs::canonicalize(mp_raw)
+        .map(|p| p.to_string_lossy().trim_end_matches('/').to_string())
+        .unwrap_or_else(|_| mp_raw.to_string());
+    let mp_clean = mp_canon.as_str();
 
     let mut locks: Vec<LockInfo> = Vec::new();
     let mut seen: HashSet<(u32, String)> = HashSet::new();

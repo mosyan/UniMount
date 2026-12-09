@@ -194,16 +194,25 @@ pub fn hash_target_dual(
             report_path: Some(out_str.to_string()),
         };
         if let Ok(pretty) = serde_json::to_string_pretty(&report_obj) {
-            if fs::write(out_str, pretty).is_ok() {
-                if crate::security::is_root() {
-                    let (uid, gid, _, _) = resolve_desktop_user();
-                    if let Ok(cp) = std::ffi::CString::new(out_str) {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let open_res = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .mode(0o644)
+                .open(out_str);
+            if let Ok(mut rf) = open_res {
+                if rf.write_all(pretty.as_bytes()).is_ok() {
+                    if crate::security::is_root() {
+                        let (uid, gid, _, _) = resolve_desktop_user();
                         unsafe {
-                            libc::chown(cp.as_ptr(), uid, gid);
+                            libc::fchown(rf.as_raw_fd(), uid as libc::uid_t, gid as libc::gid_t);
                         }
                     }
+                    saved_report = Some(out_str.to_string());
                 }
-                saved_report = Some(out_str.to_string());
             }
         }
     }
@@ -271,8 +280,9 @@ pub fn start_ddrescue_clone(source: &str, dest_image: &str, mapfile: Option<&str
         return json!({ "success": false, "message": e });
     }
 
+    // Note: Darwin does not support Linux `O_DIRECT` (`ddrescue -d`); `/dev/rdisk*` is already unbuffered.
     let out = Command::new(&ddrescue)
-        .args(["-d", "-r3", &src_path, dest_image.trim(), &map_path])
+        .args(["-r3", &src_path, dest_image.trim(), &map_path])
         .output();
 
     match out {

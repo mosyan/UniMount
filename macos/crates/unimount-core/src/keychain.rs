@@ -13,12 +13,22 @@ const KEYCHAIN_SERVICE: &str = "com.mosyans.unimount.crypto";
 
 /// Check if Touch ID / biometric hardware is enrolled on this Mac.
 pub fn biometric_status() -> Value {
-    let out = Command::new("/usr/bin/bioutil").arg("-r").output().ok();
+    let (uid, _, _, _) = crate::security::resolve_desktop_user();
+    let out = if crate::security::is_root() && uid >= 501 {
+        Command::new("/bin/launchctl")
+            .args(["asuser", &uid.to_string(), "/usr/bin/bioutil", "-c"])
+            .output()
+            .ok()
+    } else {
+        Command::new("/usr/bin/bioutil").arg("-c").output().ok()
+    };
     let enrolled = out
         .as_ref()
         .map(|o| {
             let s = String::from_utf8_lossy(&o.stdout).to_lowercase();
-            s.contains("touch id") && !s.contains("0 fingerprints")
+            (s.contains("biometric template") || s.contains("touch id"))
+                && !s.contains("0 biometric")
+                && !s.contains("0 fingerprints")
         })
         .unwrap_or(false);
 
@@ -34,6 +44,11 @@ pub fn store_volume_secret(volume_id: &str, secret: &str) -> Result<(), String> 
     if clean_id.is_empty() || secret.is_empty() {
         return Err("Volume ID and secret must be non-empty.".to_string());
     }
+    if clean_id.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        || secret.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return Err("Keychain ID and secret cannot contain control characters.".to_string());
+    }
     // Pass secret via `security -i` stdin (NEVER via command-line argv!)
     use std::io::Write;
     use std::process::Stdio;
@@ -46,13 +61,14 @@ pub fn store_volume_secret(volume_id: &str, secret: &str) -> Result<(), String> 
         .map_err(|e| format!("Failed launching macOS security CLI: {}", e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        let escaped_secret = secret.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut escaped_secret = secret.replace('\\', "\\\\").replace('"', "\\\"");
         let escaped_id = clean_id.replace('\\', "\\\\").replace('"', "\\\"");
         let mut line = format!(
             "add-generic-password -U -a \"{}\" -s \"{}\" -w \"{}\"\n",
             escaped_id, KEYCHAIN_SERVICE, escaped_secret
         );
         let _ = stdin.write_all(line.as_bytes());
+        zeroize_string(&mut escaped_secret);
         zeroize_string(&mut line);
     }
 

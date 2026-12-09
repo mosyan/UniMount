@@ -186,7 +186,22 @@ pub fn reset_usb_port(target_id: &str) -> Value {
         }
         part.parent_disk
     } else if crate::security::is_valid_bsd_name(clean) {
-        clean.split('s').next().unwrap_or(clean).to_string()
+        let candidate = clean.split('s').next().unwrap_or(clean).to_string();
+        // SAFETY: Verify raw disk identifier is NOT internal via `diskutil info -plist`
+        let is_internal = Command::new("/usr/sbin/diskutil")
+            .args(["info", "-plist", &candidate])
+            .output()
+            .ok()
+            .and_then(|o| plist::from_bytes::<plist::Value>(&o.stdout).ok())
+            .and_then(|v| v.as_dictionary().and_then(|d| d.get("Internal")).and_then(|b| b.as_boolean()))
+            .unwrap_or(true);
+        if is_internal {
+            return json!({
+                "success": false,
+                "message": format!("SAFETY BLOCK: /dev/{} is an internal disk, refusing USB port reset.", candidate)
+            });
+        }
+        candidate
     } else {
         return json!({
             "success": false,

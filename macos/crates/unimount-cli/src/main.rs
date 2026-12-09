@@ -130,7 +130,14 @@ fn print_result(res: &Value, json_mode: bool, quiet: bool) -> i32 {
     let code = exit_code_for_response(res);
     if json_mode {
         println!("{}", serde_json::to_string_pretty(res).unwrap_or_default());
-    } else if !quiet {
+    } else if quiet {
+        // Scripting parity: `MP=$(unimount -q mount disk0s5)` prints bare mount_point on success
+        if code == 0 {
+            if let Some(mp) = res["mount_point"].as_str().filter(|s| !s.is_empty()) {
+                println!("{}", mp);
+            }
+        }
+    } else {
         let msg = res["message"]
             .as_str()
             .unwrap_or(if code == 0 { "OK" } else { "Operation failed." });
@@ -151,6 +158,45 @@ fn flag_val(args: &[String], flag: &str) -> Option<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+
+/// Extract positional (non-flag) arguments cleanly so flags like `--ro` or `--cow` can appear
+/// BEFORE or AFTER the target argument (`unimount mount --ro disk0s5` / `unimount image mount --cow foo.dmg`).
+fn positional_args<'a>(args: &'a [String], value_flags: &[&str]) -> Vec<&'a String> {
+    let mut out = Vec::new();
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if value_flags.contains(&a.as_str()) {
+            skip_next = true;
+            continue;
+        }
+        if a.starts_with('-') {
+            continue;
+        }
+        out.push(a);
+    }
+    out
+}
+
+/// Expand relative file paths against the CLI's current working directory before sending
+/// to the root LaunchDaemon (whose `cwd` is `/`).
+fn expand_cli_path(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t.starts_with('/') {
+        return t.to_string();
+    }
+    if t == "~" || t.starts_with("~/") {
+        return unimount_core::security::expand_user_path(t)
+            .to_string_lossy()
+            .to_string();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(t).to_string_lossy().to_string())
+        .unwrap_or_else(|_| t.to_string())
 }
 
 fn print_help() {
@@ -198,6 +244,10 @@ fn print_help() {
 }
 
 fn main() {
+    std::process::exit(run_cli());
+}
+
+fn run_cli() -> i32 {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let mut json_mode = false;
     let mut quiet = false;
@@ -302,11 +352,18 @@ fn main() {
             }
         }
         "ls" | "list" => {
+            let show_all = has_flag(rest, "--all");
             let res = call_daemon_api("status", json!({}));
+            if res["success"] != true {
+                return print_result(&res, json_mode, quiet);
+            }
+            let mut parts = res["partitions"].as_array().cloned().unwrap_or_default();
+            if !show_all {
+                parts.retain(|p| p["rule"]["ignored"].as_bool() != Some(true));
+            }
             if json_mode {
-                println!("{}", serde_json::to_string_pretty(&res["partitions"]).unwrap_or_default());
+                println!("{}", serde_json::to_string_pretty(&parts).unwrap_or_default());
             } else if !quiet {
-                let parts = res["partitions"].as_array().cloned().unwrap_or_default();
                 if parts.is_empty() {
                     println!("No foreign/mountable partitions detected.");
                 } else {
@@ -333,21 +390,30 @@ fn main() {
             EXIT_OK
         }
         "info" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount info <id>");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
             let res = call_daemon_api("status", json!({}));
+            if res["success"] != true {
+                return print_result(&res, json_mode, quiet);
+            }
+            let q_clean = id.trim_start_matches("/dev/").trim_start_matches('r').to_lowercase();
             let found = res["partitions"].as_array().and_then(|arr| {
                 arr.iter().find(|p| {
-                    p["gpt_uuid"].as_str() == Some(id)
-                        || p["bsd_name"].as_str() == Some(id.trim_start_matches("/dev/"))
-                        || p["resolved_name"].as_str() == Some(id)
+                    p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                        || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(&q_clean)).unwrap_or(false)
+                        || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                        || p["fs_label"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                        || p["mount_point"].as_str() == Some(id.as_str())
                 })
             });
             match found {
                 Some(p) => {
-                    println!("{}", serde_json::to_string_pretty(p).unwrap_or_default());
+                    if !quiet || json_mode {
+                        println!("{}", serde_json::to_string_pretty(p).unwrap_or_default());
+                    }
                     EXIT_OK
                 }
                 None => {
@@ -357,7 +423,8 @@ fn main() {
             }
         }
         "mount" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount mount <id> [--rw|--ro]");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
@@ -372,7 +439,8 @@ fn main() {
             print_result(&res, json_mode, quiet)
         }
         "unmount" | "eject" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount unmount <id> [--force]");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
@@ -388,34 +456,101 @@ fn main() {
             print_result(&res, json_mode, quiet)
         }
         "open" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount open <id|path>");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
-            let res = call_daemon_api("open_finder", json!({ "mount_point": id }));
+            let expanded = expand_cli_path(id);
+            let target_mp = if std::path::Path::new(&expanded).is_dir() {
+                expanded
+            } else {
+                // Resolve partition ID/label/UUID to its active mount_point
+                let st = call_daemon_api("status", json!({}));
+                let q_clean = id.trim_start_matches("/dev/").trim_start_matches('r').to_lowercase();
+                st["partitions"]
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter().find(|p| {
+                            p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                                || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(&q_clean)).unwrap_or(false)
+                                || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                                || p["fs_label"].as_str().map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                        })
+                    })
+                    .and_then(|p| p["mount_point"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| id.to_string())
+            };
+            let res = call_daemon_api("open_finder", json!({ "mount_point": target_mp }));
+            if res["success"] == true && res["delegated_to_client"] == true {
+                if let Some(mp) = res["mount_point"].as_str() {
+                    let _ = Command::new("/usr/bin/open").arg(mp).spawn();
+                }
+            }
             print_result(&res, json_mode, quiet)
         }
         "write-blocker" => {
-            if rest.len() < 2 {
-                eprintln!("Usage: unimount write-blocker <id> <on|off|status>");
+            let pos = positional_args(rest, &[]);
+            if pos.is_empty() {
+                eprintln!("Usage: unimount write-blocker <id> [on|off|status]");
                 std::process::exit(EXIT_INVALID_ARGS);
             }
-            match rest[1].as_str() {
+            let target_id = pos[0];
+            let sub = pos.get(1).map(|s| s.as_str()).unwrap_or("status");
+            match sub {
                 "on" | "off" => {
-                    let enabled = rest[1] == "on";
-                    let res = call_daemon_api("toggle_write_blocker", json!({ "id": rest[0], "enabled": enabled }));
+                    let enabled = sub == "on";
+                    let res = call_daemon_api("toggle_write_blocker", json!({ "id": target_id, "enabled": enabled }));
                     print_result(&res, json_mode, quiet)
                 }
                 "status" => {
-                    let res = call_daemon_api("status", json!({}));
-                    println!("{}", serde_json::to_string_pretty(&res["mount_profile"]).unwrap_or_default());
-                    EXIT_OK
+                    let st = call_daemon_api("status", json!({}));
+                    if st["success"] != true {
+                        return print_result(&st, json_mode, quiet);
+                    }
+                    let q_clean = target_id.trim_start_matches("/dev/").trim_start_matches('r').to_lowercase();
+                    let found = st["partitions"].as_array().and_then(|arr| {
+                        arr.iter().find(|p| {
+                            p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(target_id)).unwrap_or(false)
+                                || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(&q_clean)).unwrap_or(false)
+                                || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(target_id)).unwrap_or(false)
+                        })
+                    });
+                    if let Some(p) = found {
+                        let wb = p["rule"]["write_blocker"].as_bool().unwrap_or(false);
+                        let forensic = st["mount_profile"].as_str() == Some("forensic");
+                        let out = json!({
+                            "success": true,
+                            "bsd_name": p["bsd_name"],
+                            "gpt_uuid": p["gpt_uuid"],
+                            "write_blocker": wb,
+                            "forensic_profile": forensic,
+                            "effective_strict_ro": wb || forensic
+                        });
+                        if json_mode {
+                            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                        } else if !quiet {
+                            println!(
+                                "Write-Blocker ({}): {} (Forensic Profile: {})",
+                                p["bsd_name"].as_str().unwrap_or(target_id),
+                                if wb { "ON (0-Bit Strict R/O)" } else { "OFF" },
+                                if forensic { "ACTIVE" } else { "inactive" }
+                            );
+                        }
+                        EXIT_OK
+                    } else {
+                        eprintln!("Partition '{}' not found.", target_id);
+                        EXIT_ERR
+                    }
                 }
                 _ => EXIT_INVALID_ARGS,
             }
         }
         "doctor" | "health" => {
-            let id = rest.first().map(|s| s.as_str()).unwrap_or("");
+            let pos = positional_args(rest, &[]);
+            let id = pos.first().map(|s| s.as_str()).unwrap_or("");
             let res = if id.is_empty() {
                 call_daemon_api("doctor", json!({}))
             } else {
@@ -437,10 +572,15 @@ fn main() {
                     }
                 }
             }
-            exit_code_for_response(&res)
+            if !id.is_empty() && res["healthy"].as_bool() == Some(false) {
+                EXIT_ERR
+            } else {
+                exit_code_for_response(&res)
+            }
         }
         "repair" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount repair <id>");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
@@ -448,7 +588,8 @@ fn main() {
             print_result(&res, json_mode, quiet)
         }
         "locks" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount locks <id|mount_point>");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
@@ -469,10 +610,17 @@ fn main() {
                     }
                 }
             }
-            exit_code_for_response(&res)
+            if res["success"] != true {
+                exit_code_for_response(&res)
+            } else if res["locks"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                EXIT_LOCKED
+            } else {
+                EXIT_OK
+            }
         }
         "kill-eject" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount kill-eject <id>");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
@@ -480,10 +628,17 @@ fn main() {
             print_result(&res, json_mode, quiet)
         }
         "unlock" => {
-            let Some(target) = rest.first() else {
+            let pos = positional_args(rest, &["--type", "--password", "--key"]);
+            let Some(raw_target) = pos.first() else {
                 eprintln!("Usage: unimount unlock <target> [--rw|--ro] [--type T] [--password P] [--key K] [--stdin] [--keychain] [--save-keychain]");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
+            let target_expanded = if std::path::Path::new(raw_target).exists() {
+                expand_cli_path(raw_target)
+            } else {
+                (*raw_target).clone()
+            };
+            let target = &target_expanded;
             let use_kc = has_flag(rest, "--keychain");
             let save_kc = has_flag(rest, "--save-keychain");
             let mut pw = flag_val(rest, "--password").unwrap_or_default();
@@ -520,9 +675,11 @@ fn main() {
             let sub_args = &rest[1..];
             match sub {
                 "mount" => {
-                    let Some(fp) = sub_args.first() else {
+                    let pos = positional_args(sub_args, &[]);
+                    let Some(fp_raw) = pos.first() else {
                         std::process::exit(EXIT_INVALID_ARGS);
                     };
+                    let fp = expand_cli_path(fp_raw);
                     let res = if has_flag(sub_args, "--ram") {
                         call_daemon_api("mount_image_ram_overlay", json!({ "file_path": fp }))
                     } else if has_flag(sub_args, "--overlay") || has_flag(sub_args, "--cow") {
@@ -534,7 +691,8 @@ fn main() {
                     print_result(&res, json_mode, quiet)
                 }
                 "unmount" | "detach" => {
-                    let Some(id) = sub_args.first() else {
+                    let pos = positional_args(sub_args, &[]);
+                    let Some(id) = pos.first() else {
                         std::process::exit(EXIT_INVALID_ARGS);
                     };
                     let oa = if has_flag(sub_args, "--commit") { "commit" } else { "discard" };
@@ -542,19 +700,33 @@ fn main() {
                     print_result(&res, json_mode, quiet)
                 }
                 "inspect" => {
-                    let Some(fp) = sub_args.first() else {
+                    let pos = positional_args(sub_args, &[]);
+                    let Some(fp_raw) = pos.first() else {
                         std::process::exit(EXIT_INVALID_ARGS);
                     };
+                    let fp = expand_cli_path(fp_raw);
                     let res = call_daemon_api("inspect_image", json!({ "file_path": fp }));
-                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    } else if !quiet {
+                        if let Some(rep) = res["report"].as_str() {
+                            println!("{}", rep);
+                        } else {
+                            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                        }
+                    }
                     exit_code_for_response(&res)
                 }
                 "convert" => {
-                    let Some(fp) = sub_args.first() else {
+                    let pos = positional_args(sub_args, &["--to", "-o", "--output"]);
+                    let Some(fp_raw) = pos.first() else {
                         std::process::exit(EXIT_INVALID_ARGS);
                     };
+                    let fp = expand_cli_path(fp_raw);
                     let to = flag_val(sub_args, "--to").unwrap_or_else(|| "iso".to_string());
-                    let out = flag_val(sub_args, "-o").or_else(|| flag_val(sub_args, "--output"));
+                    let out = flag_val(sub_args, "-o")
+                        .or_else(|| flag_val(sub_args, "--output"))
+                        .map(|s| expand_cli_path(&s));
                     let res = call_daemon_api(
                         "convert_image",
                         json!({ "file_path": fp, "target_format": to, "output_path": out }),
@@ -563,24 +735,40 @@ fn main() {
                 }
                 "ls" | "list" => {
                     let res = call_daemon_api("status", json!({}));
-                    println!("{}", serde_json::to_string_pretty(&res["mounted_images"]).unwrap_or_default());
+                    if res["success"] != true {
+                        return print_result(&res, json_mode, quiet);
+                    }
+                    if !quiet || json_mode {
+                        println!("{}", serde_json::to_string_pretty(&res["mounted_images"]).unwrap_or_default());
+                    }
                     EXIT_OK
                 }
                 "engines" => {
                     let res = call_daemon_api("status", json!({}));
-                    println!("{}", serde_json::to_string_pretty(&res["image_engines"]).unwrap_or_default());
+                    if res["success"] != true {
+                        return print_result(&res, json_mode, quiet);
+                    }
+                    if !quiet || json_mode {
+                        println!("{}", serde_json::to_string_pretty(&res["image_engines"]).unwrap_or_default());
+                    }
                     EXIT_OK
                 }
                 _ => EXIT_INVALID_ARGS,
             }
         }
         "hash" => {
-            let Some(target) = rest.first() else {
+            let pos = positional_args(rest, &["--report", "--max-bytes"]);
+            let Some(raw_target) = pos.first() else {
                 eprintln!("Usage: unimount hash <target> [--allow-unlocked] [--report <file>] [--max-bytes N]");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
+            let target = if std::path::Path::new(raw_target).exists() {
+                expand_cli_path(raw_target)
+            } else {
+                (*raw_target).clone()
+            };
             let req_wb = !has_flag(rest, "--allow-unlocked");
-            let report = flag_val(rest, "--report");
+            let report = flag_val(rest, "--report").map(|s| expand_cli_path(&s));
             let max_bytes = flag_val(rest, "--max-bytes").and_then(|s| s.parse::<u64>().ok());
             let res = call_daemon_api(
                 "hash_device",
@@ -611,7 +799,7 @@ fn main() {
             let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
             match sub {
                 "ls" | "list" => {
-                    let vol = rest.get(1).map(|s| s.as_str()).unwrap_or("/");
+                    let vol = rest.get(1).map(|s| s.as_str()).unwrap_or("/System/Volumes/Data");
                     let res = call_daemon_api("list_apfs_snapshots", json!({ "volume": vol }));
                     println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                     exit_code_for_response(&res)
@@ -620,20 +808,28 @@ fn main() {
                     let Some(snap) = rest.get(1) else {
                         std::process::exit(EXIT_INVALID_ARGS);
                     };
-                    let vol = rest.get(2).map(|s| s.as_str()).unwrap_or("/");
+                    let vol = rest.get(2).map(|s| s.as_str()).unwrap_or("/System/Volumes/Data");
                     let res = call_daemon_api("mount_apfs_snapshot", json!({ "snapshot": snap, "volume": vol }));
+                    print_result(&res, json_mode, quiet)
+                }
+                "unmount" => {
+                    let Some(mp) = rest.get(1) else {
+                        std::process::exit(EXIT_INVALID_ARGS);
+                    };
+                    let res = call_daemon_api("unmount_apfs_snapshot", json!({ "mount_point": mp }));
                     print_result(&res, json_mode, quiet)
                 }
                 _ => EXIT_INVALID_ARGS,
             }
         }
         "sparsebundle" => {
-            if rest.len() < 2 {
+            if rest.len() < 2 || !matches!(rest[0].as_str(), "inspect" | "repair") {
                 eprintln!("Usage: unimount sparsebundle <inspect|repair> <path>");
                 std::process::exit(EXIT_INVALID_ARGS);
             }
             let fix = rest[0] == "repair";
-            let res = call_daemon_api("repair_sparsebundle", json!({ "path": rest[1], "fix_locks": fix }));
+            let sp_path = expand_cli_path(&rest[1]);
+            let res = call_daemon_api("repair_sparsebundle", json!({ "path": sp_path, "fix_locks": fix }));
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                 exit_code_for_response(&res)
@@ -642,7 +838,8 @@ fn main() {
             }
         }
         "usb-reset" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 eprintln!("Usage: unimount usb-reset <disk>");
                 std::process::exit(EXIT_INVALID_ARGS);
             };
@@ -658,7 +855,8 @@ fn main() {
                     exit_code_for_response(&res)
                 }
                 "next" => {
-                    let Some(mp) = rest.get(1) else {
+                    let pos = positional_args(&rest[1..], &[]);
+                    let Some(mp) = pos.first() else {
                         std::process::exit(EXIT_INVALID_ARGS);
                     };
                     let res = call_daemon_api(
@@ -671,12 +869,19 @@ fn main() {
             }
         }
         "ddrescue" => {
-            if rest.len() < 2 {
+            let pos = positional_args(rest, &["--mapfile"]);
+            if pos.len() < 2 {
                 eprintln!("Usage: unimount ddrescue <source> <dest_image> [--mapfile F]");
                 std::process::exit(EXIT_INVALID_ARGS);
             }
-            let map = flag_val(rest, "--mapfile");
-            let res = call_daemon_api("ddrescue_clone", json!({ "source": rest[0], "dest": rest[1], "mapfile": map }));
+            let src = if std::path::Path::new(pos[0]).exists() {
+                expand_cli_path(pos[0])
+            } else {
+                pos[0].clone()
+            };
+            let dst = expand_cli_path(pos[1]);
+            let map = flag_val(rest, "--mapfile").map(|s| expand_cli_path(&s));
+            let res = call_daemon_api("ddrescue_clone", json!({ "source": src, "dest": dst, "mapfile": map }));
             print_result(&res, json_mode, quiet)
         }
         "mutations" => {
@@ -695,19 +900,34 @@ fn main() {
             EXIT_OK
         }
         "web" => {
-            let res = call_daemon_api("issue_web_ticket", json!({}));
+            let port = unimount_core::active_api_port();
+            let url = format!("http://{}:{}/api", unimount_core::API_HOST, port);
+            let mut req = http_agent(false)
+                .post(&url)
+                .set("Content-Type", "application/json");
+            if let Some(tok) = read_api_token() {
+                req = req.set("X-UniMount-Token", &tok);
+            }
+            let res = match req.send_json(json!({ "action": "issue_web_ticket" })) {
+                Ok(resp) => resp.into_json::<Value>().unwrap_or_else(|_| json!({ "success": false })),
+                Err(ureq::Error::Status(code, resp)) => resp.into_json::<Value>().unwrap_or_else(|_| {
+                    json!({ "success": false, "message": format!("Daemon rejected ticket request (HTTP {}).", code) })
+                }),
+                Err(_) => json!({
+                    "success": false,
+                    "message": "UniMount daemon (`unimountd`) is offline. Start it via `sudo unimount setup` or `sudo unimountd --daemon` before launching `unimount web`."
+                }),
+            };
             if res["success"] == true {
                 let ticket = res["ticket"].as_str().unwrap_or("");
-                let port = std::env::var("UNIMOUNT_API_PORT")
-                    .ok()
-                    .and_then(|s| s.parse::<u16>().ok())
-                    .unwrap_or(unimount_core::API_PORT);
-                let url = format!("http://127.0.0.1:{}/ui/?ticket={}", port, ticket);
+                let ui_url = format!("http://127.0.0.1:{}/ui/?ticket={}", port, ticket);
                 if json_mode {
-                    println!("{}", json!({ "success": true, "url": url, "ttl_seconds": 30 }));
-                } else {
+                    println!("{}", json!({ "success": true, "url": ui_url, "ttl_seconds": 30 }));
+                } else if !quiet {
                     println!("Opening UniMount Embedded Web Control Center (single-use 30s ticket)...");
-                    let _ = Command::new("/usr/bin/open").arg(&url).spawn();
+                    let _ = Command::new("/usr/bin/open").arg(&ui_url).spawn();
+                } else {
+                    println!("{}", ui_url);
                 }
                 EXIT_OK
             } else {
@@ -722,18 +942,23 @@ fn main() {
             }
         },
         "bench" | "benchmark" => {
-            let Some(id) = rest.first() else {
+            let pos = positional_args(rest, &[]);
+            let Some(id) = pos.first() else {
                 std::process::exit(EXIT_INVALID_ARGS);
             };
             let res = call_daemon_api("benchmark_partition", json!({ "id": id }));
             print_result(&res, json_mode, quiet)
         }
         "profile" => {
-            if let Some(p) = rest.first() {
+            let pos = positional_args(rest, &[]);
+            if let Some(p) = pos.first() {
                 let res = call_daemon_api("set_mount_profile", json!({ "profile": p }));
                 print_result(&res, json_mode, quiet)
             } else {
                 let res = call_daemon_api("status", json!({}));
+                if res["success"] != true {
+                    return print_result(&res, json_mode, quiet);
+                }
                 println!("{}", res["mount_profile"].as_str().unwrap_or("normal"));
                 EXIT_OK
             }
@@ -743,9 +968,87 @@ fn main() {
             print_result(&res, json_mode, quiet)
         }
         "rule" => {
-            let res = call_daemon_api("status", json!({}));
-            println!("{}", serde_json::to_string_pretty(&res["config"]["partition_rules"]).unwrap_or_default());
-            EXIT_OK
+            let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+            if sub == "set" {
+                let sub_args = &rest[1..];
+                let pos = positional_args(
+                    sub_args,
+                    &[
+                        "--boot", "--mode", "--policy", "--naming", "--label", "--icon",
+                        "--symlink", "--ignore", "--junk", "--fsck",
+                    ],
+                );
+                let Some(target_id) = pos.first() else {
+                    eprintln!("Usage: unimount rule set <id> [--boot on|off] [--mode rw|ro] [--policy rw|ro|ignore] [--label NAME] [--icon ICON] [--symlink PATH] [--ignore on|off] [--junk on|off] [--fsck on|off]");
+                    std::process::exit(EXIT_INVALID_ARGS);
+                };
+                let st = call_daemon_api("status", json!({}));
+                if st["success"] != true {
+                    return print_result(&st, json_mode, quiet);
+                }
+                let q_clean = target_id.trim_start_matches("/dev/").trim_start_matches('r').to_lowercase();
+                let found = st["partitions"].as_array().and_then(|arr| {
+                    arr.iter().find(|p| {
+                        p["gpt_uuid"].as_str().map(|s| s.eq_ignore_ascii_case(target_id)).unwrap_or(false)
+                            || p["bsd_name"].as_str().map(|s| s.eq_ignore_ascii_case(&q_clean)).unwrap_or(false)
+                            || p["resolved_name"].as_str().map(|s| s.eq_ignore_ascii_case(target_id)).unwrap_or(false)
+                    })
+                });
+                let Some(part) = found else {
+                    eprintln!("Partition '{}' not found.", target_id);
+                    return EXIT_ERR;
+                };
+                let uuid = part["gpt_uuid"].as_str().unwrap_or("").to_string();
+                let mut rule = part["rule"].clone();
+                if let Some(obj) = rule.as_object_mut() {
+                    if let Some(v) = flag_val(sub_args, "--boot") {
+                        obj.insert("auto_mount_boot".into(), json!(v == "on" || v == "true"));
+                    }
+                    if let Some(v) = flag_val(sub_args, "--mode").or_else(|| flag_val(sub_args, "--policy")) {
+                        if v == "ignore" {
+                            obj.insert("ignored".into(), json!(true));
+                        } else {
+                            obj.insert("mount_mode".into(), json!(v));
+                        }
+                    }
+                    if let Some(v) = flag_val(sub_args, "--naming") {
+                        obj.insert("naming_mode".into(), json!(v));
+                    }
+                    if let Some(v) = flag_val(sub_args, "--label") {
+                        obj.insert("custom_name".into(), json!(v));
+                        obj.insert("naming_mode".into(), json!("custom"));
+                    }
+                    if let Some(v) = flag_val(sub_args, "--icon") {
+                        obj.insert("custom_icon".into(), json!(v));
+                    }
+                    if let Some(v) = flag_val(sub_args, "--ignore") {
+                        obj.insert("ignored".into(), json!(v == "on" || v == "true"));
+                    }
+                    if let Some(v) = flag_val(sub_args, "--junk") {
+                        let on = v == "on" || v == "true";
+                        obj.insert("anti_macos_junk".into(), json!(on));
+                        obj.insert("disable_spotlight".into(), json!(on));
+                    }
+                    if let Some(v) = flag_val(sub_args, "--fsck") {
+                        obj.insert("run_fsck_premount".into(), json!(v == "on" || v == "true"));
+                    }
+                }
+                let res = call_daemon_api("save_rule", json!({ "gpt_uuid": uuid, "rule": rule }));
+                if let Some(sym) = flag_val(sub_args, "--symlink") {
+                    let sres = call_daemon_api("set_symlink_pin", json!({ "gpt_uuid": uuid, "symlink_path": sym }));
+                    if sres["success"] != true {
+                        return print_result(&sres, json_mode, quiet);
+                    }
+                }
+                print_result(&res, json_mode, quiet)
+            } else {
+                let res = call_daemon_api("status", json!({}));
+                if res["success"] != true {
+                    return print_result(&res, json_mode, quiet);
+                }
+                println!("{}", serde_json::to_string_pretty(&res["config"]["partition_rules"]).unwrap_or_default());
+                EXIT_OK
+            }
         }
         "guard" => {
             let mut updates = serde_json::Map::new();
@@ -759,10 +1062,15 @@ fn main() {
                 updates.insert("unmount_on_sleep".into(), json!(v == "on" || v == "true"));
             }
             if let Some(v) = flag_val(rest, "--junk") {
-                updates.insert("anti_macos_junk".into(), json!(v == "on" || v == "true"));
+                let on = v == "on" || v == "true";
+                updates.insert("anti_macos_junk".into(), json!(on));
+                updates.insert("disable_spotlight_indexing".into(), json!(on));
             }
             if updates.is_empty() {
                 let res = call_daemon_api("status", json!({}));
+                if res["success"] != true {
+                    return print_result(&res, json_mode, quiet);
+                }
                 println!("{}", serde_json::to_string_pretty(&res["config"]["global_settings"]).unwrap_or_default());
                 EXIT_OK
             } else {
@@ -774,7 +1082,17 @@ fn main() {
             let limit = flag_val(rest, "--tail")
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(80);
+            if has_flag(rest, "-f") || has_flag(rest, "--follow") {
+                let log_p = unimount_core::logging::active_log_path();
+                let st = Command::new("/usr/bin/tail")
+                    .args(["-n", &limit.to_string(), "-f", &log_p.to_string_lossy()])
+                    .status();
+                return if st.map(|s| s.success()).unwrap_or(false) { EXIT_OK } else { EXIT_ERR };
+            }
             let res = call_daemon_api("logs", json!({ "limit": limit }));
+            if res["success"] != true {
+                return print_result(&res, json_mode, quiet);
+            }
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
             } else if let Some(arr) = res["logs"].as_array() {
@@ -788,6 +1106,9 @@ fn main() {
         }
         "engines" => {
             let res = call_daemon_api("status", json!({}));
+            if res["success"] != true {
+                return print_result(&res, json_mode, quiet);
+            }
             println!("{}", serde_json::to_string_pretty(&res["engines"]).unwrap_or_default());
             EXIT_OK
         }
@@ -817,5 +1138,5 @@ fn main() {
         }
     };
 
-    std::process::exit(exit_code);
+    exit_code
 }

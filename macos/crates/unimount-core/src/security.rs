@@ -7,7 +7,7 @@
 //! - Strict macOS protected path guards (`/System`, `/Library`, `/usr`, `/private/etc`, etc.)
 //! - Sandboxed recursive deletion strictly within managed UniMount staging directories
 
-use crate::config::atomic_write_mode;
+use crate::config::atomic_write_mode_owned;
 use crate::logging::{log, runtime_dir, system_data_dir};
 use std::ffi::CStr;
 use std::fs::{self, File};
@@ -48,14 +48,73 @@ pub fn csprng_fill(buf: &mut [u8]) {
 }
 
 /// Resolve authorized GID for `/var/run/unimount/api.token` and `unimountd.sock`.
-/// Uses `admin` (GID 80) or `staff` (GID 20) / console user's primary GID on macOS.
+/// Prefers macOS `admin` group (GID 80) when the desktop console user belongs to `admin`
+/// (preventing unprivileged standard/guest users in `staff` GID 20 from reaching the root daemon).
 pub fn resolve_authorized_gid() -> Option<u32> {
-    let (uid, gid, _, _) = resolve_desktop_user();
+    let (uid, gid, uname, _) = resolve_desktop_user();
     if uid >= 501 {
+        if user_in_admin_group(&uname) {
+            return Some(80);
+        }
         return Some(gid);
     }
-    // macOS admin group is typically 80, staff is 20
     Some(80)
+}
+
+fn user_in_admin_group(username: &str) -> bool {
+    if username.is_empty() || username == "root" {
+        return true;
+    }
+    let Ok(out) = std::process::Command::new("/usr/bin/id")
+        .args(["-Gn", username])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .any(|g| g == "admin")
+}
+
+/// Recursively chown a managed staging/extract directory and ensure Finder-readable permissions
+/// (`u+rwX,go+rX`) so non-root users can immediately browse extracted archives in Finder.
+pub fn chown_dir_to_desktop_user(dir: &Path) {
+    if !dir.exists() {
+        return;
+    }
+    let (uid, gid, _, _) = resolve_desktop_user();
+    fn walk(p: &Path, uid: u32, gid: u32, root: bool) {
+        if let Ok(meta) = p.symlink_metadata() {
+            if meta.file_type().is_symlink() {
+                return;
+            }
+            if root && uid >= 501 {
+                if let Ok(cpath) = std::ffi::CString::new(p.to_string_lossy().as_bytes()) {
+                    unsafe {
+                        libc::chown(cpath.as_ptr(), uid as libc::uid_t, gid as libc::gid_t);
+                    }
+                }
+            }
+            let cur = meta.mode();
+            let desired = if meta.is_dir() {
+                (cur & 0o777) | 0o755
+            } else {
+                (cur & 0o666) | 0o644
+            };
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(desired));
+            if meta.is_dir() {
+                if let Ok(entries) = fs::read_dir(p) {
+                    for entry in entries.flatten() {
+                        walk(&entry.path(), uid, gid, root);
+                    }
+                }
+            }
+        }
+    }
+    walk(dir, uid, gid, is_root());
 }
 
 pub fn generate_and_store_api_token() -> String {
@@ -76,19 +135,16 @@ pub fn generate_and_store_api_token() -> String {
     let tok_path = api_token_path();
     let auth_gid = resolve_authorized_gid();
     let mode = if auth_gid.is_some() { 0o640 } else { 0o600 };
-    if let Err(e) = atomic_write_mode(&tok_path, &hex, mode) {
+    let owner = if is_root() {
+        auth_gid.map(|gid| (0u32, gid))
+    } else {
+        None
+    };
+    if let Err(e) = atomic_write_mode_owned(&tok_path, &hex, mode, owner) {
         log(
             "ERROR",
             &format!("[SECURITY] Failed writing API token {}: {}", tok_path.display(), e),
         );
-    } else if is_root() {
-        if let Some(gid) = auth_gid {
-            if let Ok(cpath) = std::ffi::CString::new(tok_path.to_string_lossy().as_bytes()) {
-                unsafe {
-                    libc::chown(cpath.as_ptr(), 0, gid);
-                }
-            }
-        }
     }
     hex
 }
@@ -250,16 +306,17 @@ pub fn expand_user_path(raw: &str) -> PathBuf {
 }
 
 /// Returns true if path targets critical macOS system directories or block devices.
+/// Uses ASCII-lowercased comparison to prevent bypass on default case-insensitive APFS.
 pub fn is_protected_macos_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    let trimmed = s.trim_end_matches('/');
+    let trimmed = s.trim_end_matches('/').to_ascii_lowercase();
     if trimmed.is_empty() {
         return true; // root `/`
     }
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
         return true;
     }
-    // Allow `/tmp` and `/private/tmp` and `/var/folders` (macOS per-user temp)
+    // Allow `/tmp/...`, `/private/tmp/...`, and `/var/folders/...` (macOS per-user temp)
     if trimmed.starts_with("/tmp/")
         || trimmed.starts_with("/private/tmp/")
         || trimmed.starts_with("/var/folders/")
@@ -268,17 +325,14 @@ pub fn is_protected_macos_path(p: &Path) -> bool {
         return false;
     }
     // Permit files inside mounted volumes `/Volumes/<vol>/...` while protecting `/Volumes` itself
-    if let Some(rest) = trimmed.strip_prefix("/Volumes/") {
+    if let Some(rest) = trimmed.strip_prefix("/volumes/") {
         let segs: Vec<&str> = rest.split('/').filter(|x| !x.is_empty()).collect();
-        if segs.len() >= 2 {
-            return false;
-        }
-        return true;
+        return segs.len() < 2;
     }
     const PROTECTED: &[&str] = &[
-        "/System",
-        "/Library",
-        "/Applications",
+        "/system",
+        "/library",
+        "/applications",
         "/bin",
         "/cores",
         "/dev",
@@ -286,10 +340,14 @@ pub fn is_protected_macos_path(p: &Path) -> bool {
         "/opt",
         "/private",
         "/sbin",
+        "/tmp",
         "/usr",
         "/var",
-        "/Volumes",
+        "/volumes",
     ];
+    if trimmed == "/users" {
+        return true;
+    }
     PROTECTED
         .iter()
         .any(|&prefix| trimmed == prefix || trimmed.starts_with(&format!("{}/", prefix)))
@@ -331,12 +389,15 @@ pub fn validate_user_output_path(p: &Path) -> Result<(), String> {
 }
 
 pub fn is_trusted_root_script(p: &Path) -> bool {
-    if !p.is_absolute() || !p.is_file() {
+    if !p.is_absolute() {
         return false;
     }
-    let Ok(meta) = fs::metadata(p) else {
+    let Ok(meta) = fs::symlink_metadata(p) else {
         return false;
     };
+    if !meta.file_type().is_file() {
+        return false;
+    }
     meta.uid() == 0 && (meta.mode() & 0o022) == 0
 }
 
@@ -385,12 +446,14 @@ pub fn safe_remove_managed_dir(target: &Path) -> Result<(), String> {
     let canonical_target = fs::canonicalize(target).map_err(|e| e.to_string())?;
     let base = system_data_dir();
     let tmp_staging = PathBuf::from("/tmp/unimount_staging");
+    let tmp_snaps = PathBuf::from("/tmp/unimount_snapshots");
     let allowed_roots = [
         base.join("staging"),
         base.join("mounts"),
         base.join("cow"),
         base.join("overlays"),
         tmp_staging,
+        tmp_snaps,
     ];
 
     let is_inside_managed = allowed_roots.iter().any(|root| {
@@ -411,14 +474,32 @@ pub fn safe_remove_managed_dir(target: &Path) -> Result<(), String> {
     fs::remove_dir_all(&canonical_target).map_err(|e| e.to_string())
 }
 
-/// Validate a Darwin BSD device identifier (`disk0s5`, `disk2`, etc.) strictly.
+/// Validate a Darwin BSD device identifier (`disk0`, `disk0s5`, `/dev/rdisk2s1`) strictly.
 pub fn is_valid_bsd_name(bsd: &str) -> bool {
     let s = bsd.trim().trim_start_matches("/dev/").trim_start_matches('r');
     if !s.starts_with("disk") || s.len() > 24 {
         return false;
     }
     let rest = &s[4..];
-    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == 's')
+    if rest.is_empty() {
+        return false;
+    }
+    let mut parts = rest.split('s');
+    let Some(disk_num) = parts.next() else {
+        return false;
+    };
+    if disk_num.is_empty() || !disk_num.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    // Optional `s<slice>` (and APFS `s<slice>s<vol>`)
+    let mut count = 0;
+    for part in parts {
+        count += 1;
+        if count > 2 || part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

@@ -5,8 +5,22 @@
 //! Snapshots, Time Machine Sparsebundle Doctor, Boot Switcher, FSEvents Audit,
 //! Chain-of-Custody Forensic Hash).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+
+/// Deserialize explicit JSON `null` as `T::default()` (prevents legacy Ruby `config.json`
+/// or UI payloads sending `"symlink_path": null` from failing deserialization).
+pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn default_prefer_kextless() -> bool {
+    cfg!(target_arch = "aarch64")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UniMountConfig {
@@ -80,7 +94,7 @@ pub struct GlobalSettings {
     pub mount_profile: String,
     #[serde(default)]
     pub fsevents_audit_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_prefer_kextless")]
     pub prefer_kextless_fuse: bool,
 }
 
@@ -125,21 +139,21 @@ impl Default for GlobalSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartitionRule {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub gpt_uuid: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub filesystem: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub auto_mount_boot: bool,
-    #[serde(default = "default_rw")]
+    #[serde(default = "default_rw", deserialize_with = "deserialize_null_default")]
     pub mount_mode: String,
     #[serde(default)]
     pub auto_mount_policy: Option<String>,
-    #[serde(default = "default_naming_mode")]
+    #[serde(default = "default_naming_mode", deserialize_with = "deserialize_null_default")]
     pub naming_mode: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub custom_name: String,
     #[serde(default = "default_true")]
     pub safe_ro_fallback: bool,
@@ -149,19 +163,19 @@ pub struct PartitionRule {
     pub disable_spotlight: bool,
     #[serde(default)]
     pub run_fsck_premount: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub linux_uid: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub linux_gid: u32,
-    #[serde(default = "default_icon")]
+    #[serde(default = "default_icon", deserialize_with = "deserialize_null_default")]
     pub custom_icon: String,
     #[serde(default)]
     pub ignored: bool,
     #[serde(default)]
     pub write_blocker: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub symlink_path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub notes: String,
 }
 
@@ -270,10 +284,15 @@ pub struct PartitionInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentImage {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub file_path: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub file_name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub format: String,
+    #[serde(default)]
     pub pinned: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub last_mounted_at: String,
 }
 
@@ -296,6 +315,8 @@ pub struct MountedImage {
     pub overlay: bool,
     #[serde(default)]
     pub ram_overlay: bool,
+    #[serde(default)]
+    pub ram_dev: Option<String>,
     #[serde(default)]
     pub overlay_path: Option<String>,
     #[serde(default)]

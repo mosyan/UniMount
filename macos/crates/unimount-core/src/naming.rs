@@ -5,7 +5,7 @@ use crate::models::PartitionRule;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub const MIN_LISTABLE_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GB minimum
+pub const MIN_LISTABLE_SIZE_BYTES: u64 = 16 * 1024 * 1024; // 16 MB minimum (shows USB sticks & SD cards)
 
 const GENERIC_GPT_NAMES: &[&str] = &[
     "",

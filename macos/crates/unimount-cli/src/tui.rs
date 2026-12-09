@@ -1,6 +1,6 @@
 //! Interactive Terminal UI (`unimount tui`) powered by `ratatui` + `crossterm`
 
-use crossterm::event::{self, Event, KeyCode};
+use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -14,8 +14,18 @@ use serde_json::{json, Value};
 use std::io;
 use std::time::{Duration, Instant};
 
+struct TerminalCleanupGuard;
+impl Drop for TerminalCleanupGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let mut out = io::stdout();
+        let _ = execute!(out, LeaveAlternateScreen);
+    }
+}
+
 pub fn run_tui(call_api: impl Fn(&str, Value) -> Value) -> Result<(), String> {
     enable_raw_mode().map_err(|e| format!("Failed enabling raw mode: {}", e))?;
+    let _guard = TerminalCleanupGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen).map_err(|e| e.to_string())?;
     let backend = CrosstermBackend::new(stdout);
@@ -23,7 +33,14 @@ pub fn run_tui(call_api: impl Fn(&str, Value) -> Value) -> Result<(), String> {
 
     let mut snap = call_api("status", json!({ "force": true }));
     let mut selected: usize = 0;
-    let mut toast = String::from("Keys: [Up/Down] Select | [m] Mount RW | [r] Mount RO | [u] Unmount | [w] Write-Blocker | [f] Forensic | [R] Refresh | [q] Quit");
+    let mut toast = if snap["success"] != true {
+        format!(
+            "Daemon error: {} (Press [R] to retry or [q]/Ctrl+C to quit)",
+            snap["message"].as_str().unwrap_or("unable to contact unimountd")
+        )
+    } else {
+        String::from("Keys: [Up/Down] Select | [m] RW | [r] RO | [u] Unmount | [U] Force | [K] Kill-Eject | [o] Finder | [w] WB | [f] Forensic | [R] Refresh | [q] Quit")
+    };
     let mut last_refresh = Instant::now();
 
     let res: Result<(), String> = (|| {
@@ -160,6 +177,15 @@ pub fn run_tui(call_api: impl Fn(&str, Value) -> Value) -> Result<(), String> {
                         .and_then(|p| p["rule"]["write_blocker"].as_bool())
                         .unwrap_or(false);
 
+                    let cur_mp = parts
+                        .get(selected)
+                        .and_then(|p| p["mount_point"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+
+                    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+                        break;
+                    }
                     match k.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
                         KeyCode::Down | KeyCode::Char('j') => {
@@ -174,7 +200,11 @@ pub fn run_tui(call_api: impl Fn(&str, Value) -> Value) -> Result<(), String> {
                         }
                         KeyCode::Char('R') => {
                             snap = call_api("status", json!({ "force": true }));
-                            toast = "Refreshed partition status.".to_string();
+                            toast = if snap["success"] != true {
+                                format!("Refresh error: {}", snap["message"].as_str().unwrap_or("failed"))
+                            } else {
+                                "Refreshed partition status.".to_string()
+                            };
                         }
                         KeyCode::Char('m') if !cur_id.is_empty() => {
                             let r = call_api("mount", json!({ "id": cur_id, "mode": "rw" }));
@@ -190,6 +220,20 @@ pub fn run_tui(call_api: impl Fn(&str, Value) -> Value) -> Result<(), String> {
                             let r = call_api("unmount", json!({ "id": cur_id, "force": false }));
                             toast = r["message"].as_str().unwrap_or("Done").to_string();
                             snap = call_api("status", json!({ "force": true }));
+                        }
+                        KeyCode::Char('U') if !cur_id.is_empty() => {
+                            let r = call_api("unmount", json!({ "id": cur_id, "force": true }));
+                            toast = r["message"].as_str().unwrap_or("Done").to_string();
+                            snap = call_api("status", json!({ "force": true }));
+                        }
+                        KeyCode::Char('K') if !cur_id.is_empty() => {
+                            let r = call_api("kill_locks_and_eject", json!({ "id": cur_id }));
+                            toast = r["message"].as_str().unwrap_or("Done").to_string();
+                            snap = call_api("status", json!({ "force": true }));
+                        }
+                        KeyCode::Char('o') if !cur_mp.is_empty() => {
+                            let _ = std::process::Command::new("/usr/bin/open").arg(&cur_mp).spawn();
+                            toast = format!("Opened {} in Finder.", cur_mp);
                         }
                         KeyCode::Char('w') if !cur_id.is_empty() => {
                             let r = call_api(

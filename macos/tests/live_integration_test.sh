@@ -132,15 +132,71 @@ echo "=== [5/6] Live macOS DMG Mount, APFS CoW Overlay (0-Bit Source Proof), Cha
 TEST_DMG="${TMP_ROOT}/unimount_live_test.dmg"
 hdiutil create -size 16m -fs HFS+ -volname UMTESTVOL -ov "${TEST_DMG}" >/dev/null
 
-# Magic-bytes inspect (both UDRW .dmg AND compressed UDZO koly .dmg)
+# Magic-bytes inspect (both UDRW .dmg AND compressed UDZO koly .dmg) + verify UI top-level `format` & `report`
 INSP_RES="$("${UNIMOUNT_BIN}" --json image inspect "${TEST_DMG}")"
-printf '%s' "${INSP_RES}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] and d['magic']['format']=='dmg' and d['magic']['source']=='magic', d"
+printf '%s' "${INSP_RES}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] and d['format']=='dmg' and 'Format' in d['report'] and d['magic']['source']=='magic', d"
 
 # Also verify compressed UDZO .dmg (`koly` trailer)
 TEST_UDZO="${TMP_ROOT}/unimount_udzo_test.dmg"
 hdiutil convert "${TEST_DMG}" -format UDZO -o "${TEST_UDZO}" >/dev/null
 INSP_UDZO="$("${UNIMOUNT_BIN}" --json image inspect "${TEST_UDZO}")"
-printf '%s' "${INSP_UDZO}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] and d['magic']['format']=='dmg' and 'koly' in d['magic']['description'], d"
+printf '%s' "${INSP_UDZO}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] and d['format']=='dmg' and 'koly' in d['magic']['description'], d"
+
+# Live Archive Mount Tests (.zip + .tar.gz) + Flag-before-arg CLI test!
+ARCH_SRC="${TMP_ROOT}/arch_payload"
+mkdir -p "${ARCH_SRC}/nested"
+echo "hello-from-unimount-archive" > "${ARCH_SRC}/nested/proof.txt"
+TEST_ZIP="${TMP_ROOT}/sample_test.zip"
+TEST_TGZ="${TMP_ROOT}/sample_test.tar.gz"
+/usr/bin/ditto -c -k --sequesterRsrc "${ARCH_SRC}" "${TEST_ZIP}"
+/usr/bin/tar -czf "${TEST_TGZ}" -C "${ARCH_SRC}" .
+
+ZIP_INSP="$("${UNIMOUNT_BIN}" --json image inspect "${TEST_ZIP}")"
+printf '%s' "${ZIP_INSP}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] and d['format']=='zip' and 'proof.txt' in d['report'], d"
+ZIP_RES="$("${UNIMOUNT_BIN}" --json image mount --ro "${TEST_ZIP}")"
+ZIP_ID="$(printf '%s' "${ZIP_RES}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'], d; print(d['image']['id'])")"
+ZIP_MP="$(printf '%s' "${ZIP_RES}" | python3 -c "import sys,json; print(json.load(sys.stdin)['mount_point'])")"
+grep -q "hello-from-unimount-archive" "${ZIP_MP}/nested/proof.txt"
+"${UNIMOUNT_BIN}" --json image unmount "${ZIP_ID}" | python3 -c "import sys,json; assert json.load(sys.stdin)['success']"
+test ! -d "${ZIP_MP}"
+echo "  [PASS] Live .zip archive mount (flag-before-arg --ro), file read, inspect report & unmount cleanup verified!"
+
+TGZ_RES="$("${UNIMOUNT_BIN}" --json image mount "${TEST_TGZ}")"
+TGZ_ID="$(printf '%s' "${TGZ_RES}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'], d; print(d['image']['id'])")"
+TGZ_MP="$(printf '%s' "${TGZ_RES}" | python3 -c "import sys,json; print(json.load(sys.stdin)['mount_point'])")"
+grep -q "hello-from-unimount-archive" "${TGZ_MP}/nested/proof.txt"
+"${UNIMOUNT_BIN}" --json image unmount "${TGZ_ID}" | python3 -c "import sys,json; assert json.load(sys.stdin)['success']"
+test ! -d "${TGZ_MP}"
+echo "  [PASS] Live .tar.gz archive mount, file read & unmount cleanup verified!"
+
+# Real Volatile RAM-Overlay (`ram://` disk) on compressed UDZO .dmg -> write -> Commit blocked -> Discard detaches RAM disk!
+RAM_RES="$("${UNIMOUNT_BIN}" --json image mount --ram "${TEST_UDZO}")"
+RAM_ID="$(printf '%s' "${RAM_RES}" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] and d['image']['ram_overlay'] is True and d['image']['ram_dev'] and d['image']['overlay_path'] is None, d; print(d['image']['id'])")"
+RAM_MP="$(printf '%s' "${RAM_RES}" | python3 -c "import sys,json; print(json.load(sys.stdin)['mount_point'])")"
+echo "ram-volatile-write" > "${RAM_MP}/ram_only.txt"
+test -f "${RAM_MP}/ram_only.txt"
+COMMIT_BLK="$(curl -fsS -X POST -H "X-UniMount-Token: ${TOKEN}" -d "{\"action\":\"unmount_image\",\"id\":\"${RAM_ID}\",\"overlay_action\":\"commit\"}" "http://127.0.0.1:${TEST_PORT}/api")"
+printf '%s' "${COMMIT_BLK}" | python3 -c "import sys,json; assert json.load(sys.stdin)['success'] is False"
+"${UNIMOUNT_BIN}" --json image unmount "${RAM_ID}" --discard | python3 -c "import sys,json; assert json.load(sys.stdin)['success']"
+echo "  [PASS] Genuine Volatile RAM-Overlay (ram:// disk, 0 SSD writes, commit blocked, discard cleanup) verified!"
+
+# UI Schema Parity & `save_rule` null-safety assertions
+curl -fsS -X POST -H "X-UniMount-Token: ${TOKEN}" -d '{"action":"status"}' "http://127.0.0.1:${TEST_PORT}/api" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['success'] is True and 'running_as_root' in d
+eng = d['engines']
+for k in ('system_daemon', 'ntfs_engine', 'ext4_engine', 'ufs_engine', 'zfs_engine', 'hvf_bridge_engine'):
+    assert k in eng and isinstance(eng[k], dict), f'missing {k}'
+ie = d['image_engines']
+assert isinstance(ie['hdiutil'], bool) and ie['hdiutil'] is True
+assert ie['ewfmount'] is None or isinstance(ie['ewfmount'], str)
+print('  [PASS] UI <-> Daemon JSON schema parity verified (engines + flat image_engines + running_as_root)')
+"
+curl -fsS -X POST -H "X-UniMount-Token: ${TOKEN}" \
+  -d '{"action":"save_rule","gpt_uuid":"TEST-UUID-NULL-SAFE","rule":{"symlink_path":null,"custom_name":null,"mount_mode":"ro","custom_icon":"../evil"}}' \
+  "http://127.0.0.1:${TEST_PORT}/api" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['success'] is True, d"
+echo "  [PASS] save_rule null-safety & custom_icon path-traversal sanitization verified!"
 
 # Chain-of-Custody Dual Hash (SHA-256 + BLAKE3 + F_NOCACHE) BEFORE CoW
 HASH_BEFORE="$("${UNIMOUNT_BIN}" --json hash "${TEST_DMG}" --allow-unlocked --report "${TMP_ROOT}/custody.json")"

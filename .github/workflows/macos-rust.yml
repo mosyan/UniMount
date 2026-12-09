@@ -38,7 +38,7 @@ jobs:
       - name: Verify Universal2 Slices, minOS 11.0 & CLI Exit Codes
         run: |
           set -euo pipefail
-          for b in unimountd unimount UniMount unimount-setup; do
+          for b in unimountd unimount unimount-gui unimount-setup; do
             lipo -info "macos/target/universal/${b}" | grep -q "x86_64 arm64"
             otool -l "macos/target/universal/${b}" | grep -q "minos 11.0"
           done

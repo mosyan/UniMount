@@ -276,7 +276,18 @@ async function refreshStatus(forceEngines = false) {
 function renderHeaderStatus(data) {
   const eng = data.engines || {};
   const sys = eng.system_daemon || {};
-  const macfuseOk = Boolean(eng.macfuse && eng.macfuse.installed);
+  const caps = data.capabilities || null;
+  if (caps && !isWindowsPlatform(data) && !isLinuxPlatform(data)) {
+    if (caps.gpu_tier) document.documentElement.setAttribute('data-gpu', caps.gpu_tier);
+    if (caps.hardware_class) document.documentElement.setAttribute('data-hw-class', caps.hardware_class);
+    if (caps.liquid_glass_ui) document.documentElement.setAttribute('data-macos-tier', 'liquid-glass');
+    if (caps.touch_friendly_ui) document.documentElement.setAttribute('data-touch-ui', 'true');
+  }
+  const macfuseOk = Boolean(
+    (eng.macfuse && eng.macfuse.installed) ||
+    (eng.fuse_t && eng.fuse_t.installed) ||
+    (eng.fskit && eng.fskit.available)
+  );
   const macfuseReboot = Boolean(eng.macfuse && eng.macfuse.needs_reboot);
   const ntfsOk = Boolean(eng.ntfs_engine && eng.ntfs_engine.installed);
   const extOk = Boolean(eng.ext4_engine && eng.ext4_engine.installed);
@@ -756,7 +767,7 @@ function renderPartitions(data) {
     const smartBadge = (p.smart_temp_c !== null && p.smart_temp_c !== undefined)
       ? `<span class="smart-mini-badge" title="S.M.A.R.T. Temperature${p.smart_health ? ' · ' + escapeHtml(p.smart_health) : ''}">🌡 ${p.smart_temp_c}°C</span>`
       : '';
-    const usbBadge = (isLinuxPlatform(data) && p.usb_bottleneck)
+    const usbBadge = ((isLinuxPlatform(data) || !isWindowsPlatform(data)) && p.usb_bottleneck)
       ? `<span class="smart-mini-badge" style="border-color:var(--accent-amber,#f59e0b);color:var(--accent-amber,#f59e0b);" title="USB 2.0 Bottleneck Detected (${escapeHtml(String(p.usb_speed_mbps || 480))} Mbps) — Connect to a USB 3.x port for full NVMe/SSD speed">⚡ USB 2.0</span>`
       : '';
     const luksTokensBadge = (isLinuxPlatform(data) && Array.isArray(p.luks_tokens) && p.luks_tokens.length > 0)
@@ -786,6 +797,11 @@ function renderPartitions(data) {
       linExtras.push(`<button class="btn ${smartBad ? 'btn-amber' : 'btn-secondary'}" title="GNU ddrescue Bad-Sector Cloning & Live Mount R/O (BLKROSET)" onclick="openDdrescueModal('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}')">🛟 Clone</button>`);
       linExtras.push(`<button class="btn btn-secondary" title="Forensic Chain-of-Custody BLAKE3 + SHA-256 Hash" onclick="runForensicHash('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}', ${isWriteBlocked})">🔐 Hash</button>`);
       secondaryRowHtml += linExtras.join('');
+    } else if (!isWindowsPlatform(data) && !isLinuxPlatform(data) && !isHostOs && data.capabilities) {
+      secondaryRowHtml += `<button class="btn btn-secondary" title="Forensic Chain-of-Custody BLAKE3 + SHA-256 Hash (F_NOCACHE)" onclick="runForensicHash('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.resolved_name)}', ${isWriteBlocked})">🔐 Hash</button>`;
+      if (!p.internal) {
+        secondaryRowHtml += `<button class="btn btn-secondary" title="Software USB/Thunderbolt Port Reset" onclick="runMacosUsbReset('${escapeJsAttr(p.bsd_name)}', '${escapeJsAttr(p.resolved_name)}')">🔌 USB Reset</button>`;
+      }
     }
     const isDirtySb = p.superblock_state === 'dirty' || p.superblock_state === 'hibernated';
     const dirtyWarningHtml = isDirtySb ? `
@@ -836,7 +852,9 @@ function renderPartitions(data) {
             <span>🛡️</span>
             <span>${isLinuxPlatform(data)
               ? (currentLang === 'id' ? 'Partisi Sistem Linux Aktif Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Active Linux OS Partition Protected (Mount/Unmount Disabled)')
-              : (currentLang === 'id' ? 'Partisi Sistem Windows Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Protected Windows System Drive (Mount/Unmount Disabled)')}</span>
+              : isWindowsPlatform(data)
+                ? (currentLang === 'id' ? 'Partisi Sistem Windows Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Protected Windows System Drive (Mount/Unmount Disabled)')
+                : (currentLang === 'id' ? 'Partisi Sistem macOS / Bootloader Dilindungi (Unmount / R/O Dinonaktifkan)' : 'Active macOS System / Bootloader Partition Protected')}</span>
           </span>
         </div>` : `
         <label class="write-blocker-row ${isWriteBlocked ? 'active' : ''}">
@@ -1344,6 +1362,8 @@ function renderEngines(data) {
 
   if (isLin) {
     renderLinuxToolkitPanel(data);
+  } else if (!isWin && data.capabilities) {
+    renderMacosNextGenPanel(data);
   }
 }
 
@@ -1716,16 +1736,27 @@ async function disableFastStartup() {
   await refreshStatus();
 }
 
+function handleExternalImageArg(filePath) {
+  if (!filePath) return;
+  switchTab('images');
+  onImageFileSelected(filePath);
+  showToast('Selected from Finder: ' + filePath.split('/').pop());
+}
+
 function openAboutModal() {
   const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
   const logoSrc = isDark ? 'logo_dark.png' : 'logo_light.png';
   const isWin = isWindowsPlatform();
   const isLin = isLinuxPlatform();
+  const ver = (currentState && currentState.version) ? currentState.version : '1.0.0';
+  const isMacRust = Boolean(!isWin && !isLin && currentState && currentState.capabilities);
   const osLabel = isWin
-    ? 'Version 1.0.0 — Windows 10/11 Native (Strict Non-WSL)'
+    ? `Version ${ver} — Windows 10/11 Native (Strict Non-WSL)`
     : isLin
-      ? 'Version 1.0.0 — Linux Native (Rust + Kernel/FUSE3 + systemd/OpenRC/runit)'
-      : 'Version 1.0.0 — macOS Monterey+';
+      ? `Version ${ver} — Linux Native (Rust + Kernel/FUSE3 + systemd/OpenRC/runit)`
+      : isMacRust
+        ? `Version ${ver} — macOS Native Rust Universal2 (Big Sur 11 → macOS 27)`
+        : `Version ${ver} — macOS Edition`;
   const desc = isWin
     ? (currentLang === 'id'
       ? 'Universal Partition Mounter, Forensic 0-Bit Write-Blocker, Multi-Engine Non-WSL (NTFS, EXT4, Btrfs, UFS2, ZFS), Images & CoW Overlay, serta Pre-Shutdown Multi-Boot Guard untuk Windows.'
@@ -1735,12 +1766,12 @@ function openAboutModal() {
         ? 'Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Native Multi-FS (EXT4, Btrfs, XFS, NTFS3, APFS, HFS+, UFS2, ZFS), Unified dm-crypt Crypto, Zero-Copy Loop/QEMU-NBD Images & CoW Overlay, serta 60s Pre-Shutdown & Crash Sentinel Guard untuk Linux.'
         : 'Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Native Multi-FS (EXT4, Btrfs, XFS, NTFS3, APFS, HFS+, UFS2, ZFS), Unified dm-crypt Crypto, Zero-Copy Loop/QEMU-NBD Images & CoW Overlay, and 60s Pre-Shutdown & Crash Sentinel Guard for Linux.')
       : (currentLang === 'id'
-        ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
-        : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, and 4-Layer Multi-Boot Protection Daemon for macOS.');
+        ? 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, APFS Snapshots, Forensic Hash, serta 4-Layer Multi-Boot Protection Daemon untuk macOS.'
+        : 'Universal Partition Mounter, Multi-Engine Read-Write (NTFS, EXT4, FreeBSD UFS2), Images & Archives Mounter, APFS Snapshots, Forensic Hash, and 4-Layer Multi-Boot Protection Daemon for macOS.');
 
   openModal(
     'About UniMount',
-    'v1.0.0',
+    `v${ver}`,
     '',
     `
       <div class="about-hero">
@@ -1936,12 +1967,12 @@ function renderImagesTab(data) {
   const ie = data.image_engines || {};
   const isWin = isWindowsPlatform(data);
   const isLin = isLinuxPlatform(data);
-  if (isLin) {
+  if (isLin || (!isWin && data.capabilities)) {
     const modeSel = document.getElementById('imageModeSelect');
     if (modeSel && !modeSel.querySelector('option[value="ram_overlay"]')) {
       const opt = document.createElement('option');
       opt.value = 'ram_overlay';
-      opt.textContent = 'RAM-Overlay (tmpfs Live ISO)';
+      opt.textContent = isLin ? 'RAM-Overlay (tmpfs Live ISO)' : 'RAM-Overlay (Volatile RAM Disk — 0 SSD Writes)';
       modeSel.appendChild(opt);
     }
   }
@@ -3083,4 +3114,139 @@ function openLinuxCliSnippetsModal() {
     'unimount notify-watch'
   ].join('\n');
   openModal('Linux Power-User Integrations (TUI / Waybar / Starship)', 'CLI & WM', 'ok', `<div class="modal-pre">${escapeHtml(snippet)}</div>`);
+}
+
+// ============================================================================
+// macOS Native Rust v2.0 Next-Gen Toolkit (Strictly macOS v2 Only)
+// ============================================================================
+
+function renderMacosNextGenPanel(data) {
+  const tabEngines = document.getElementById('tab-engines');
+  if (!tabEngines) return;
+  let host = document.getElementById('macosNextGenToolkit');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'macosNextGenToolkit';
+    host.style.marginTop = '20px';
+    tabEngines.appendChild(host);
+  }
+  const c = data.capabilities || {};
+  const mutCount = (data.fsevents_mutations || []).length;
+  host.innerHTML = `
+    <div class="settings-card">
+      <div class="settings-card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <h3>🍎 macOS Native Rust v2.0 Next-Gen Toolkit</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11.5px;">
+          <span class="pill"><span class="dot green"></span> macOS ${escapeHtml(c.os_version || '?')} (${escapeHtml(c.os_codename || '')})</span>
+          <span class="pill"><span class="dot ${c.is_amd_hackintosh ? 'amber' : 'green'}"></span> ${escapeHtml(c.hardware_class || 'mac')} · ${escapeHtml(c.arch || '')}</span>
+          <span class="pill"><span class="dot ${c.gpu_tier === 'metal' ? 'green' : 'amber'}"></span> GPU: ${escapeHtml(c.gpu_tier || 'metal')}</span>
+          ${c.is_oclp ? `<span class="pill"><span class="dot amber"></span> OCLP ${escapeHtml(c.oclp_version || '')}</span>` : ''}
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 16px;">
+        <button class="btn btn-secondary btn-sm" onclick="openMacosCapabilitiesModal()">🖥 Hardware &amp; OS Audit</button>
+        <button class="btn btn-secondary btn-sm" onclick="openMacosDoctorModal()">🩺 12-Point macOS Doctor</button>
+        <button class="btn btn-secondary btn-sm" onclick="openApfsSnapshotsModal()">🕰 APFS Snapshots Time-Travel</button>
+        <button class="btn btn-secondary btn-sm" onclick="openSparsebundleDoctorModal()">🧰 Time Machine .sparsebundle Doctor</button>
+        <button class="btn btn-secondary btn-sm" onclick="openMacosBootInspectorModal()">🧭 Boot &amp; SSV Inspector</button>
+        <button class="btn btn-secondary btn-sm" onclick="openMacosLegacyStorageModal()">💿 CoreStorage &amp; AppleRAID</button>
+        <button class="btn btn-secondary btn-sm" onclick="openMacosCliSnippetsModal()">⚡ TUI / SketchyBar / Starship (${mutCount})</button>
+      </div>
+    </div>
+  `;
+}
+
+async function openMacosCapabilitiesModal() {
+  const res = await callApi('get_platform_capabilities', {});
+  openModal('macOS Hardware & OS Capability Audit', 'UNIVERSAL2', 'info', `<div class="modal-pre">${escapeHtml(JSON.stringify(res.capabilities || res, null, 2))}</div>`);
+}
+
+async function openMacosDoctorModal() {
+  showToast('Running 12-point macOS System Doctor...');
+  const res = await callApi('doctor', {});
+  const checks = res.checks || [];
+  const rows = checks.map(c => `${c.ok ? '✅' : '⚠️'} ${c.check}: ${c.detail}`).join('\n');
+  openModal('macOS System Doctor', res.success ? 'ALL OK' : 'ATTENTION', res.success ? 'ok' : 'warn', `<div class="modal-pre">${escapeHtml((res.message || '') + '\n\n' + rows)}</div>`);
+}
+
+async function openApfsSnapshotsModal() {
+  showToast('Querying APFS local snapshots...');
+  const res = await callApi('list_apfs_snapshots', { volume: '/System/Volumes/Data' });
+  const snaps = res.snapshots || [];
+  const body = snaps.length === 0
+    ? '<div class="empty-card">No APFS local snapshots found on /System/Volumes/Data.</div>'
+    : snaps.map(s => `
+        <div class="settings-row" style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div class="mono" style="font-size:12px;">${escapeHtml(s.name)}</div>
+          <button class="btn btn-secondary btn-sm" onclick="mountApfsSnapshotUi('${escapeJsAttr(s.name)}')">Mount R/O</button>
+        </div>
+      `).join('');
+  openModal('APFS Local Snapshots Time-Travel', `${snaps.length} SNAPSHOTS`, 'info', body);
+}
+
+async function mountApfsSnapshotUi(snapName) {
+  showToast('Mounting APFS snapshot ' + snapName + ' (Strict R/O)...');
+  const res = await callApi('mount_apfs_snapshot', { volume: '/System/Volumes/Data', snapshot: snapName });
+  showToast((res && res.message) || 'Done');
+  if (res && res.success && res.mount_point) {
+    openFinder(res.mount_point);
+  }
+}
+
+async function openSparsebundleDoctorModal() {
+  const path = window.prompt('Enter full path to Time Machine .sparsebundle directory:');
+  if (!path) return;
+  showToast('Scanning .sparsebundle bands & locks...');
+  const res = await callApi('repair_sparsebundle', { path: path.trim(), fix_locks: false });
+  openModal(
+    'Time Machine .sparsebundle Doctor',
+    res.success ? (res.verification_state || 'OK') : 'ERROR',
+    res.success ? 'ok' : 'err',
+    `<div class="modal-pre">${escapeHtml(JSON.stringify(res, null, 2))}</div>` +
+    (res.success ? `<div style="margin-top:12px;"><button class="btn btn-amber btn-sm" onclick="repairSparsebundleNow('${escapeJsAttr(path.trim())}')">🔧 Fix Immutable Flags &amp; Stale Locks</button></div>` : '')
+  );
+}
+
+async function repairSparsebundleNow(path) {
+  const res = await callApi('repair_sparsebundle', { path, fix_locks: true });
+  showToast((res && res.message) || 'Sparsebundle repair finished.');
+}
+
+async function openMacosBootInspectorModal() {
+  const res = await callApi('inspect_boot_environment', {});
+  openModal('macOS Boot, SSV & Multi-Boot Inspector', 'BOOT', 'info', `<div class="modal-pre">${escapeHtml(JSON.stringify(res, null, 2))}</div>`);
+}
+
+async function openMacosLegacyStorageModal() {
+  const res = await callApi('inspect_legacy_apple_storage', {});
+  openModal('CoreStorage & AppleRAID Storage Inspector', 'STORAGE', 'info', `<div class="modal-pre">${escapeHtml(JSON.stringify(res, null, 2))}</div>`);
+}
+
+async function runMacosUsbReset(bsdName, label) {
+  if (!window.confirm(`Force-unmount & reset USB/Thunderbolt bus for ${label} (${bsdName})?`)) return;
+  showToast(`Resetting USB port for ${label}...`);
+  const res = await callApi('reset_usb_port', { id: bsdName });
+  showToast((res && res.message) || 'USB reset completed.');
+  await refreshStatus(true);
+}
+
+function openMacosCliSnippetsModal() {
+  const snippet = [
+    '# 1. Interactive Keyboard TUI (Terminal / SSH)',
+    'unimount tui',
+    '',
+    '# 2. Embedded Authenticated Web Control Center',
+    'unimount web',
+    '',
+    '# 3. SketchyBar / Raycast JSON Status',
+    'unimount status --sketchybar',
+    '',
+    '# 4. Ultra-Fast (< 2ms) Starship / tmux Prompt',
+    'unimount prompt',
+    'unimount prompt --format tmux',
+    '',
+    '# 5. Chain-of-Custody Forensic Dual Hash (SHA-256 + BLAKE3, F_NOCACHE)',
+    'unimount hash /path/to/evidence.dmg --allow-unlocked'
+  ].join('\n');
+  openModal('macOS Power-User Integrations (TUI / Web / SketchyBar / Starship)', 'CLI & SHELL', 'ok', `<div class="modal-pre">${escapeHtml(snippet)}</div>`);
 }

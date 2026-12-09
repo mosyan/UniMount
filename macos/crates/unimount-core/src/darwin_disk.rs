@@ -51,6 +51,9 @@ pub fn invalidate_partition_cache() {
     if let Ok(mut g) = PART_CACHE.lock() {
         *g = None;
     }
+    if let Ok(mut sb) = SB_CACHE.lock() {
+        sb.clear();
+    }
 }
 
 pub fn fetch_active_mounts() -> HashMap<String, ActiveMount> {
@@ -61,6 +64,8 @@ pub fn fetch_active_mounts() -> HashMap<String, ActiveMount> {
     let txt = String::from_utf8_lossy(&out.stdout);
     for line in txt.lines() {
         // Format: `/dev/disk0s5 on /Volumes/KALI (fuse2fs, local, ...)`
+        // or `ntfs://disk2s1 on /Volumes/WIN (macfuse, ...)`
+        // or `localhost:/... on /Volumes/EXT (nfs, ...)` (FUSE-T)
         let Some((dev_part, rest)) = line.split_once(" on ") else {
             continue;
         };
@@ -75,34 +80,48 @@ pub fn fetch_active_mounts() -> HashMap<String, ActiveMount> {
             .any(|o| o.trim().eq_ignore_ascii_case("read-only"));
 
         let dev = dev_part.trim().to_string();
-        let bsd = dev.trim_start_matches("/dev/").to_string();
+        let mp = mp_part.trim().to_string();
+        // Normalize `/dev/disk2s1`, `ntfs://disk2s1`, `fuse2fs://disk2s1`, `fuse-ufs://disk2s1`
+        let bsd = dev
+            .trim_start_matches("/dev/")
+            .trim_start_matches("ntfs://")
+            .trim_start_matches("fuse2fs://")
+            .trim_start_matches("fuse-ufs://")
+            .to_string();
         let entry = ActiveMount {
             device: dev.clone(),
-            mount_point: mp_part.trim().to_string(),
+            mount_point: mp.clone(),
             fs_type,
             read_only,
         };
         map.insert(bsd, entry.clone());
-        map.insert(dev, entry);
+        map.insert(dev, entry.clone());
+        if !mp.is_empty() {
+            map.insert(format!("mp:{}", mp), entry);
+        }
     }
     map
 }
 
-fn fetch_df_free_bytes() -> HashMap<String, u64> {
-    let mut map = HashMap::new();
-    let Ok(out) = Command::new("/bin/df").arg("-k").output() else {
-        return map;
-    };
-    for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 9 {
-            if let Ok(avail_kb) = cols[3].parse::<u64>() {
-                let mp = cols[8..].join(" ");
-                map.insert(mp, avail_kb * 1024);
-            }
-        }
+/// Direct Darwin `statvfs(2)` query for available bytes on a mount point (immune to spaces in `df`).
+fn free_bytes_for_mount_point(mp: &str) -> u64 {
+    if mp.is_empty() {
+        return 0;
     }
-    map
+    let Ok(cpath) = std::ffi::CString::new(mp) else {
+        return 0;
+    };
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut st) };
+    if rc == 0 {
+        (st.f_bavail as u64).saturating_mul(st.f_frsize as u64)
+    } else {
+        0
+    }
+}
+
+fn fetch_df_free_bytes() -> HashMap<String, u64> {
+    HashMap::new()
 }
 
 fn fetch_iomedia_metadata() -> HashMap<String, IoMediaMeta> {
@@ -312,16 +331,21 @@ pub fn list_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
                 .unwrap_or(&content_type);
             let gpt_kind = classify_gpt_type_guid(content_guid);
 
-            let active = active_mounts.get(&bsd);
+            let plist_mp = p_dict
+                .get("MountPoint")
+                .and_then(|v| v.as_string())
+                .unwrap_or("");
+            let active = active_mounts.get(&bsd).or_else(|| {
+                if !plist_mp.is_empty() {
+                    active_mounts.get(&format!("mp:{}", plist_mp))
+                } else {
+                    None
+                }
+            });
             let mounted = active.is_some();
             let mount_point = active
                 .map(|a| a.mount_point.clone())
-                .or_else(|| {
-                    p_dict
-                        .get("MountPoint")
-                        .and_then(|v| v.as_string())
-                        .map(|s| s.to_string())
-                })
+                .or_else(|| (!plist_mp.is_empty()).then(|| plist_mp.to_string()))
                 .unwrap_or_default();
 
             let is_host_os = mount_point == "/" || mount_point.starts_with("/System/Volumes/");
@@ -353,7 +377,18 @@ pub fn list_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
                 s.fs.clone()
             } else if let Some(a) = active {
                 match a.fs_type.as_str() {
-                    "lifs" | "ntfs" | "ntfs-3g" => "ntfs".to_string(),
+                    "ntfs" | "ntfs-3g" => "ntfs".to_string(),
+                    "lifs" => {
+                        // macOS 14+ UserFS (`lifs`) serves exFAT, FAT32, and NTFS; check content type
+                        let ct_low = content_type.to_lowercase();
+                        if ct_low.contains("exfat") {
+                            "exfat".to_string()
+                        } else if ct_low.contains("fat") || ct_low.contains("dos") {
+                            "fat32".to_string()
+                        } else {
+                            "ntfs".to_string()
+                        }
+                    }
                     "msdos" => "fat32".to_string(),
                     "exfat" => "exfat".to_string(),
                     "hfs" => "hfs+".to_string(),
@@ -437,13 +472,18 @@ pub fn list_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
                 .map(|spd| spd <= 480 && size_bytes >= 64 * 1024 * 1024 * 1024)
                 .unwrap_or(false);
             let free_bytes = if mounted {
-                df_free.get(&mount_point).copied().unwrap_or(0)
+                free_bytes_for_mount_point(&mount_point)
             } else {
                 0
             };
+            let _ = &df_free;
 
             let is_sys = is_system_partition(gpt_kind, &content_type, &gpt_name, &fs_label);
-            let internal = iom.map(|m| m.internal).unwrap_or(usb_spd.is_none());
+            let internal = if usb_spd.is_some() {
+                false
+            } else {
+                iom.map(|m| m.internal).unwrap_or(true)
+            };
 
             let encrypted = sb.as_ref().map(|s| s.encrypted).unwrap_or(false)
                 || matches!(detected_fs.as_str(), "luks" | "luks2" | "bitlocker" | "veracrypt");

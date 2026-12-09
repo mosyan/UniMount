@@ -10,7 +10,7 @@ name = "unimount_app_lib"
 crate-type = ["lib"]
 
 [[bin]]
-name = "UniMount"
+name = "unimount-gui"
 path = "src/main.rs"
 
 [build-dependencies]

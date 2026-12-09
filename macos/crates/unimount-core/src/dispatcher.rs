@@ -6,7 +6,7 @@
 
 use crate::apfs::{
     inspect_legacy_apple_storage, inspect_or_repair_sparsebundle, list_apfs_snapshots,
-    mount_apfs_snapshot_ro,
+    mount_apfs_snapshot_ro, unmount_apfs_snapshot,
 };
 use crate::boot_switcher::{inspect_boot_environment, set_next_boot_volume};
 use crate::config::{
@@ -65,15 +65,16 @@ pub fn is_read_only_action(action: &str) -> bool {
 pub fn build_status_snapshot(force_refresh: bool) -> Value {
     let cfg = load_config();
     let caps = get_platform_capabilities(force_refresh);
-    let mut parts = list_partitions(force_refresh);
-    if cfg.global_settings.mount_profile == "minimalist" {
-        parts.retain(|p| !p.is_system_partition);
-    }
+    // Do NOT strip system partitions server-side in Minimalist mode: the UI filters them
+    // cleanly for the Drives view while still needing full partition metadata in Rules.
+    let parts = list_partitions(force_refresh);
     let engines = detect_engines();
     let image_engines = detect_image_engines();
     let mounted_images = list_mounted_images();
     let recent_logs = read_recent_logs(80);
     let mutations = list_mutation_events(40);
+    let clone_jobs = list_ddrescue_jobs();
+    let root_now = is_root();
 
     json!({
         "success": true,
@@ -81,7 +82,8 @@ pub fn build_status_snapshot(force_refresh: bool) -> Value {
         "version": crate::VERSION,
         "engine_edition": "macos-rust-v2",
         "daemon_pid": std::process::id(),
-        "is_root": is_root(),
+        "is_root": root_now,
+        "running_as_root": root_now,
         "capabilities": caps,
         "config": cfg,
         "mount_profile": cfg.global_settings.mount_profile,
@@ -91,7 +93,8 @@ pub fn build_status_snapshot(force_refresh: bool) -> Value {
         "mounted_images": mounted_images,
         "recent_images": cfg.recent_images,
         "recent_logs": recent_logs,
-        "fsevents_mutations": mutations
+        "fsevents_mutations": mutations,
+        "clone_jobs": clone_jobs
     })
 }
 
@@ -101,6 +104,7 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "status" => {
             let force = payload
                 .get("force")
+                .or_else(|| payload.get("refresh_engines"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             build_status_snapshot(force)
@@ -133,7 +137,17 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 run_system_doctor()
             } else {
                 let h = check_health(id);
-                json!({ "success": true, "health": h, "message": h.message })
+                json!({
+                    "success": true,
+                    "healthy": h.healthy,
+                    "clean": h.clean,
+                    "hibernated": h.hibernated,
+                    "dirty": h.dirty,
+                    "requires_root": h.requires_root,
+                    "status": h.status,
+                    "message": h.message,
+                    "health": h
+                })
             }
         }
         "doctor" => run_system_doctor(),
@@ -190,6 +204,18 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 match serde_json::from_value::<PartitionRule>(rule_val.clone()) {
                     Ok(mut rule) => {
                         rule.gpt_uuid = uuid.to_string();
+                        // Sanitize custom_icon against path traversal
+                        let clean_icon: String = rule
+                            .custom_icon
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .take(32)
+                            .collect();
+                        rule.custom_icon = if clean_icon.is_empty() {
+                            "auto".to_string()
+                        } else {
+                            clean_icon
+                        };
                         match update_config(|cfg| {
                             cfg.partition_rules.insert(uuid.to_string(), rule);
                         }) {
@@ -208,23 +234,29 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         }
         "save_global" => {
             let gs_val = payload.get("global_settings").unwrap_or(payload);
-            match update_config(|cfg| {
-                if let Ok(mut cur) = serde_json::to_value(&cfg.global_settings) {
-                    if let (Some(co), Some(no)) = (cur.as_object_mut(), gs_val.as_object()) {
-                        for (k, v) in no {
-                            co.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if let Ok(merged) = serde_json::from_value::<GlobalSettings>(cur) {
-                        cfg.global_settings = merged;
+            match update_config(|cfg| -> Result<(), String> {
+                let mut cur = serde_json::to_value(&cfg.global_settings).map_err(|e| e.to_string())?;
+                if let (Some(co), Some(no)) = (cur.as_object_mut(), gs_val.as_object()) {
+                    for (k, v) in no {
+                        co.insert(k.clone(), v.clone());
                     }
                 }
+                let mut merged: GlobalSettings =
+                    serde_json::from_value(cur).map_err(|e| format!("Invalid global_settings: {}", e))?;
+                if !matches!(
+                    merged.mount_profile.as_str(),
+                    "normal" | "forensic" | "minimalist"
+                ) {
+                    merged.mount_profile = "normal".to_string();
+                }
+                cfg.global_settings = merged;
+                Ok(())
             }) {
-                Ok(()) => {
+                Ok(Ok(())) => {
                     invalidate_partition_cache();
                     json!({ "success": true, "message": "Global settings updated." })
                 }
-                Err(e) => json!({ "success": false, "message": e }),
+                Ok(Err(e)) | Err(e) => json!({ "success": false, "message": e }),
             }
         }
         "set_mount_profile" => {
@@ -325,7 +357,8 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(200)
                 .clamp(10, 1000) as usize;
-            json!({ "success": true, "logs": read_recent_logs(limit) })
+            let entries = read_recent_logs(limit);
+            json!({ "success": true, "logs": entries, "recent_logs": entries })
         }
         "open_finder" => {
             let mp = payload
@@ -359,28 +392,65 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 .unwrap_or("");
             let req_wb = payload
                 .get("require_write_blocker")
+                .or_else(|| payload.get("require_blkroset"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let report = payload.get("report_path").and_then(|v| v.as_str());
+            let report_owned: Option<String> = payload
+                .get("report_path")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    if payload.get("save_report").and_then(|v| v.as_bool()) == Some(true) {
+                        let (_, _, _, home) = crate::security::resolve_desktop_user();
+                        Some(
+                            home.join("Desktop")
+                                .join(format!("unimount_hash_{}.json", chrono::Utc::now().timestamp()))
+                                .to_string_lossy()
+                                .to_string(),
+                        )
+                    } else {
+                        None
+                    }
+                });
             let max_bytes = payload.get("max_bytes").and_then(|v| v.as_u64());
-            hash_target_dual(target, req_wb, report, max_bytes)
+            let mut res = hash_target_dual(target, req_wb, report_owned.as_deref(), max_bytes);
+            if let Some(wb) = res.get("write_blocker_verified").cloned() {
+                res["blkroset_verified"] = wb;
+            }
+            res
         }
         "ddrescue_clone" => {
-            let src = payload.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let dst = payload.get("dest").and_then(|v| v.as_str()).unwrap_or("");
+            let src = payload
+                .get("source")
+                .or_else(|| payload.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let dst = payload
+                .get("dest")
+                .or_else(|| payload.get("output_path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let map = payload.get("mapfile").and_then(|v| v.as_str());
             start_ddrescue_clone(src, dst, map)
         }
         "ddrescue_jobs" => json!({ "success": true, "jobs": list_ddrescue_jobs() }),
         "list_apfs_snapshots" => {
-            let vol = payload.get("volume").and_then(|v| v.as_str()).unwrap_or("/");
+            let vol = payload.get("volume").and_then(|v| v.as_str()).unwrap_or("/System/Volumes/Data");
             let snaps = list_apfs_snapshots(vol);
             json!({ "success": true, "volume": vol, "snapshots": snaps })
         }
         "mount_apfs_snapshot" => {
-            let vol = payload.get("volume").and_then(|v| v.as_str()).unwrap_or("/");
+            let vol = payload.get("volume").and_then(|v| v.as_str()).unwrap_or("/System/Volumes/Data");
             let snap = payload.get("snapshot").and_then(|v| v.as_str()).unwrap_or("");
             mount_apfs_snapshot_ro(vol, snap)
+        }
+        "unmount_apfs_snapshot" => {
+            let mp = payload
+                .get("mount_point")
+                .or_else(|| payload.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            unmount_apfs_snapshot(mp)
         }
         "repair_sparsebundle" => {
             let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
@@ -460,27 +530,55 @@ fn run_trusted_setup_script(action: &str) -> Value {
         Path::new("/Library/Application Support/UniMount/scripts").join(script_name),
         Path::new("/Applications/UniMount.app/Contents/Resources/scripts").join(script_name),
     ];
-    for c in candidates {
-        if is_trusted_root_script(&c) {
-            log("INFO", &format!("[SETUP] Executing trusted root script: {}", c.display()));
-            return match Command::new("/bin/sh").arg(&c).output() {
-                Ok(o) if o.status.success() => json!({
-                    "success": true,
-                    "output": String::from_utf8_lossy(&o.stdout).trim(),
-                    "message": format!("{} completed successfully.", script_name)
-                }),
-                Ok(o) => json!({
-                    "success": false,
-                    "message": String::from_utf8_lossy(&o.stderr).trim()
-                }),
-                Err(e) => json!({ "success": false, "message": e.to_string() }),
-            };
+    if is_root() {
+        for c in &candidates {
+            if is_trusted_root_script(c) {
+                log("INFO", &format!("[SETUP] Executing trusted root script: {}", c.display()));
+                return match Command::new("/bin/sh").arg(c).output() {
+                    Ok(o) if o.status.success() => json!({
+                        "success": true,
+                        "output": String::from_utf8_lossy(&o.stdout).trim(),
+                        "message": format!("{} completed successfully.", script_name)
+                    }),
+                    Ok(o) => json!({
+                        "success": false,
+                        "message": String::from_utf8_lossy(&o.stderr).trim()
+                    }),
+                    Err(e) => json!({ "success": false, "message": e.to_string() }),
+                };
+            }
+        }
+    } else {
+        // User Mode (non-root fallback): elevate via native macOS admin prompt
+        for c in &candidates {
+            if c.is_file() {
+                let escaped = c.to_string_lossy().replace('\'', "'\\''");
+                let apple_script = format!(
+                    "do shell script \"/bin/sh '{}'\" with administrator privileges",
+                    escaped
+                );
+                return match Command::new("/usr/bin/osascript")
+                    .args(["-e", &apple_script])
+                    .output()
+                {
+                    Ok(o) if o.status.success() => json!({
+                        "success": true,
+                        "output": String::from_utf8_lossy(&o.stdout).trim(),
+                        "message": format!("{} completed with administrator privileges.", script_name)
+                    }),
+                    Ok(o) => json!({
+                        "success": false,
+                        "message": String::from_utf8_lossy(&o.stderr).trim()
+                    }),
+                    Err(e) => json!({ "success": false, "message": e.to_string() }),
+                };
+            }
         }
     }
     json!({
         "success": false,
         "message": format!(
-            "SECURITY BLOCK: Trusted root-owned script '{}' not found under /Library/Application Support/UniMount/scripts or /Applications/UniMount.app.",
+            "SECURITY BLOCK: Trusted script '{}' not found under /Library/Application Support/UniMount/scripts or /Applications/UniMount.app.",
             script_name
         )
     })

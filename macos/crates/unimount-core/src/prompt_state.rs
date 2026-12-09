@@ -104,7 +104,7 @@ pub fn format_prompt_segment(state: &PromptState, fmt: &str) -> String {
         return String::new();
     }
     if fmt == "tmux" {
-        format!("#[fg=cyan][UM:{}]#[]", parts.join(" "))
+        format!("#[fg=cyan][UM:{}]#[default]", parts.join(" "))
     } else {
         format!("[UM:{}]", parts.join(" "))
     }

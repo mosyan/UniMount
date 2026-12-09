@@ -110,39 +110,91 @@ pub fn is_dylib_safe_to_dlopen(path: &Path) -> bool {
 }
 
 /// Ordered trusted search directories prioritizing native Homebrew prefix first,
-/// followed by macOS system paths and UniMount bundled vendor paths.
+/// followed by macOS system paths and UniMount bundled vendor/helper paths.
 pub fn trusted_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    // Bundled vendor bin relative to current executable (inside UniMount.app/Contents/Resources/vendor/bin)
+    let push_vendor_tree = |out: &mut Vec<PathBuf>, root: &Path| {
+        for rel in [
+            "vendor/bin",
+            "vendor/ntfs-3g-mac/2022.10.3/bin",
+            "vendor/ntfs-3g-mac/2022.10.3/sbin",
+            "vendor/e2fsprogs/1.47.0/sbin",
+            "vendor/e2fsprogs/1.47.0/bin",
+            "vendor/ext4fuse-mac/0.1.3/bin",
+            "vendor/ext2fuse-mac/0.8.1/bin",
+        ] {
+            let p = root.join(rel);
+            if p.is_dir() {
+                out.push(p);
+            }
+        }
+    };
+
+    // Bundled vendor/helper dirs relative to current executable (App bundle or dev repo)
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             dirs.push(parent.to_path_buf());
             if let Some(contents) = parent.parent() {
                 dirs.push(contents.join("Helpers"));
-                dirs.push(contents.join("Resources/vendor/bin"));
+                dirs.push(contents.join("helpers"));
                 dirs.push(contents.join("Resources/bin"));
+                push_vendor_tree(&mut dirs, &contents.join("Resources"));
+            }
+        }
+        // Walk up to 5 ancestors to discover repo `vendor/` during local dev/testing
+        let mut anc = exe.parent();
+        for _ in 0..5 {
+            if let Some(a) = anc {
+                if a.join("vendor").is_dir() {
+                    push_vendor_tree(&mut dirs, a);
+                    break;
+                }
+                anc = a.parent();
+            } else {
+                break;
             }
         }
     }
+
+    // Installed Application Support & App Bundle paths
+    let app_support = Path::new("/Library/Application Support/UniMount");
+    dirs.push(app_support.join("bin"));
+    dirs.push(app_support.join("helpers"));
+    dirs.push(app_support.join("Helpers"));
+    push_vendor_tree(&mut dirs, app_support);
+
+    let app_res = Path::new("/Applications/UniMount.app/Contents/Resources");
+    dirs.push(PathBuf::from("/Applications/UniMount.app/Contents/Helpers"));
+    dirs.push(app_res.join("bin"));
+    push_vendor_tree(&mut dirs, app_res);
+
     if cfg!(target_arch = "aarch64") {
         dirs.push(PathBuf::from("/opt/homebrew/sbin"));
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/opt/ntfs-3g/sbin"));
+        dirs.push(PathBuf::from("/opt/homebrew/opt/ntfs-3g/bin"));
         dirs.push(PathBuf::from("/opt/homebrew/opt/e2fsprogs/sbin"));
         dirs.push(PathBuf::from("/opt/homebrew/opt/e2fsprogs/bin"));
         dirs.push(PathBuf::from("/usr/local/zfs/bin"));
         dirs.push(PathBuf::from("/usr/local/sbin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/opt/ntfs-3g/sbin"));
+        dirs.push(PathBuf::from("/usr/local/opt/ntfs-3g/bin"));
+        dirs.push(PathBuf::from("/usr/local/opt/e2fsprogs/sbin"));
+        dirs.push(PathBuf::from("/usr/local/opt/e2fsprogs/bin"));
     } else {
         dirs.push(PathBuf::from("/usr/local/sbin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/opt/ntfs-3g/sbin"));
+        dirs.push(PathBuf::from("/usr/local/opt/ntfs-3g/bin"));
         dirs.push(PathBuf::from("/usr/local/opt/e2fsprogs/sbin"));
         dirs.push(PathBuf::from("/usr/local/opt/e2fsprogs/bin"));
         dirs.push(PathBuf::from("/usr/local/zfs/bin"));
         dirs.push(PathBuf::from("/opt/homebrew/sbin"));
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
     }
-    dirs.push(PathBuf::from("/Library/Application Support/UniMount/bin"));
     dirs.push(PathBuf::from("/Library/Application Support/fuse-t/bin"));
+    dirs.push(PathBuf::from("/Library/Filesystems/macfuse.fs/Contents/Resources"));
     dirs.push(PathBuf::from("/usr/sbin"));
     dirs.push(PathBuf::from("/usr/bin"));
     dirs.push(PathBuf::from("/sbin"));
@@ -150,24 +202,43 @@ pub fn trusted_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && std::fs::metadata(path)
+            .map(|m| (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+}
+
+fn rosetta2_available() -> bool {
+    cfg!(target_arch = "aarch64")
+        && (Path::new("/Library/Apple/usr/libexec/oah/libRosettaRuntime").exists()
+            || Path::new("/usr/libexec/rosetta").exists())
+}
+
 /// Locate a trusted executable binary, preferring native-architecture Mach-O slices first.
+/// On Intel/AMD (`x86_64`), strictly rejects `arm64`-only binaries (prevents `EBADARCH` crash).
+/// On Apple Silicon (`arm64`), allows `x86_64` fallback only when Rosetta 2 is installed.
 pub fn find_trusted_binary(name: &str) -> Option<PathBuf> {
     if name.contains('/') || name.contains("..") || name.is_empty() {
         return None;
     }
-    let mut fallback: Option<PathBuf> = None;
+    let mut rosetta_fallback: Option<PathBuf> = None;
+    let can_rosetta = rosetta2_available();
     for dir in trusted_search_dirs() {
         let cand = dir.join(name);
-        if cand.is_file() {
+        if is_executable_file(&cand) {
             if is_macho_compatible_with_host(&cand) {
                 return Some(cand);
             }
-            if fallback.is_none() {
-                fallback = Some(cand);
+            if can_rosetta && rosetta_fallback.is_none() {
+                if let MachOSlices::Thin(CPU_TYPE_X86_64) = inspect_macho_slices(&cand) {
+                    rosetta_fallback = Some(cand);
+                }
             }
         }
     }
-    fallback
+    rosetta_fallback
 }
 
 /// Locate a dynamic library strictly matching the host architecture (`CPU_TYPE_ARM64` / `CPU_TYPE_X86_64`).

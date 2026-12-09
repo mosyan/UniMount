@@ -45,6 +45,17 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 pub fn atomic_write_mode(path: &Path, content: &str, mode: u32) -> std::io::Result<()> {
+    atomic_write_mode_owned(path, content, mode, None)
+}
+
+/// Atomically write a file and apply `fchmod` + optional `fchown(uid, gid)` on the
+/// temporary file descriptor BEFORE `rename`, eliminating any TOCTOU permission window.
+pub fn atomic_write_mode_owned(
+    path: &Path,
+    content: &str,
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -64,6 +75,9 @@ pub fn atomic_write_mode(path: &Path, content: &str, mode: u32) -> std::io::Resu
             .open(&tmp_path)?;
         unsafe {
             libc::fchmod(f.as_raw_fd(), mode as libc::mode_t);
+            if let Some((uid, gid)) = owner {
+                libc::fchown(f.as_raw_fd(), uid as libc::uid_t, gid as libc::gid_t);
+            }
         }
         f.write_all(content.as_bytes())?;
         let _ = f.sync_all();
@@ -89,9 +103,14 @@ fn load_config_unlocked() -> UniMountConfig {
 
     match fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
+            let bak = path.with_extension("json.bak");
+            let _ = fs::copy(&path, &bak);
             log(
                 "WARN",
-                &format!("Failed parsing config {:?}: {}, using defaults", path, e),
+                &format!(
+                    "Failed parsing config {:?}: {} (backed up to {:?}), using defaults",
+                    path, e, bak
+                ),
             );
             UniMountConfig::default()
         }),

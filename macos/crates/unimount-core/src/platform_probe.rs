@@ -182,12 +182,13 @@ pub fn probe_platform_capabilities() -> PlatformCapabilities {
     let is_oclp = oclp_nvram.is_some();
     let is_opencore = opencore_nvram.is_some() || is_oclp;
 
+    // Identify AMD Hackintosh strictly by AMD CPU vendor/brand (NOT `!hv_support && is_opencore`,
+    // which would misclassify pre-EPT 2008-2010 Intel Macs running OpenCore Legacy Patcher!)
     let is_amd_hackintosh = !is_apple_silicon
         && (cpu_vendor.eq_ignore_ascii_case("AuthenticAMD")
             || cpu_brand.to_lowercase().contains("amd")
             || cpu_brand.to_lowercase().contains("ryzen")
-            || cpu_brand.to_lowercase().contains("threadripper")
-            || (!hv_support && is_opencore));
+            || cpu_brand.to_lowercase().contains("threadripper"));
 
     let hardware_class = if is_apple_silicon {
         "apple_silicon"
@@ -206,7 +207,7 @@ pub fn probe_platform_capabilities() -> PlatformCapabilities {
         os_major >= 13 && hv_support && !is_amd_hackintosh && Path::new("/System/Library/Frameworks/Virtualization.framework").exists();
     let liquid_glass_ui = os_major >= 26;
     let touch_friendly_ui = os_major >= 27;
-    let afp_deprecated = os_major >= 27;
+    let afp_deprecated = os_major >= 26;
 
     let recommended_fuse_backend = if fskit_supported {
         "fskit".to_string()
@@ -228,11 +229,10 @@ pub fn probe_platform_capabilities() -> PlatformCapabilities {
     if is_oclp && gpu_tier != "metal" {
         gpu_tier = "legacy".to_string();
     }
-    // Also guard known legacy non-Metal GPUs patched by OCLP
+    // Guard known legacy non-Metal GPUs patched by OCLP (Note: Intel HD Graphics 4000 IS Metal-capable)
     if let Some(ref g) = metal_device_name {
         let gl = g.to_lowercase();
         if gl.contains("hd graphics 3000")
-            || gl.contains("hd graphics 4000")
             || gl.contains("geforce 9400")
             || gl.contains("geforce 320m")
             || gl.contains("radeon hd 5")

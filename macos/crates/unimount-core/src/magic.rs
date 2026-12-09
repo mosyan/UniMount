@@ -111,7 +111,10 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
     if slice_eq(&head, 0, b"vhdxfile") {
         return magic("vhdx", "Microsoft Hyper-V VHDX (vhdxfile)");
     }
-    if slice_eq(&head, 0, b"conectix") || slice_eq(&tail, 0, b"conectix") {
+    if slice_eq(&head, 0, b"conectix")
+        || slice_eq(&tail, 0, b"conectix")
+        || slice_eq(&tail, 1, b"conectix")
+    {
         return magic("vhd", "Microsoft Virtual Hard Disk (conectix)");
     }
     if slice_eq(&head, 0, b"sprs") {
@@ -146,12 +149,15 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
         return magic("wim", "Microsoft Windows Imaging Format (MSWIM)");
     }
 
-    // 4. Optical Discs
+    // 4. Optical Discs (ISO 9660 & UDF)
     if slice_eq(&head, 0x8001, b"CD001")
         || slice_eq(&head, 0x8801, b"CD001")
         || slice_eq(&head, 0x9001, b"CD001")
+        || slice_eq(&head, 0x8001, b"BEA01")
+        || slice_eq(&head, 0x8001, b"NSR02")
+        || slice_eq(&head, 0x8001, b"NSR03")
     {
-        return magic("iso", "ISO 9660 Optical Disc Image (CD001)");
+        return magic("iso", "ISO 9660 / UDF Optical Disc Image");
     }
     if slice_eq(&head, 0, b"\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00") {
         return magic("bin", "Raw Mode-2 Optical BIN Image");
@@ -165,7 +171,7 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
         return magic("tar", "POSIX TAR Archive (ustar)");
     }
     if slice_eq(&head, 0, b"\x1F\x8B\x08") {
-        let f = if low.ends_with(".tar.gz") || low.ends_with(".tgz") {
+        let f = if low.ends_with(".tar.gz") || low.ends_with(".tgz") || low.ends_with(".taz") {
             "tar.gz"
         } else {
             "gz"
@@ -189,21 +195,46 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
         return magic(f, "Zstandard / TAR.ZST Stream");
     }
     if slice_eq(&head, 0, b"BZh") {
-        let f = if low.ends_with(".tar.bz2") || low.ends_with(".tbz2") {
+        let f = if low.ends_with(".tar.bz2") || low.ends_with(".tbz2") || low.ends_with(".tbz") {
             "tar.bz2"
         } else {
             "bz2"
         };
         return magic(f, "BZIP2 / TAR.BZ2 Stream");
     }
+    if slice_eq(&head, 0, b"\x04\x22\x4D\x18") {
+        return magic("lz4", "LZ4 Compressed Stream");
+    }
     if slice_eq(&head, 0, b"7z\xBC\xAF\x27\x1C") {
         return magic("7z", "7-Zip Archive");
     }
     if slice_eq(&head, 0, b"Rar!\x1A\x07") {
-        return magic("rar", "RAR Archive");
+        let desc = if slice_eq(&head, 0, b"Rar!\x1A\x07\x01\x00") {
+            "RAR5 Archive"
+        } else {
+            "RAR4 Archive"
+        };
+        return magic("rar", desc);
+    }
+    if slice_eq(&head, 0, b"MSCF\x00\x00\x00\x00") {
+        return magic("cab", "Microsoft Cabinet Archive (CAB)");
+    }
+    if slice_eq(&head, 0, b"070701")
+        || slice_eq(&head, 0, b"070702")
+        || slice_eq(&head, 0, b"070707")
+        || slice_eq(&head, 0, b"\xC7\x71")
+        || slice_eq(&head, 0, b"\x71\xC7")
+    {
+        return magic("cpio", "CPIO Archive");
+    }
+    if slice_eq(&head, 0, b"xar!") {
+        return magic("xar", "XAR / macOS Package Archive");
+    }
+    if slice_eq(&head, 0, b"!<arch>\n") {
+        return magic(if ext == "deb" { "deb" } else { "ar" }, "UNIX AR / Debian Package Archive");
     }
     if slice_eq(&head, 0, b"PK\x03\x04") || slice_eq(&head, 0, b"PK\x05\x06") {
-        let f = if ext == "ipsw" || ext == "ova" {
+        let f = if matches!(ext.as_str(), "ipsw" | "ova" | "jar" | "apk") {
             ext.as_str()
         } else {
             "zip"
@@ -221,6 +252,12 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
     }
     if slice_eq(&head, 0x03, b"-FVE-FS-") {
         return magic("bitlocker", "Windows BitLocker Volume (-FVE-FS-)");
+    }
+    if slice_eq(&head, 0x20, b"NXSB") {
+        return magic(if ext == "dmg" { "dmg" } else { "raw" }, "Raw APFS Container Image (NXSB)");
+    }
+    if slice_eq(&head, 0x400, b"H+") || slice_eq(&head, 0x400, b"HX") {
+        return magic(if ext == "dmg" { "dmg" } else { "raw" }, "Raw HFS+/HFSX Filesystem Image");
     }
     if slice_eq(&head, 0x200, b"EFI PART") {
         if ext == "dmg" {

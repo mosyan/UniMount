@@ -348,9 +348,9 @@ fn apply_macos_hygiene(part: &PartitionInfo, mp: &str) {
         }
     }
 
-    // Layer 3: Custom Volume Icon (`.VolumeIcon.icns` + `SetFile -a C`)
+    // Layer 3: Custom Volume Icon (`.VolumeIcon.icns` + pure-Rust `com.apple.FinderInfo` kHasCustomIcon)
     if part.rule.custom_icon != "none" {
-        let icon_name = if part.rule.custom_icon == "auto" {
+        let icon_raw = if part.rule.custom_icon == "auto" {
             match part.filesystem.as_str() {
                 "ntfs" => "windows",
                 "ufs" | "zfs" => "freebsd",
@@ -360,37 +360,95 @@ fn apply_macos_hygiene(part: &PartitionInfo, mp: &str) {
         } else {
             part.rule.custom_icon.as_str()
         };
-        let candidates = [
-            Path::new("/Applications/UniMount.app/Contents/Resources/app/resources/vol_icons")
-                .join(format!("{}.icns", icon_name)),
-            Path::new("/Library/Application Support/UniMount/vol_icons")
-                .join(format!("{}.icns", icon_name)),
-        ];
-        for src in candidates {
-            if src.is_file() {
-                let dst = mp_path.join(".VolumeIcon.icns");
-                if fs::copy(&src, &dst).is_ok() {
-                    if let Some(setfile) = find_trusted_binary("SetFile") {
-                        let _ = Command::new(setfile).args(["-a", "C", mp]).output();
+        let icon_name: String = icon_raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(32)
+            .collect();
+        if !icon_name.is_empty() {
+            let candidates = [
+                Path::new("/Applications/UniMount.app/Contents/Resources/vol_icons")
+                    .join(format!("{}.icns", icon_name)),
+                Path::new("/Library/Application Support/UniMount/vol_icons")
+                    .join(format!("{}.icns", icon_name)),
+                Path::new("/Applications/UniMount.app/Contents/Resources/app/resources/vol_icons")
+                    .join(format!("{}.icns", icon_name)),
+            ];
+            for src in candidates {
+                if src.is_file() {
+                    let dst = mp_path.join(".VolumeIcon.icns");
+                    if fs::copy(&src, &dst).is_ok() {
+                        set_finder_custom_icon_flag(mp);
                     }
+                    break;
                 }
-                break;
             }
         }
     }
 
-    // Layer 4: Custom Symlink Pin outside /Volumes/
+    // Layer 4: Custom Symlink Pin outside /Volumes/ (NEVER deletes non-symlink regular files!)
     if !part.rule.symlink_path.trim().is_empty() {
         let expanded = expand_user_path(&part.rule.symlink_path);
         if validate_symlink_pin_path(&part.rule.symlink_path, &expanded).is_ok() {
             if let Some(parent) = expanded.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            if expanded.symlink_metadata().is_ok() {
-                let _ = fs::remove_file(&expanded);
+            match expanded.symlink_metadata() {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let _ = fs::remove_file(&expanded);
+                    let _ = symlink(mp, &expanded);
+                }
+                Err(_) => {
+                    let _ = symlink(mp, &expanded);
+                }
+                Ok(_) => {
+                    log(
+                        "WARN",
+                        &format!(
+                            "[SYMLINK] Refused overwriting existing non-symlink path {}",
+                            expanded.display()
+                        ),
+                    );
+                }
             }
-            let _ = symlink(mp, &expanded);
         }
+    }
+}
+
+/// Set `kHasCustomIcon` (0x0400) in Darwin `com.apple.FinderInfo` xattr directly via `libc::setxattr`
+/// so we NEVER trigger the macOS "Install Xcode Command Line Tools" dialog from `SetFile`.
+fn set_finder_custom_icon_flag(mp: &str) {
+    let Ok(cpath) = std::ffi::CString::new(mp) else {
+        return;
+    };
+    let Ok(cname) = std::ffi::CString::new("com.apple.FinderInfo") else {
+        return;
+    };
+    let mut info = [0u8; 32];
+    let cur = unsafe {
+        libc::getxattr(
+            cpath.as_ptr(),
+            cname.as_ptr(),
+            info.as_mut_ptr() as *mut libc::c_void,
+            info.len(),
+            0,
+            0,
+        )
+    };
+    if cur < 10 {
+        info = [0u8; 32];
+    }
+    // FinderInfo flags sit at bytes 8..10 (big-endian); kHasCustomIcon = 0x0400
+    info[8] |= 0x04;
+    unsafe {
+        libc::setxattr(
+            cpath.as_ptr(),
+            cname.as_ptr(),
+            info.as_ptr() as *const libc::c_void,
+            info.len(),
+            0,
+            0,
+        );
     }
 }
 
@@ -404,6 +462,11 @@ fn clean_macos_junk_before_unmount(part: &PartitionInfo, mp: &str) {
         if cfg.global_settings.strip_appledouble {
             let _ = Command::new("/usr/sbin/dot_clean").args(["-m", mp]).output();
         }
+        if cfg.global_settings.strip_quarantine_xattr {
+            let _ = Command::new("/usr/bin/xattr")
+                .args(["-d", "com.apple.quarantine", mp])
+                .output();
+        }
         let ds = Path::new(mp).join(".DS_Store");
         if ds.is_file() {
             let _ = fs::remove_file(ds);
@@ -411,9 +474,12 @@ fn clean_macos_junk_before_unmount(part: &PartitionInfo, mp: &str) {
     }
 }
 
-/// Spawn `fuse2fs` in foreground (`-f`) inside a detached session with
-/// `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` to eliminate macFUSE 5.5 + MFMount fork crash.
+/// Spawn FUSE binary in foreground (`-f`) inside a detached `setsid()` session with
+/// `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` and non-blocking stderr drain (zero pipe deadlock).
 fn spawn_fuse_foreground(bin: &Path, args: &[String], mp: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .env("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
@@ -421,32 +487,64 @@ fn spawn_fuse_foreground(bin: &Path, args: &[String], mp: &str) -> Result<(), St
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed spawning {}: {}", bin.display(), e))?;
+
+    // Drain stderr asynchronously so the 64 KB pipe buffer can NEVER block the FUSE daemon!
+    let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(mut se) = child.stderr.take() {
+        let buf_clone = stderr_buf.clone();
+        std::thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop {
+                match se.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut g) = buf_clone.lock() {
+                            if g.len() < 4096 {
+                                g.push_str(&String::from_utf8_lossy(&tmp[..n]));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     // Wait up to 4 seconds for mount point to appear in `/sbin/mount`
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(100));
         let mounts = fetch_active_mounts();
         if mounts.values().any(|m| m.mount_point == mp) {
+            // Reap child in background thread when it eventually exits (prevents zombie)
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
             return Ok(());
         }
         if let Ok(Some(status)) = child.try_wait() {
-            let mut err = String::new();
-            if let Some(mut se) = child.stderr.take() {
-                use std::io::Read;
-                let _ = se.read_to_string(&mut err);
-            }
+            let err = stderr_buf
+                .lock()
+                .map(|g| g.trim().to_string())
+                .unwrap_or_default();
             return Err(format!(
                 "{} exited early ({}): {}",
                 bin.display(),
                 status,
-                err.trim()
+                err
             ));
         }
     }
     let _ = child.kill();
+    let _ = child.wait();
     Err(format!("Timed out waiting for {} to mount at {}", bin.display(), mp))
 }
 
@@ -517,7 +615,7 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
         });
     }
 
-    let mp = part.target_mount_point.clone();
+    let mut mp = part.target_mount_point.clone();
     if let Err(e) = fs::create_dir_all(&mp) {
         return json!({
             "success": false,
@@ -527,7 +625,7 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
 
     let volname = sanitize_mount_option_value(&part.resolved_name);
     let mut final_ro = mode == "ro" || write_blocked;
-    let driver_used: String;
+    let mut driver_used = String::from("native");
 
     match part.filesystem.as_str() {
         "ntfs" => {
@@ -692,11 +790,16 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                 let _ = fs::remove_dir(&mp);
                 return json!({ "success": false, "missing_engine": true, "message": "OpenZFS (zpool) not installed." });
             };
+            let pool_target = if !part.fs_label.trim().is_empty() {
+                part.fs_label.trim().to_string()
+            } else {
+                "-a".to_string()
+            };
             let mut args = vec!["import", "-f", "-R", &mp];
             if final_ro {
                 args.extend(["-o", "readonly=on"]);
             }
-            args.push("-a");
+            args.push(&pool_target);
             match Command::new(&zpool).args(&args).output() {
                 Ok(o) if o.status.success() => driver_used = "zfs".to_string(),
                 Ok(o) => {
@@ -718,17 +821,36 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
             driver_used = res["driver"].as_str().unwrap_or("virtiofs").to_string();
         }
         _ => {
-            // Native macOS (exFAT, FAT32, HFS+)
-            let _ = fs::remove_dir(&mp);
+            // Native macOS (exFAT, FAT32, HFS+): mount explicitly or discover actual mount point
             let mut args = vec!["mount"];
             if final_ro {
                 args.push("readOnly");
             }
-            args.push(&part.device_node);
-            match Command::new("/usr/sbin/diskutil").args(&args).output() {
-                Ok(o) if o.status.success() => driver_used = "native".to_string(),
-                Ok(o) => return json!({ "success": false, "message": String::from_utf8_lossy(&o.stderr).trim() }),
-                Err(e) => return json!({ "success": false, "message": e.to_string() }),
+            args.extend(["-mountPoint", &mp, &part.device_node]);
+            let first = Command::new("/usr/sbin/diskutil").args(&args).output();
+            let mounted_native = match first {
+                Ok(o) if o.status.success() => true,
+                _ => {
+                    let _ = fs::remove_dir(&mp);
+                    let mut fallback = vec!["mount"];
+                    if final_ro {
+                        fallback.push("readOnly");
+                    }
+                    fallback.push(&part.device_node);
+                    match Command::new("/usr/sbin/diskutil").args(&fallback).output() {
+                        Ok(o) if o.status.success() => true,
+                        Ok(o) => {
+                            return json!({ "success": false, "message": String::from_utf8_lossy(&o.stderr).trim() });
+                        }
+                        Err(e) => return json!({ "success": false, "message": e.to_string() }),
+                    }
+                }
+            };
+            if mounted_native {
+                driver_used = "native".to_string();
+                if let Some(am) = fetch_active_mounts().get(&part.bsd_name) {
+                    mp = am.mount_point.clone();
+                }
             }
         }
     }
@@ -790,6 +912,7 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
                 "success": false,
                 "locked": true,
                 "locks": locks,
+                "locked_by": locks,
                 "message": format!(
                     "Volume {} is locked by {} process(es). Use kill-eject or --force.",
                     part.resolved_name,
@@ -805,8 +928,13 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
     }
 
     let ok = if part.filesystem == "zfs" {
+        let pool_target = if !part.fs_label.trim().is_empty() {
+            part.fs_label.trim().to_string()
+        } else {
+            "-a".to_string()
+        };
         find_trusted_binary("zpool")
-            .and_then(|z| Command::new(z).args(["export", "-a"]).output().ok())
+            .and_then(|z| Command::new(z).args(["export", &pool_target]).output().ok())
             .map(|o| o.status.success())
             .unwrap_or(false)
     } else {
@@ -928,6 +1056,15 @@ pub fn unmount_all_managed(shutdown: bool) -> Value {
             errors.push(format!("{}: {}", p.bsd_name, r["message"].as_str().unwrap_or("error")));
         }
     }
+    // Also cleanly detach tracked mounted disk images/archives on shutdown/unmount-all
+    for img in crate::images::list_mounted_images() {
+        let ir = crate::images::unmount_image(&img.id, "discard");
+        if ir["success"] == true {
+            unmounted.push(img.file_name);
+        } else if !shutdown {
+            errors.push(format!("{}: {}", img.file_name, ir["message"].as_str().unwrap_or("error")));
+        }
+    }
     unsafe {
         libc::sync();
     }
@@ -951,14 +1088,43 @@ pub fn toggle_write_blocker(id: &str, enabled: bool) -> Value {
             .entry(uuid.clone())
             .or_insert_with(|| crate::models::PartitionRule::default_for(&uuid, &fs_name));
         entry.write_blocker = enabled;
+        if enabled {
+            entry.mount_mode = "ro".to_string();
+        }
     }) {
         return json!({ "success": false, "message": e });
     }
 
     // If enabling write-blocker while currently mounted R/W, immediately remount strict R/O!
     if enabled && part.mounted && part.read_write {
-        let _ = unmount_partition(&uuid, false);
-        let _ = mount_partition(&uuid, Some("ro"));
+        let ures = unmount_partition(&uuid, false);
+        if ures["success"] != true {
+            return json!({
+                "success": false,
+                "gpt_uuid": uuid,
+                "write_blocker": true,
+                "locked": ures["locked"],
+                "locks": ures["locks"],
+                "locked_by": ures["locked_by"],
+                "message": format!(
+                    "Write-Blocker saved in config, but volume {} is still mounted R/W because unmount failed: {}",
+                    part.resolved_name,
+                    ures["message"].as_str().unwrap_or("busy")
+                )
+            });
+        }
+        let mres = mount_partition(&uuid, Some("ro"));
+        if mres["success"] != true {
+            return json!({
+                "success": false,
+                "gpt_uuid": uuid,
+                "write_blocker": true,
+                "message": format!(
+                    "Write-Blocker enabled and unmounted R/W volume, but strict R/O remount failed: {}",
+                    mres["message"].as_str().unwrap_or("error")
+                )
+            });
+        }
     }
     invalidate_partition_cache();
     log(
@@ -1019,7 +1185,21 @@ pub fn set_symlink_pin(id: &str, raw_path: &str) -> Value {
         if let Some(parent) = expanded.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = symlink(&part.mount_point, &expanded);
+        match expanded.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let _ = fs::remove_file(&expanded);
+                let _ = symlink(&part.mount_point, &expanded);
+            }
+            Err(_) => {
+                let _ = symlink(&part.mount_point, &expanded);
+            }
+            Ok(_) => {
+                return json!({
+                    "success": false,
+                    "message": format!("Refused overwriting existing non-symlink file at {}.", expanded.display())
+                });
+            }
+        }
     }
     invalidate_partition_cache();
     json!({

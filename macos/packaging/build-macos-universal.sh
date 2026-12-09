@@ -24,13 +24,26 @@ export PATH="$HOME/.cargo/bin:$PATH"
 mkdir -p "${DIST_DIR}" "${MACOS_DIR}/target/universal" "${MACOS_DIR}/target/helpers"
 
 echo "=== [1/6] Building Rust workspace for x86_64-apple-darwin & aarch64-apple-darwin (minOS 11.0) ==="
+# Temporarily move any developer local `app/ui/live_state.js` so local disk UUIDs are never embedded in Tauri
+LIVE_STATE_BAK=""
+if [ -f "${REPO_ROOT}/app/ui/live_state.js" ]; then
+  LIVE_STATE_BAK="$(mktemp /tmp/unimount_live_state_bak.XXXXXX)"
+  mv -f "${REPO_ROOT}/app/ui/live_state.js" "${LIVE_STATE_BAK}" 2>/dev/null || LIVE_STATE_BAK=""
+fi
+restore_live_state() {
+  if [ -n "${LIVE_STATE_BAK}" ] && [ -f "${LIVE_STATE_BAK}" ]; then
+    mv -f "${LIVE_STATE_BAK}" "${REPO_ROOT}/app/ui/live_state.js" 2>/dev/null || true
+  fi
+}
+trap restore_live_state EXIT
+
 cargo build --manifest-path "${MACOS_DIR}/Cargo.toml" --release --target x86_64-apple-darwin \
   -p unimount-daemon -p unimount-cli -p unimount-app -p unimount-setup
 cargo build --manifest-path "${MACOS_DIR}/Cargo.toml" --release --target aarch64-apple-darwin \
   -p unimount-daemon -p unimount-cli -p unimount-app -p unimount-setup
 
 echo "=== [2/6] Creating Universal2 Fat Binaries via lipo & verifying minos=11.0 ==="
-for bin in unimountd unimount UniMount unimount-setup; do
+for bin in unimountd unimount unimount-gui unimount-setup; do
   lipo -create \
     "${MACOS_DIR}/target/x86_64-apple-darwin/release/${bin}" \
     "${MACOS_DIR}/target/aarch64-apple-darwin/release/${bin}" \
@@ -84,8 +97,18 @@ build_app_bundle() {
   cp "${MACOS_DIR}/crates/unimount-app/icons/icon.icns" "${app_out}/Contents/Resources/AppIcon.icns"
   cp "${MACOS_DIR}/system/com.mosyans.unimountd.plist" "${app_out}/Contents/Resources/system/"
   cp "${MACOS_DIR}/packaging/install-macos-rust.sh" "${app_out}/Contents/Resources/scripts/"
+  for extra_sc in compile-fuse2fs.sh install-openzfs.sh; do
+    if [ -f "${REPO_ROOT}/scripts/${extra_sc}" ]; then
+      cp "${REPO_ROOT}/scripts/${extra_sc}" "${app_out}/Contents/Resources/scripts/"
+      chmod 0755 "${app_out}/Contents/Resources/scripts/${extra_sc}"
+    fi
+  done
   chmod 0755 "${app_out}/Contents/Resources/scripts/install-macos-rust.sh"
   cp "${REPO_ROOT}/app/resources/vol_icons/"*.icns "${app_out}/Contents/Resources/vol_icons/" 2>/dev/null || true
+  if [ -d "${REPO_ROOT}/vendor" ]; then
+    mkdir -p "${app_out}/Contents/Resources/vendor"
+    cp -R "${REPO_ROOT}/vendor/." "${app_out}/Contents/Resources/vendor/" 2>/dev/null || true
+  fi
 
   for helper in unimount-da-guard unimount-vm-helper; do
     if [ -f "${MACOS_DIR}/target/helpers/${helper}" ]; then
@@ -93,11 +116,21 @@ build_app_bundle() {
     fi
   done
 
+  printf 'APPL????' > "${app_out}/Contents/PkgInfo"
+
+  local arch_prio_xml="<string>arm64</string><string>x86_64</string>"
+  if [ "${arch_label}" = "arm64" ]; then
+    arch_prio_xml="<string>arm64</string>"
+  elif [ "${arch_label}" = "x86_64" ]; then
+    arch_prio_xml="<string>x86_64</string>"
+  fi
+
   cat > "${app_out}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>UniMount</string>
   <key>CFBundleDisplayName</key><string>UniMount</string>
   <key>CFBundleIdentifier</key><string>com.mosyans.unimount</string>
@@ -108,26 +141,55 @@ build_app_bundle() {
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>UniMount opens mounted volumes in Finder and requests administrator approval when installing the privileged LaunchDaemon.</string>
   <key>LSArchitecturePriority</key>
-  <array><string>arm64</string><string>x86_64</string></array>
+  <array>${arch_prio_xml}</array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Disk Image or Archive</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>dmg</string><string>iso</string><string>img</string><string>raw</string><string>dd</string>
+        <string>qcow2</string><string>vmdk</string><string>vdi</string><string>vhd</string><string>vhdx</string>
+        <string>sparseimage</string><string>sparsebundle</string><string>squashfs</string><string>erofs</string>
+        <string>e01</string><string>ex01</string><string>aff</string><string>wim</string><string>esd</string>
+        <string>zip</string><string>rar</string><string>7z</string><string>tar</string><string>tgz</string>
+        <string>gz</string><string>xz</string><string>bz2</string><string>zst</string><string>ova</string>
+        <string>ipsw</string><string>aar</string><string>yaa</string><string>hc</string><string>tc</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
 
-  # Split-entitlement codesigning
+  # Inside-out split-entitlement codesigning (sign helpers FIRST before main executable & outer bundle!)
+  xattr -cr "${app_out}" 2>/dev/null || true
   if [ -f "${app_out}/Contents/Helpers/unimount-vm-helper" ]; then
     codesign --force --sign "${SIGN_ID}" \
       --entitlements "${MACOS_DIR}/helpers/unimount-vm-helper/entitlements.plist" \
       "${app_out}/Contents/Helpers/unimount-vm-helper" || true
   fi
-  xattr -cr "${app_out}" 2>/dev/null || true
-  codesign --force --deep --sign "${SIGN_ID}" "${app_out}"
+  for inner in \
+    "${app_out}/Contents/Resources/bin/unimountd" \
+    "${app_out}/Contents/Resources/bin/unimount" \
+    "${app_out}/Contents/Helpers/unimount-setup" \
+    "${app_out}/Contents/Helpers/unimount-da-guard" \
+    "${app_out}/Contents/MacOS/UniMount"; do
+    if [ -f "${inner}" ]; then
+      codesign --force --sign "${SIGN_ID}" "${inner}" || true
+    fi
+  done
+  codesign --force --sign "${SIGN_ID}" "${app_out}"
   echo "[OK] Built ${app_out} (${arch_label})"
 }
 
 echo "=== [4/6] Assembling .app Bundles & .dmg Images (Universal2, arm64, x86_64) ==="
 build_app_bundle "universal" \
-  "${MACOS_DIR}/target/universal/UniMount" \
+  "${MACOS_DIR}/target/universal/unimount-gui" \
   "${MACOS_DIR}/target/universal/unimountd" \
   "${MACOS_DIR}/target/universal/unimount" \
   "${MACOS_DIR}/target/universal/unimount-setup" \
@@ -150,7 +212,7 @@ cp -f "${DIST_DIR}/UniMount-${VERSION}-macos-universal.dmg" "${DIST_DIR}/UniMoun
 
 TMP_ARM_APP="$(mktemp -d)/UniMount.app"
 build_app_bundle "arm64" \
-  "${MACOS_DIR}/target/aarch64-apple-darwin/release/UniMount" \
+  "${MACOS_DIR}/target/aarch64-apple-darwin/release/unimount-gui" \
   "${MACOS_DIR}/target/aarch64-apple-darwin/release/unimountd" \
   "${MACOS_DIR}/target/aarch64-apple-darwin/release/unimount" \
   "${MACOS_DIR}/target/aarch64-apple-darwin/release/unimount-setup" \
@@ -160,7 +222,7 @@ rm -rf "$(dirname "${TMP_ARM_APP}")"
 
 TMP_X64_APP="$(mktemp -d)/UniMount.app"
 build_app_bundle "x86_64" \
-  "${MACOS_DIR}/target/x86_64-apple-darwin/release/UniMount" \
+  "${MACOS_DIR}/target/x86_64-apple-darwin/release/unimount-gui" \
   "${MACOS_DIR}/target/x86_64-apple-darwin/release/unimountd" \
   "${MACOS_DIR}/target/x86_64-apple-darwin/release/unimount" \
   "${MACOS_DIR}/target/x86_64-apple-darwin/release/unimount-setup" \

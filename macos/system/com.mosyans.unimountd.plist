@@ -12,7 +12,12 @@
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>AbandonProcessGroup</key>
     <true/>
     <key>ExitTimeOut</key>
@@ -24,7 +29,7 @@
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:/usr/local/zfs/bin:/Library/Application Support/UniMount/bin:/usr/sbin:/usr/bin:/sbin:/bin</string>
+        <string>/Library/Application Support/UniMount/bin:/Library/Application Support/UniMount/vendor/bin:/Library/Application Support/UniMount/vendor/ntfs-3g-mac/2022.10.3/bin:/Library/Application Support/UniMount/vendor/e2fsprogs/1.47.0/sbin:/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:/usr/local/zfs/bin:/usr/sbin:/usr/bin:/sbin:/bin</string>
         <key>OBJC_DISABLE_INITIALIZE_FORK_SAFETY</key>
         <string>YES</string>
     </dict>

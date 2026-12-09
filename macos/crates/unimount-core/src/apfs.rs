@@ -137,8 +137,12 @@ pub fn list_apfs_snapshots(volume_path: &str) -> Vec<ApfsSnapshotInfo> {
 
 /// Mount an APFS Local Snapshot strictly Read-Only (`mount_apfs -o ro,nobrowse -s <name> <vol> <mp>`).
 pub fn mount_apfs_snapshot_ro(volume_path: &str, snapshot_name: &str) -> Value {
-    let vol = if volume_path.trim().is_empty() {
-        "/"
+    let vol = if volume_path.trim().is_empty() || volume_path.trim() == "/" {
+        if Path::new("/System/Volumes/Data").is_dir() {
+            "/System/Volumes/Data"
+        } else {
+            "/"
+        }
     } else {
         volume_path.trim()
     };
@@ -153,7 +157,7 @@ pub fn mount_apfs_snapshot_ro(volume_path: &str, snapshot_name: &str) -> Value {
     }
 
     let out = Command::new("/sbin/mount_apfs")
-        .args(["-o", "ro,nobrowse", "-s", snap, vol, &mp.to_string_lossy()])
+        .args(["-o", "ro", "-s", snap, vol, &mp.to_string_lossy()])
         .output();
 
     match out {
@@ -179,8 +183,36 @@ pub fn mount_apfs_snapshot_ro(volume_path: &str, snapshot_name: &str) -> Value {
     }
 }
 
+/// Unmount a previously mounted APFS local snapshot under `/tmp/unimount_snapshots`.
+pub fn unmount_apfs_snapshot(mount_point: &str) -> Value {
+    let mp = Path::new(mount_point.trim());
+    if !mp.starts_with("/tmp/unimount_snapshots") {
+        return json!({
+            "success": false,
+            "message": "SECURITY BLOCK: Snapshot mount point must be inside /tmp/unimount_snapshots."
+        });
+    }
+    let ok = Command::new("/sbin/umount")
+        .arg(mp)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return json!({
+            "success": false,
+            "message": format!("Failed unmounting APFS snapshot at {}.", mp.display())
+        });
+    }
+    let _ = crate::security::safe_remove_managed_dir(mp);
+    json!({
+        "success": true,
+        "mount_point": mp.to_string_lossy(),
+        "message": format!("Unmounted APFS snapshot at {}.", mp.display())
+    })
+}
+
 /// Time Machine `.sparsebundle` Band-Level Integrity Doctor & Lock-Token Cleaner.
-/// Essential on macOS 27 Golden Gate where legacy AFP is removed and backups move to SMBv2/v3.
+/// Essential on macOS 26/27 where legacy AFP is removed and backups move to SMBv2/v3.
 pub fn inspect_or_repair_sparsebundle(bundle_path: &str, fix_locks: bool) -> Value {
     let p = Path::new(bundle_path.trim());
     if !p.is_dir() || !p.join("Info.plist").is_file() {
@@ -214,22 +246,37 @@ pub fn inspect_or_repair_sparsebundle(bundle_path: &str, fix_locks: bool) -> Val
     let has_stale_lock = lock_path.exists();
     let mut actions_taken: Vec<String> = Vec::new();
 
-    if fix_locks && has_stale_lock && fs::remove_file(&lock_path).is_ok() {
-        actions_taken.push("Removed stale .sparsebundle/lock file".to_string());
+    if fix_locks {
+        // Clear immutable `uchg` flags on bundle & Info.plist (common after interrupted Wi-Fi/SMB backup)
+        if let Ok(o) = Command::new("/usr/bin/chflags")
+            .args(["-R", "nouchg", bundle_path.trim()])
+            .output()
+        {
+            if o.status.success() {
+                actions_taken.push("Cleared immutable flags (chflags -R nouchg)".to_string());
+            }
+        }
+        if has_stale_lock && fs::remove_file(&lock_path).is_ok() {
+            actions_taken.push("Removed stale .sparsebundle/lock file".to_string());
+        }
     }
 
-    // Check `chflags nouchg` if Info.plist is locked immutable (common after interrupted Wi-Fi backup)
-    let plist_status = fs::read_to_string(p.join("com.apple.TimeMachine.MachineID.plist")).ok();
-    let verification_state = plist_status
-        .as_deref()
-        .map(|s| {
-            if s.contains("VerificationState") && s.contains("<integer>2</integer>") {
-                "flagged_failed_verification"
-            } else {
-                "healthy"
-            }
-        })
-        .unwrap_or("standard_sparsebundle");
+    // Parse binary OR XML `com.apple.TimeMachine.MachineID.plist` using `plist` crate
+    let machine_id_plist = p.join("com.apple.TimeMachine.MachineID.plist");
+    let verification_state = if let Ok(val) = plist::Value::from_file(&machine_id_plist) {
+        let state_num = val
+            .as_dictionary()
+            .and_then(|d| d.get("VerificationState"))
+            .and_then(|v| v.as_signed_integer());
+        match state_num {
+            Some(2) => "flagged_failed_verification",
+            Some(1) => "verified_healthy",
+            Some(0) => "unverified_ok",
+            _ => "healthy",
+        }
+    } else {
+        "standard_sparsebundle"
+    };
 
     json!({
         "success": true,

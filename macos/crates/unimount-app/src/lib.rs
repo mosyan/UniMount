@@ -137,7 +137,7 @@ pub fn call_daemon_api(action: &str, mut payload: Value) -> Value {
         shared_http_agent()
     };
 
-    let url = format!("http://{}:{}/api", unimount_core::API_HOST, unimount_core::API_PORT);
+    let url = format!("http://{}:{}/api", unimount_core::API_HOST, unimount_core::active_api_port());
     let mut req = agent.post(&url).set("Content-Type", "application/json");
     if let Some(tok) = read_api_token() {
         req = req.set("X-UniMount-Token", &tok);
@@ -283,7 +283,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let file_mount_all = MenuItem::with_id(app, "menu_mount_all", "Mount All", true, Some("Cmd+M"))?;
     let file_unmount_all = MenuItem::with_id(app, "menu_unmount_all", "Safe Unmount All", true, Some("Cmd+U"))?;
     let file_open_vols = MenuItem::with_id(app, "menu_open_volumes", "Open /Volumes in Finder", true, Some("Cmd+O"))?;
-    let file_close = MenuItem::with_id(app, "menu_hide", "Close Window (Keep in Menu Bar)", true, Some("Cmd+W"))?;
+    let file_close = MenuItem::with_id(app, "menu_close", "Close Window (Keep in Menu Bar)", true, Some("Cmd+W"))?;
     let sep = PredefinedMenuItem::separator(app)?;
     let file_menu = Submenu::with_items(
         app,
@@ -376,7 +376,7 @@ pub fn run() {
                     }
                 }
                 "menu_open_volumes" => open_volumes_in_finder(),
-                "menu_hide" => {
+                "menu_hide" | "menu_close" => {
                     if let Some(w) = win {
                         if TRAY_ACTIVE.load(Ordering::SeqCst) {
                             let _ = w.hide();
@@ -416,6 +416,27 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running UniMount macOS Control Center");
+        .build(tauri::generate_context!())
+        .expect("error while running UniMount macOS Control Center")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = event {
+                for url in urls {
+                    if let Ok(path) = url.to_file_path() {
+                        let p_str = path.to_string_lossy().to_string();
+                        if let Ok(mut g) = INITIAL_FILE_ARG.lock() {
+                            *g = Some(p_str.clone());
+                        }
+                        focus_main_window(app);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let escaped = serde_json::to_string(&p_str).unwrap_or_default();
+                            let _ = win.eval(format!(
+                                "if (typeof handleExternalImageArg === 'function') handleExternalImageArg({});",
+                                escaped
+                            ));
+                        }
+                    }
+                }
+            }
+        });
 }

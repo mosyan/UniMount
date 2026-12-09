@@ -30,9 +30,12 @@
 </style>
 </head>
 <body>
-<header>
-  <h1>UniMount macOS Native Rust — Setup Wizard v2.0</h1>
-  <span id="chipBadge" style="font-size:12px;color:#93c5fd">Probing hardware...</span>
+<header data-tauri-drag-region>
+  <h1 data-tauri-drag-region>UniMount macOS Native Rust — Setup Wizard v2.0</h1>
+  <div style="display:flex;align-items:center;gap:10px">
+    <span id="chipBadge" style="font-size:12px;color:#93c5fd">Probing hardware...</span>
+    <button class="sec" style="padding:4px 10px;min-height:26px;font-size:12px" onclick="window.__TAURI__.window.getCurrentWindow().close()" title="Close">✕</button>
+  </div>
 </header>
 <div class="steps">
   <div class="step active" id="st1">1. Hardware & OS Audit</div>
@@ -128,8 +131,14 @@ async function nav(delta) {
     document.getElementById('btnNext').disabled = true;
     const res = await invoke('run_macos_install', { preset: selectedPreset });
     const log = document.getElementById('installLog');
-    log.textContent += '\n' + (res.message || JSON.stringify(res));
-    document.getElementById('progFill').style.width = '100%';
+    if (res && res.success) {
+      log.textContent += '\n[OK] ' + (res.message || 'Installation succeeded.');
+      document.getElementById('progFill').style.width = '100%';
+    } else {
+      log.textContent += '\n[ERROR] ' + ((res && res.message) || 'Installation failed or cancelled.');
+      document.getElementById('progFill').style.background = '#ef4444';
+      document.getElementById('progFill').style.width = '100%';
+    }
     document.getElementById('btnNext').disabled = false;
     return;
   }

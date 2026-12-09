@@ -68,11 +68,12 @@ pub fn mount_via_vm_or_lkl(
     });
 
     // 1. Native Virtualization.framework + VirtioFS helper (Apple Silicon & Intel macOS 13+ with VT-x)
+    // Spawn non-blockingly so long-lived CFRunLoop helper NEVER hangs a daemon worker thread!
     if caps.virtualization_framework_supported {
         if let Some(helper) = find_trusted_binary("unimount-vm-helper") {
             if kernel.is_file() && initrd.is_file() {
                 let mode_arg = if read_only { "ro" } else { "rw" };
-                let out = Command::new(&helper)
+                if let Ok(mut child) = Command::new(&helper)
                     .args([
                         "--kernel",
                         &kernel.to_string_lossy(),
@@ -87,16 +88,25 @@ pub fn mount_via_vm_or_lkl(
                         "--mode",
                         mode_arg,
                     ])
-                    .output();
-                if let Ok(o) = out {
-                    if o.status.success() {
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    if let Ok(None) = child.try_wait() {
+                        let pid = child.id();
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
                         log(
                             "INFO",
-                            &format!("[VM-VIRTIOFS] Mounted {} ({}) via Virtualization.framework", device_node, fs_type),
+                            &format!("[VM-VIRTIOFS] Started helper pid={} for {} ({})", pid, device_node, fs_type),
                         );
                         return json!({
                             "success": true,
                             "driver": "virtiofs",
+                            "pid": pid,
                             "mount_point": mount_point,
                             "message": format!("Mounted {} ({}) via Apple Virtualization.framework + VirtioFS.", device_node, fs_type)
                         });

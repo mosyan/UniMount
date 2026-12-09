@@ -181,7 +181,17 @@ pub fn unlock_encrypted_volume(
             };
             let _ = fs::create_dir_all(&mp);
             let mut cmd = Command::new(&vc_bin);
-            cmd.args(["--text", "--non-interactive", "--stdin", "--mount", &dev_node, &mp]);
+            cmd.args([
+                "--text",
+                "--non-interactive",
+                "--stdin",
+                "--pim=0",
+                "--keyfiles=",
+                "--protect-hidden=no",
+                "--mount",
+                &dev_node,
+                &mp,
+            ]);
             if ro {
                 cmd.args(["-m", "ro"]);
             }
