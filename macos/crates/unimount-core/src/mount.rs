@@ -230,6 +230,31 @@ pub fn check_health(id: &str) -> HealthResult {
                 }
             }
         }
+        "ufs" => {
+            let ufs = crate::ufs2::inspect_ufs2_health(&part.device_node);
+            if ufs.valid_ufs2 {
+                return HealthResult {
+                    healthy: ufs.healthy,
+                    clean: ufs.status == "clean",
+                    hibernated: false,
+                    dirty: !ufs.healthy,
+                    requires_root: false,
+                    status: ufs.status.clone(),
+                    message: if ufs.healthy {
+                        format!(
+                            "UFS2 CLEAN (fs_ckhash OK, {}/{} CG CRC32C OK, SU+J={}). {}",
+                            ufs.cgs_scanned, ufs.fs_ncg, ufs.has_suj, ufs.advice
+                        )
+                    } else {
+                        format!(
+                            "UFS2 INTEGRITY ISSUE ({}): {}",
+                            ufs.reasons.join(", "),
+                            ufs.advice
+                        )
+                    },
+                };
+            }
+        }
         _ => {}
     }
 
@@ -332,55 +357,68 @@ fn apply_macos_hygiene(part: &PartitionInfo, mp: &str) {
         return; // ZERO-BIT guarantee!
     }
     let mp_path = Path::new(mp);
+    let sibling_os = crate::ufs2::detect_sibling_os_root(mp);
 
-    // Layer 1: Spotlight immunization
+    // Layer 1: Spotlight immunization (non-destructive mdutil always safe; root marker file skipped on sibling OS roots!)
     if cfg.global_settings.disable_spotlight_indexing && part.rule.disable_spotlight {
-        let _ = fs::write(mp_path.join(".metadata_never_index"), b"");
+        if sibling_os.is_none() {
+            let _ = fs::write(mp_path.join(".metadata_never_index"), b"");
+        }
         let _ = Command::new("/usr/bin/mdutil").args(["-i", "off", mp]).output();
         let _ = Command::new("/usr/bin/mdutil").args(["-d", mp]).output();
     }
 
-    // Layer 2: Anti-macOS junk (.fseventsd/no_log & AppleDouble cleanup)
-    if cfg.global_settings.anti_macos_junk && part.rule.anti_macos_junk {
-        let fsev = mp_path.join(".fseventsd");
-        if fs::create_dir_all(&fsev).is_ok() {
-            let _ = fs::write(fsev.join("no_log"), b"");
-        }
-    }
-
-    // Layer 3: Custom Volume Icon (`.VolumeIcon.icns` + pure-Rust `com.apple.FinderInfo` kHasCustomIcon)
-    if part.rule.custom_icon != "none" {
-        let icon_raw = if part.rule.custom_icon == "auto" {
-            match part.filesystem.as_str() {
-                "ntfs" => "windows",
-                "ufs" | "zfs" => "freebsd",
-                "bfs" => "haiku",
-                _ => "linux",
+    if let Some(os_name) = sibling_os {
+        log(
+            "INFO",
+            &format!(
+                "[OS-ROOT-SHIELD] Skipped root-directory hygiene clutter (.metadata_never_index/.fseventsd/.VolumeIcon.icns) on sibling {} root at {}",
+                os_name, mp
+            ),
+        );
+    } else {
+        // Layer 2: Anti-macOS junk (.fseventsd/no_log & AppleDouble cleanup)
+        if cfg.global_settings.anti_macos_junk && part.rule.anti_macos_junk {
+            let fsev = mp_path.join(".fseventsd");
+            if fs::create_dir_all(&fsev).is_ok() {
+                let _ = fs::write(fsev.join("no_log"), b"");
             }
-        } else {
-            part.rule.custom_icon.as_str()
-        };
-        let icon_name: String = icon_raw
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .take(32)
-            .collect();
-        if !icon_name.is_empty() {
-            let candidates = [
-                Path::new("/Applications/UniMount.app/Contents/Resources/vol_icons")
-                    .join(format!("{}.icns", icon_name)),
-                Path::new("/Library/Application Support/UniMount/vol_icons")
-                    .join(format!("{}.icns", icon_name)),
-                Path::new("/Applications/UniMount.app/Contents/Resources/app/resources/vol_icons")
-                    .join(format!("{}.icns", icon_name)),
-            ];
-            for src in candidates {
-                if src.is_file() {
-                    let dst = mp_path.join(".VolumeIcon.icns");
-                    if fs::copy(&src, &dst).is_ok() {
-                        set_finder_custom_icon_flag(mp);
+        }
+
+        // Layer 3: Custom Volume Icon (`.VolumeIcon.icns` + pure-Rust `com.apple.FinderInfo` kHasCustomIcon)
+        if part.rule.custom_icon != "none" {
+            let icon_raw = if part.rule.custom_icon == "auto" {
+                match part.filesystem.as_str() {
+                    "ntfs" => "windows",
+                    "ufs" | "zfs" => "freebsd",
+                    "bfs" => "haiku",
+                    _ => "linux",
+                }
+            } else {
+                part.rule.custom_icon.as_str()
+            };
+            let icon_name: String = icon_raw
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(32)
+                .collect();
+            if !icon_name.is_empty() {
+                let candidates = [
+                    Path::new("/Applications/UniMount.app/Contents/Resources/vol_icons")
+                        .join(format!("{}.icns", icon_name)),
+                    Path::new("/Library/Application Support/UniMount/vol_icons")
+                        .join(format!("{}.icns", icon_name)),
+                    Path::new("/Applications/UniMount.app/Contents/Resources/app/resources/vol_icons")
+                        .join(format!("{}.icns", icon_name)),
+                ];
+                for src in candidates {
+                    if src.is_file() {
+                        let dst = mp_path.join(".VolumeIcon.icns");
+                        if fs::copy(&src, &dst).is_ok() {
+                            set_finder_custom_icon_flag(mp);
+                        }
+                        break;
                     }
-                    break;
                 }
             }
         }
@@ -548,92 +586,26 @@ fn spawn_fuse_foreground(bin: &Path, args: &[String], mp: &str) -> Result<(), St
     Err(format!("Timed out waiting for {} to mount at {}", bin.display(), mp))
 }
 
-/// Inspect FreeBSD UFS2 superblock (offset 65536, 1376 bytes) prior to R/W mount via legacy `fuse-ufs`.
-/// Blocks R/W when FreeBSD 9+/12+/15 metadata features unsupported by `fuse-ufs` are enabled
-/// (`FS_SUJ`, `FS_DOSOFTDEP`, `FS_METACKHASH` / `CK_SUPERBLOCK|CK_CYLGRP|CK_INODE`) or volume is dirty.
+/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`.
+/// Uses Pre-Mount Capability Negotiation (`required_fs_features ⊆ driver_caps`) plus full
+/// Castagnoli CRC32C verification of `fs_ckhash` and all `cg_ckhash` headers.
 pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
-    use std::io::{Read, Seek, SeekFrom};
-
-    const SBLOCK_UFS2: u64 = 65536;
-    const SBLOCK_LEN: usize = 1376;
-    const FS_UFS2_MAGIC: u32 = 0x1954_0119;
-    const FS_UNCLEAN: u32 = 0x0000_0001;
-    const FS_DOSOFTDEP: u32 = 0x0000_0002;
-    const FS_NEEDSFSCK: u32 = 0x0000_0004;
-    const FS_SUJ: u32 = 0x0000_0008;
-    const FS_METACKHASH: u32 = 0x0000_0200;
-    const CK_SUPERBLOCK: u32 = 0x0001;
-    const CK_CYLGRP: u32 = 0x0002;
-    const CK_INODE: u32 = 0x0004;
-
-    let mut file = match fs::File::open(device_node) {
-        Ok(f) => f,
-        Err(e) => {
-            return (
-                false,
-                format!(
-                    "UFS2 Pre-Mount Guard could not open {} for superblock inspection ({}); enforcing Read-Only",
-                    device_node, e
-                ),
-            );
-        }
-    };
-    if file.seek(SeekFrom::Start(SBLOCK_UFS2)).is_err() {
-        return (false, "UFS2 superblock seek failed; enforcing Read-Only".to_string());
-    }
-    let mut sb = [0u8; SBLOCK_LEN];
-    if file.read_exact(&mut sb).is_err() {
-        return (false, "UFS2 superblock read truncated; enforcing Read-Only".to_string());
-    }
-
-    let magic = u32::from_le_bytes([sb[1372], sb[1373], sb[1374], sb[1375]]);
-    if magic != FS_UFS2_MAGIC {
-        return (
-            false,
-            format!("Unrecognized UFS magic 0x{:08x} (non-UFS2); enforcing Read-Only", magic),
-        );
-    }
-
-    let fs_fmod = sb[208] as i8;
-    let fs_clean = sb[209] as i8;
-    let fs_metackhash = u32::from_le_bytes([sb[1308], sb[1309], sb[1310], sb[1311]]);
-    let fs_flags = u32::from_le_bytes([sb[1312], sb[1313], sb[1314], sb[1315]]);
-
-    let mut reasons: Vec<&str> = Vec::new();
-    if fs_clean == 0 {
-        reasons.push("fs_clean=0 (dirty)");
-    }
-    if fs_fmod != 0 {
-        reasons.push("fs_fmod!=0 (unflushed superblock)");
-    }
-    if (fs_flags & FS_UNCLEAN) != 0 {
-        reasons.push("FS_UNCLEAN");
-    }
-    if (fs_flags & FS_NEEDSFSCK) != 0 {
-        reasons.push("FS_NEEDSFSCK");
-    }
-    if (fs_flags & FS_SUJ) != 0 {
-        reasons.push("FS_SUJ (Soft Updates Journaling)");
-    }
-    if (fs_flags & FS_DOSOFTDEP) != 0 {
-        reasons.push("FS_DOSOFTDEP (Soft Updates)");
-    }
-    if (fs_flags & FS_METACKHASH) != 0
-        || (fs_metackhash & (CK_SUPERBLOCK | CK_CYLGRP | CK_INODE)) != 0
-    {
-        reasons.push("FS_METACKHASH (CRC32C check-hashes)");
-    }
-
-    if reasons.is_empty() {
-        (true, "UFS2 superblock compatible with legacy R/W".to_string())
-    } else {
+    let fuse_ufs_is_ng = find_trusted_binary("fuse-ufs")
+        .map(|p| crate::ufs2::detect_fuse_ufs_ng_capabilities(&p))
+        .unwrap_or(false);
+    let (safe, msg, _report) = crate::ufs2::evaluate_ufs2_rw_policy(device_node, fuse_ufs_is_ng);
+    if safe {
         (
-            false,
-            format!(
-                "UFS2 Pre-Mount Guard blocked unsafe fuse-ufs R/W ({}): forcing Safe Read-Only",
-                reasons.join(", ")
-            ),
+            true,
+            if fuse_ufs_is_ng {
+                "UFS2 superblock & all CG CRC32C check-hashes verified for fuse-ufs2-ng Safe R/W"
+                    .to_string()
+            } else {
+                "UFS2 superblock compatible with legacy R/W".to_string()
+            },
         )
+    } else {
+        (false, msg)
     }
 }
 
@@ -858,7 +830,10 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
             }
             if let Some(fuse_ufs) = find_trusted_binary("fuse-ufs") {
                 if any_fuse_ready() {
-                    let mut opts = format!("local,allow_other,volname={}", volname);
+                    let mut opts = format!(
+                        "local,allow_other,noappledouble,noapplexattr,volname={}",
+                        volname
+                    );
                     if final_ro {
                         opts.push_str(",ro");
                     }
@@ -1090,6 +1065,29 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
     let _ = fs::remove_dir(&part.mount_point);
     clear_sentinel_mount(&part.gpt_uuid);
     invalidate_partition_cache();
+
+    // Post-Unmount Integrity Sentinel for FreeBSD UFS2 partitions
+    if part.filesystem == "ufs" {
+        let sentinel = crate::ufs2::verify_ufs2_post_unmount(&part.device_node);
+        if sentinel.checked && !sentinel.clean {
+            log(
+                "ERROR",
+                &format!("[UFS2-SENTINEL] {} -> {}", part.bsd_name, sentinel.message),
+            );
+            return json!({
+                "success": true,
+                "bsd_name": part.bsd_name,
+                "ufs2_integrity_warning": true,
+                "ufs2_health": sentinel.report,
+                "message": format!("Unmounted {}, but {}", part.resolved_name, sentinel.message)
+            });
+        } else if sentinel.checked {
+            log(
+                "INFO",
+                &format!("[UFS2-SENTINEL] {} -> {}", part.bsd_name, sentinel.message),
+            );
+        }
+    }
 
     log(
         "INFO",

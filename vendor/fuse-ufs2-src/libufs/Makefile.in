@@ -100,8 +100,9 @@ am__v_AR_1 =
 libufs_a_AR = $(AR) $(ARFLAGS)
 libufs_a_LIBADD =
 am_libufs_a_OBJECTS = libufs_a-block.$(OBJEXT) \
-	libufs_a-cgroup.$(OBJEXT) libufs_a-inode.$(OBJEXT) \
-	libufs_a-sblock.$(OBJEXT) libufs_a-type.$(OBJEXT)
+	libufs_a-cgroup.$(OBJEXT) libufs_a-crc32c.$(OBJEXT) \
+	libufs_a-inode.$(OBJEXT) libufs_a-sblock.$(OBJEXT) \
+	libufs_a-type.$(OBJEXT)
 libufs_a_OBJECTS = $(am_libufs_a_OBJECTS)
 AM_V_P = $(am__v_P_@AM_V@)
 am__v_P_ = $(am__v_P_@AM_DEFAULT_V@)
@@ -297,6 +298,7 @@ noinst_LIBRARIES = libufs.a
 libufs_a_SOURCES = \
 	block.c \
 	cgroup.c \
+	crc32c.c \
 	inode.c \
 	sblock.c \
 	type.c
@@ -353,6 +355,7 @@ distclean-compile:
 
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libufs_a-block.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libufs_a-cgroup.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libufs_a-crc32c.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libufs_a-inode.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libufs_a-sblock.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libufs_a-type.Po@am__quote@
@@ -405,6 +408,20 @@ libufs_a-cgroup.obj: cgroup.c
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='cgroup.c' object='libufs_a-cgroup.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libufs_a_CFLAGS) $(CFLAGS) -c -o libufs_a-cgroup.obj `if test -f 'cgroup.c'; then $(CYGPATH_W) 'cgroup.c'; else $(CYGPATH_W) '$(srcdir)/cgroup.c'; fi`
+
+libufs_a-crc32c.o: crc32c.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libufs_a_CFLAGS) $(CFLAGS) -MT libufs_a-crc32c.o -MD -MP -MF $(DEPDIR)/libufs_a-crc32c.Tpo -c -o libufs_a-crc32c.o `test -f 'crc32c.c' || echo '$(srcdir)/'`crc32c.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libufs_a-crc32c.Tpo $(DEPDIR)/libufs_a-crc32c.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='crc32c.c' object='libufs_a-crc32c.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libufs_a_CFLAGS) $(CFLAGS) -c -o libufs_a-crc32c.o `test -f 'crc32c.c' || echo '$(srcdir)/'`crc32c.c
+
+libufs_a-crc32c.obj: crc32c.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libufs_a_CFLAGS) $(CFLAGS) -MT libufs_a-crc32c.obj -MD -MP -MF $(DEPDIR)/libufs_a-crc32c.Tpo -c -o libufs_a-crc32c.obj `if test -f 'crc32c.c'; then $(CYGPATH_W) 'crc32c.c'; else $(CYGPATH_W) '$(srcdir)/crc32c.c'; fi`
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libufs_a-crc32c.Tpo $(DEPDIR)/libufs_a-crc32c.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='crc32c.c' object='libufs_a-crc32c.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libufs_a_CFLAGS) $(CFLAGS) -c -o libufs_a-crc32c.obj `if test -f 'crc32c.c'; then $(CYGPATH_W) 'crc32c.c'; else $(CYGPATH_W) '$(srcdir)/crc32c.c'; fi`
 
 libufs_a-inode.o: inode.c
 @am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libufs_a_CFLAGS) $(CFLAGS) -MT libufs_a-inode.o -MD -MP -MF $(DEPDIR)/libufs_a-inode.Tpo -c -o libufs_a-inode.o `test -f 'inode.c' || echo '$(srcdir)/'`inode.c

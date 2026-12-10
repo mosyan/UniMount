@@ -320,10 +320,26 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
                     let state = if ufs_le == 0x1954_0119 {
                         let fs_fmod = buf64[208] as i8;
                         let fs_clean = buf64[209] as i8;
+                        let fs_sbsize = i32::from_le_bytes([
+                            buf64[104], buf64[105], buf64[106], buf64[107],
+                        ]);
+                        let fs_ckhash = u32::from_le_bytes([
+                            buf64[1304], buf64[1305], buf64[1306], buf64[1307],
+                        ]);
+                        let fs_metackhash = u32::from_le_bytes([
+                            buf64[1308], buf64[1309], buf64[1310], buf64[1311],
+                        ]);
                         let fs_flags = u32::from_le_bytes([
                             buf64[1312], buf64[1313], buf64[1314], buf64[1315],
                         ]);
-                        if fs_clean == 0 || fs_fmod != 0 || (fs_flags & 0x05) != 0 {
+                        let sb_hash_bad = (fs_metackhash & crate::ufs2::CK_SUPERBLOCK) != 0
+                            && (1376..=4096).contains(&fs_sbsize)
+                            && crate::ufs2::calc_ufs2_sb_ckhash(&buf64, fs_sbsize as usize)
+                                .map(|c| c != fs_ckhash)
+                                .unwrap_or(false);
+                        if sb_hash_bad {
+                            "corrupted"
+                        } else if fs_clean == 0 || fs_fmod != 0 || (fs_flags & 0x05) != 0 {
                             "dirty"
                         } else {
                             "clean"

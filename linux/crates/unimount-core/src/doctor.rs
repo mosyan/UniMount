@@ -138,6 +138,45 @@ pub fn check_partition_health(id: &str) -> Value {
         });
     }
 
+    if part.filesystem == "ufs" {
+        if !is_root() {
+            return json!({
+                "success": true,
+                "healthy": part.superblock_state == "clean",
+                "clean": part.superblock_state == "clean",
+                "dirty": part.superblock_state != "clean",
+                "requires_root": true,
+                "status": part.superblock_state,
+                "message": "Root privileges needed for deep FreeBSD UFS2 CRC32C superblock & cylinder-group health scan."
+            });
+        }
+        let ufs = crate::ufs2::inspect_ufs2_health(&part.device_node);
+        if ufs.valid_ufs2 {
+            return json!({
+                "success": true,
+                "healthy": ufs.healthy,
+                "clean": ufs.status == "clean",
+                "hibernated": false,
+                "dirty": !ufs.healthy,
+                "status": ufs.status,
+                "ufs2_health": ufs,
+                "message": if ufs.healthy {
+                    format!(
+                        "{} UFS2 is CLEAN (fs_ckhash OK, {}/{} CG CRC32C hashes verified, SU+J={}). {}",
+                        part.resolved_name, ufs.cgs_scanned, ufs.fs_ncg, ufs.has_suj, ufs.advice
+                    )
+                } else {
+                    format!(
+                        "{} UFS2 health FAILED ({}): {}",
+                        part.resolved_name,
+                        ufs.reasons.join(", "),
+                        ufs.advice
+                    )
+                }
+            });
+        }
+    }
+
     if matches!(part.filesystem.as_str(), "ext2" | "ext3" | "ext4") {
         if is_root() && !part.mounted {
             if let Some(e2fsck) = find_binary("e2fsck") {
@@ -245,6 +284,14 @@ pub fn repair_partition(id: &str) -> Value {
         "fat32" | "fat16" | "fat12" => ("fsck.vfat", vec!["-p", &part.device_node]),
         "hfs+" | "hfsx" => ("fsck.hfsplus", vec!["-f", &part.device_node]),
         "xfs" => ("xfs_repair", vec![&part.device_node]),
+        "ufs" => {
+            let ufs = crate::ufs2::inspect_ufs2_health(&part.device_node);
+            return json!({
+                "success": false,
+                "ufs2_health": ufs,
+                "message": "SAFETY GUARD: Native FreeBSD UFS2 repair (`fsck_ufs`) is not safely available on Linux. Boot FreeBSD (or single-partition FreeBSD Live ISO in QEMU/KVM), ALWAYS run `fsck_ufs -n -f` (read-only dry-run) first — never blind `fsck_ufs -y` if `DUPS/BAD IN ROOT INODE` appears!"
+            });
+        }
         other => {
             return json!({
                 "success": false,

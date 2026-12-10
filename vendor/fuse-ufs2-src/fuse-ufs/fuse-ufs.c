@@ -23,14 +23,17 @@
 static const char *HOME = "http://sourceforge.net/projects/fuse-ufs/";
 
 #if defined(__FreeBSD__) || defined(__APPLE__)
-static char def_opts[] = "allow_other,local,noappledouble,use_ino,";
+static char def_opts[] = "allow_other,local,noappledouble,noapplexattr,use_ino,";
 #else
 static char def_opts[] = "use_ino,";
 #endif
 
+static const char *FUSE_UFS2_NG_CAPS =
+    "fuse-ufs2-ng:crc32c_sb_cg_ino,initediblk_fix,blkfree_fix,ndir_fix,dirdepth_fix,suj_guard";
+
 static const char *usage_msg =
 "\n"
-"%s %s %d - FUSE UFS FS Driver\n"
+"%s %s %d - FUSE UFS FS Driver (hardened %s)\n"
 "\n"
 "Copyright (C) 2013 Manish Katiyar <mkatiyar@gmail.com>\n"
 "\n"
@@ -79,7 +82,7 @@ static int strappend (char **dest, const char *append)
 
 static void usage (void)
 {
-	printf(usage_msg, PACKAGE, VERSION, fuse_version(), PACKAGE, HOME);
+	printf(usage_msg, PACKAGE, VERSION, fuse_version(), FUSE_UFS2_NG_CAPS, PACKAGE, HOME);
 }
 
 static int parse_options (int argc, char *argv[], struct ufs_data *opts)

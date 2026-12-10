@@ -963,66 +963,186 @@ module UniMount
   end
 
   # ---------------------------------------------------------------------------
+  # FreeBSD UFS2 CRC32C Integrity & Sibling OS-Root Helpers
+  # ---------------------------------------------------------------------------
+  def self.ufs2_crc32c(bytes)
+    crc = 0xFFFFFFFF
+    bytes.each_byte do |b|
+      crc ^= b
+      8.times do
+        crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0x82F63B78) : (crc >> 1)
+      end
+    end
+    crc & 0xFFFFFFFF
+  end
+
+  def self.fuse_ufs_ng_binary?(bin_path)
+    return false unless bin_path && File.file?(bin_path)
+
+    data = File.binread(bin_path, 4 * 1024 * 1024)
+    data.include?('fuse-ufs2-ng:crc32c_sb_cg_ino')
+  rescue StandardError
+    false
+  end
+
+  def self.inspect_ufs2_integrity(dev, fuse_ufs_is_ng: false)
+    sb = File.binread(dev, 8192, 65_536)
+    return { valid: false, safe_rw: false, reasons: ['SUPERBLOCK_TRUNCATED'] } unless sb && sb.bytesize >= 1376
+
+    magic = sb.byteslice(1372, 4).unpack1('V')
+    return { valid: false, safe_rw: false, reasons: ["NON_UFS2_MAGIC_0x#{magic.to_s(16)}"] } unless magic == 0x19540119
+
+    fs_cblkno = sb.byteslice(12, 4).unpack1('l<')
+    fs_ncg = sb.byteslice(44, 4).unpack1('l<')
+    fs_fsize = sb.byteslice(52, 4).unpack1('l<')
+    fs_sbsize = sb.byteslice(104, 4).unpack1('l<')
+    fs_sbsize = 4096 unless fs_sbsize >= 1376 && fs_sbsize <= 8192
+    fs_cgsize = sb.byteslice(160, 4).unpack1('l<')
+    fs_fpg = sb.byteslice(188, 4).unpack1('l<')
+    fs_fmod = sb.getbyte(208)
+    fs_clean = sb.getbyte(209)
+    fs_ckhash = sb.byteslice(1304, 4).unpack1('V')
+    fs_metackhash = sb.byteslice(1308, 4).unpack1('V')
+    fs_flags = sb.byteslice(1312, 4).unpack1('V')
+
+    reasons = []
+    reasons << 'fs_clean=0' if fs_clean == 0
+    reasons << "fs_fmod=#{fs_fmod}" if fs_fmod != 0
+    reasons << 'FS_UNCLEAN' if (fs_flags & 0x0001) != 0
+    reasons << 'FS_NEEDSFSCK' if (fs_flags & 0x0004) != 0
+    reasons << 'FS_SUJ' if (fs_flags & 0x0008) != 0
+
+    sb_hash_ok = true
+    if (fs_metackhash & 0x0001) != 0 && sb.bytesize >= fs_sbsize
+      sb_copy = sb.byteslice(0, fs_sbsize).dup
+      sb_copy.setbyte(1304, 0)
+      sb_copy.setbyte(1305, 0)
+      sb_copy.setbyte(1306, 0)
+      sb_copy.setbyte(1307, 0)
+      calc_sb = ufs2_crc32c(sb_copy)
+      if calc_sb != fs_ckhash
+        sb_hash_ok = false
+        reasons << "BAD_FS_CKHASH(0x#{fs_ckhash.to_s(16)}!=0x#{calc_sb.to_s(16)})"
+      end
+    end
+
+    bad_cgs = []
+    if (fs_metackhash & 0x0002) != 0 && fs_ncg > 0 && fs_fsize >= 512 && fs_fpg > 0 && fs_cgsize >= 168 && fs_cgsize <= 65_536
+      [fs_ncg, 4096].min.times do |cg|
+        off = (cg * fs_fpg + fs_cblkno) * fs_fsize
+        cgb = File.binread(dev, fs_cgsize, off)
+        break unless cgb && cgb.bytesize == fs_cgsize
+
+        cg_magic = cgb.byteslice(4, 4).unpack1('V')
+        if cg_magic != 0x090255
+          bad_cgs << cg
+          next
+        end
+        stored_cg = cgb.byteslice(132, 4).unpack1('V')
+        cg_copy = cgb.dup
+        cg_copy.setbyte(132, 0)
+        cg_copy.setbyte(133, 0)
+        cg_copy.setbyte(134, 0)
+        cg_copy.setbyte(135, 0)
+        bad_cgs << cg if ufs2_crc32c(cg_copy) != stored_cg
+      end
+      reasons << "BAD_CG_CKHASH(#{bad_cgs.length} CGs: #{bad_cgs.first(8).inspect})" unless bad_cgs.empty?
+    end
+
+    unsupported_ck = fs_metackhash & ~0x0007
+    reasons << "UNSUPPORTED_CK(0x#{unsupported_ck.to_s(16)})" if unsupported_ck != 0
+
+    unless fuse_ufs_is_ng
+      reasons << 'FS_DOSOFTDEP' if (fs_flags & 0x0002) != 0
+      reasons << 'FS_METACKHASH' if (fs_flags & 0x0200) != 0 || fs_metackhash != 0
+    end
+
+    clean_disk = fs_clean != 0 && fs_fmod == 0 && (fs_flags & 0x0005) == 0 && sb_hash_ok && bad_cgs.empty?
+    { valid: true, safe_rw: reasons.empty?, clean: clean_disk, reasons: reasons, bad_cgs: bad_cgs }
+  rescue StandardError => e
+    { valid: false, safe_rw: false, clean: false, reasons: ["READ_ERROR(#{e.message})"], bad_cgs: [] }
+  end
+
+  def self.detect_sibling_os_root(mount_point)
+    return 'FreeBSD' if File.file?(File.join(mount_point, 'boot/kernel/kernel')) ||
+                        (File.file?(File.join(mount_point, 'etc/rc.conf')) && File.exist?(File.join(mount_point, 'sbin/init')))
+    return 'Windows' if Dir.exist?(File.join(mount_point, 'Windows/System32')) || Dir.exist?(File.join(mount_point, 'WINDOWS/System32'))
+    return 'macOS' if File.file?(File.join(mount_point, 'System/Library/CoreServices/SystemVersion.plist'))
+    return 'Linux' if File.file?(File.join(mount_point, 'etc/os-release')) &&
+                      (File.exist?(File.join(mount_point, 'sbin/init')) || File.exist?(File.join(mount_point, 'usr/lib/systemd/systemd')))
+
+    nil
+  end
+
+  # ---------------------------------------------------------------------------
   # Apply Anti-macOS Junk, Spotlight Lock, and Volume Immunization
   # ---------------------------------------------------------------------------
   def self.apply_macos_hygiene(mount_point, rule)
     return unless Dir.exist?(mount_point)
     return if rule && rule['write_blocker'] == true
 
-    # 1. Spotlight Immunization (Blocks mds and mdworker indexing)
+    sibling_os = detect_sibling_os_root(mount_point)
+
+    # 1. Spotlight Immunization (non-destructive mdutil always safe; root marker skipped on sibling OS roots!)
     if rule.nil? || rule['disable_spotlight'] != false
-      never_idx = File.join(mount_point, '.metadata_never_index')
-      FileUtils.touch(never_idx) if File.writable?(mount_point) && !File.exist?(never_idx)
+      if sibling_os.nil?
+        never_idx = File.join(mount_point, '.metadata_never_index')
+        FileUtils.touch(never_idx) if File.writable?(mount_point) && !File.exist?(never_idx)
+      end
       if root?
         system('/usr/bin/mdutil', '-i', 'off', mount_point, out: File::NULL, err: File::NULL)
         system('/usr/bin/mdutil', '-d', mount_point, out: File::NULL, err: File::NULL)
       end
     end
 
-    # 2. Anti-macOS Junk Immunization
-    if rule.nil? || rule['anti_macos_junk'] != false
-      # A. Block fseventsd daemon from writing event transaction logs
-      fsevents_dir = File.join(mount_point, '.fseventsd')
-      if File.writable?(mount_point)
-        FileUtils.mkdir_p(fsevents_dir) unless Dir.exist?(fsevents_dir)
-        no_log = File.join(fsevents_dir, 'no_log')
-        FileUtils.touch(no_log) unless File.exist?(no_log)
-      end
+    if sibling_os
+      log('INFO', "[OS-ROOT-SHIELD] Skipped root hygiene clutter on sibling #{sibling_os} root at #{mount_point}")
+    else
+      # 2. Anti-macOS Junk Immunization
+      if rule.nil? || rule['anti_macos_junk'] != false
+        # A. Block fseventsd daemon from writing event transaction logs
+        fsevents_dir = File.join(mount_point, '.fseventsd')
+        if File.writable?(mount_point)
+          FileUtils.mkdir_p(fsevents_dir) unless Dir.exist?(fsevents_dir)
+          no_log = File.join(fsevents_dir, 'no_log')
+          FileUtils.touch(no_log) unless File.exist?(no_log)
+        end
 
-      # Clean up any legacy 0000 dummy files that broke Finder file copy & trash
-      ['.TemporaryItems', '.Trashes'].each do |item|
-        path = File.join(mount_point, item)
-        if File.exist?(path) && !File.directory?(path)
-          File.chmod(0o666, path) rescue nil
-          File.delete(path) rescue nil
+        # Clean up any legacy 0000 dummy files that broke Finder file copy & trash
+        ['.TemporaryItems', '.Trashes'].each do |item|
+          path = File.join(mount_point, item)
+          if File.exist?(path) && !File.directory?(path)
+            File.chmod(0o666, path) rescue nil
+            File.delete(path) rescue nil
+          end
         end
       end
-    end
 
-    # 3. Custom Volume Icon (.VolumeIcon.icns) if requested and writable (auto-detect OS icon by default)
-    icon_choice = (rule && rule['custom_icon']).to_s
-    icon_choice = 'auto' if icon_choice.empty?
-    if icon_choice != 'none' && File.writable?(mount_point)
-      if icon_choice == 'auto'
-        fs_l = (rule && rule['filesystem']).to_s.downcase
-        mp_l = mount_point.downcase
-        icon_choice = if mp_l.include?('haiku') || fs_l == 'bfs'
-                        'haiku'
-                      elsif fs_l == 'ntfs'
-                        'windows'
-                      elsif fs_l.start_with?('ext') || fs_l == 'btrfs' || fs_l == 'xfs'
-                        'linux'
-                      elsif fs_l == 'ufs' || fs_l == 'zfs'
-                        'freebsd'
-                      else
-                        ''
-                      end
-      end
-      icon_src = File.join(PROJECT_ROOT, 'app', 'resources', 'vol_icons', "#{icon_choice}.icns")
-      if !icon_choice.empty? && File.exist?(icon_src)
-        icon_dst = File.join(mount_point, '.VolumeIcon.icns')
-        FileUtils.cp(icon_src, icon_dst) rescue nil
-        system('/usr/bin/SetFile', '-a', 'C', mount_point, out: File::NULL, err: File::NULL) if File.executable?('/usr/bin/SetFile')
+      # 3. Custom Volume Icon (.VolumeIcon.icns) if requested and writable (auto-detect OS icon by default)
+      icon_choice = (rule && rule['custom_icon']).to_s
+      icon_choice = 'auto' if icon_choice.empty?
+      if icon_choice != 'none' && File.writable?(mount_point)
+        if icon_choice == 'auto'
+          fs_l = (rule && rule['filesystem']).to_s.downcase
+          mp_l = mount_point.downcase
+          icon_choice = if mp_l.include?('haiku') || fs_l == 'bfs'
+                          'haiku'
+                        elsif fs_l == 'ntfs'
+                          'windows'
+                        elsif fs_l.start_with?('ext') || fs_l == 'btrfs' || fs_l == 'xfs'
+                          'linux'
+                        elsif fs_l == 'ufs' || fs_l == 'zfs'
+                          'freebsd'
+                        else
+                          ''
+                        end
+        end
+        icon_src = File.join(PROJECT_ROOT, 'app', 'resources', 'vol_icons', "#{icon_choice}.icns")
+        if !icon_choice.empty? && File.exist?(icon_src)
+          icon_dst = File.join(mount_point, '.VolumeIcon.icns')
+          FileUtils.cp(icon_src, icon_dst) rescue nil
+          system('/usr/bin/SetFile', '-a', 'C', mount_point, out: File::NULL, err: File::NULL) if File.executable?('/usr/bin/SetFile')
+        end
       end
     end
 
@@ -1411,40 +1531,13 @@ module UniMount
         effective_mode = mode
         ufs_guard_reason = nil
         if effective_mode == 'rw'
-          # Pre-Mount UFS2 Superblock Safety Guard:
-          # Inspect raw superblock at SBLOCK_UFS2 (65536) for FreeBSD 9+/12+/15 features
-          # unsupported by fuse-ufs (FS_SUJ, FS_DOSOFTDEP, FS_METACKHASH/CK_*) or dirty state.
-          begin
-            sb = File.binread(dev, 1376, 65_536)
-            if sb && sb.bytesize == 1376
-              magic = sb.byteslice(1372, 4).unpack1('V')
-              if magic == 0x19540119
-                fs_fmod = sb.getbyte(208)
-                fs_clean = sb.getbyte(209)
-                fs_metackhash = sb.byteslice(1308, 4).unpack1('V')
-                fs_flags = sb.byteslice(1312, 4).unpack1('V')
-                reasons = []
-                reasons << 'fs_clean=0' if fs_clean == 0
-                reasons << 'fs_fmod!=0' if fs_fmod != 0
-                reasons << 'FS_UNCLEAN' if (fs_flags & 0x00000001) != 0
-                reasons << 'FS_DOSOFTDEP' if (fs_flags & 0x00000002) != 0
-                reasons << 'FS_NEEDSFSCK' if (fs_flags & 0x00000004) != 0
-                reasons << 'FS_SUJ' if (fs_flags & 0x00000008) != 0
-                reasons << 'FS_METACKHASH' if (fs_flags & 0x00000200) != 0 || (fs_metackhash & 0x0007) != 0
-                unless reasons.empty?
-                  effective_mode = 'ro'
-                  ufs_guard_reason = "UFS2 Pre-Mount Guard downgraded #{bsd} to Read-Only (#{reasons.join(', ')})"
-                  log('WARN', ufs_guard_reason)
-                end
-              else
-                effective_mode = 'ro'
-                ufs_guard_reason = "UFS2 Pre-Mount Guard: non-UFS2 magic 0x#{magic.to_s(16)}, enforcing Read-Only"
-                log('WARN', ufs_guard_reason)
-              end
-            end
-          rescue => e
+          # Pre-Mount Capability Negotiation + Full CRC32C Superblock & CG Hash Guard
+          is_ng = fuse_ufs_ng_binary?(ufs_bin)
+          probe = inspect_ufs2_integrity(dev, fuse_ufs_is_ng: is_ng)
+          unless probe[:safe_rw]
             effective_mode = 'ro'
-            ufs_guard_reason = "UFS2 Pre-Mount Guard read error (#{e.message}), enforcing Read-Only"
+            engine_lbl = is_ng ? 'fuse-ufs2-ng' : 'legacy fuse-ufs'
+            ufs_guard_reason = "UFS2 Pre-Mount Guard downgraded #{bsd} to Read-Only for #{engine_lbl} (#{probe[:reasons].join(', ')})"
             log('WARN', ufs_guard_reason)
           end
         end
@@ -1453,7 +1546,8 @@ module UniMount
           effective_mode,
           'local',
           'allow_other',
-          'auto_xattr',
+          'noappledouble',
+          'noapplexattr',
           'defer_permissions',
           'negative_vncache',
           "volname=#{vol_name}",
@@ -1501,7 +1595,6 @@ module UniMount
         out, err, st = Open3.capture3('/usr/sbin/diskutil', 'mount', 'readOnly', bsd)
         if st.success?
           active_mp = fetch_active_mounts[bsd]
-          apply_macos_hygiene(active_mp, rule) if active_mp
           log('INFO', "SUKSES mount UFS #{bsd} di #{active_mp} [Mode: Read-Only]")
           return { success: true, mode: 'ro', mount_point: active_mp, message: "Mounted #{bsd} (Read-Only) di #{active_mp}" }
         else
@@ -1621,6 +1714,15 @@ module UniMount
       if !sym.empty?
         exp_sym = expand_user_path(sym)
         File.delete(exp_sym) if !exp_sym.empty? && File.symlink?(exp_sym) rescue nil
+      end
+      if fs == 'ufs'
+        dev_node = "/dev/#{bsd}"
+        post = inspect_ufs2_integrity(dev_node, fuse_ufs_is_ng: true)
+        if post[:valid] && !post[:clean]
+          warn_msg = "WARNING: UFS2 Post-Unmount Integrity Sentinel FAILED on #{bsd} (#{post[:reasons].join(', ')}). Jalankan `fsck_ufs -n -f` di FreeBSD sebelum boot!"
+          log('ERROR', warn_msg)
+          return { success: true, ufs2_integrity_warning: true, ufs2_reasons: post[:reasons], message: warn_msg }
+        end
       end
       log('INFO', "SUKSES safe unmount #{bsd} (#{mp}) — Journal bersih.")
       { success: true, message: "Partisi #{bsd} (#{mp}) berhasil di-unmount dengan aman." }

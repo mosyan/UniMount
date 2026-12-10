@@ -30,6 +30,7 @@ pub mod rescue;
 pub mod security;
 pub mod storage_linux;
 pub mod superblock;
+pub mod ufs2;
 pub mod virtiofs;
 pub mod zfs;
 

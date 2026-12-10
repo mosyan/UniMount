@@ -32,6 +32,7 @@ pub mod prompt_state;
 pub mod security;
 pub mod superblock;
 pub mod telemetry;
+pub mod ufs2;
 pub mod vm_bridge;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
