@@ -92,27 +92,58 @@ pub fn check_partition_health(id: &str) -> Value {
     };
 
     if is_crash_guarded_uuid(&part.gpt_uuid) {
-        let hr = HealthResult {
-            healthy: false,
-            clean: false,
-            hibernated: false,
-            dirty: true,
-            requires_root: false,
-            status: "dirty".to_string(),
-            message: format!(
-                "{} was flagged by Crash-Recovery Guard after an unclean shutdown. Run Repair or mount Read-Only.",
-                part.resolved_name
-            ),
-        };
-        return json!({
-            "success": true,
-            "healthy": hr.healthy,
-            "clean": hr.clean,
-            "hibernated": hr.hibernated,
-            "dirty": hr.dirty,
-            "status": hr.status,
-            "message": hr.message
-        });
+        // For UFS2 volumes, re-verify live CRC32C health when running as root so a volume
+        // repaired in FreeBSD can cleanly clear its Crash-Recovery Guard!
+        if part.filesystem == "ufs" && is_root() {
+            let ufs = crate::ufs2::inspect_ufs2_health(&part.device_node);
+            if ufs.valid_ufs2 && ufs.healthy && ufs.status == "clean" {
+                clear_crash_guard_uuid(&part.gpt_uuid);
+                log(
+                    "INFO",
+                    &format!(
+                        "[CRASH-GUARD] Cleared guard for {} after live UFS2 CRC32C health verification passed.",
+                        part.resolved_name
+                    ),
+                );
+            } else {
+                return json!({
+                    "success": true,
+                    "healthy": false,
+                    "clean": false,
+                    "hibernated": false,
+                    "dirty": true,
+                    "status": if ufs.valid_ufs2 { ufs.status.clone() } else { "dirty".to_string() },
+                    "ufs2_health": ufs,
+                    "message": format!(
+                        "{} remains flagged by Crash-Recovery Guard ({}). Run `fsck_ufs -n -f` in FreeBSD before mounting R/W.",
+                        part.resolved_name,
+                        if ufs.reasons.is_empty() { "unclean unmount".to_string() } else { ufs.reasons.join(", ") }
+                    )
+                });
+            }
+        } else {
+            let hr = HealthResult {
+                healthy: false,
+                clean: false,
+                hibernated: false,
+                dirty: true,
+                requires_root: false,
+                status: "dirty".to_string(),
+                message: format!(
+                    "{} was flagged by Crash-Recovery Guard after an unclean shutdown. Run Repair or mount Read-Only.",
+                    part.resolved_name
+                ),
+            };
+            return json!({
+                "success": true,
+                "healthy": hr.healthy,
+                "clean": hr.clean,
+                "hibernated": hr.hibernated,
+                "dirty": hr.dirty,
+                "status": hr.status,
+                "message": hr.message
+            });
+        }
     }
 
     if part.filesystem == "ntfs" {

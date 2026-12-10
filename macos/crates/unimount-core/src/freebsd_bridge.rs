@@ -182,11 +182,25 @@ fn pick_ephemeral_loopback_port() -> Option<u16> {
         .map(|a| a.port())
 }
 
+pub fn is_safe_qemu_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.contains(',')
+        && !p.contains('\0')
+        && !p.contains('\n')
+        && !p.contains('\r')
+}
+
 pub fn mount_ufs2_via_freebsd_bridge(
     device_node: &str,
     mount_point: &str,
     read_only: bool,
 ) -> Value {
+    if !is_safe_qemu_path(device_node) {
+        return json!({
+            "success": false,
+            "message": "SECURITY GUARD: Refused unsafe device path containing QEMU option delimiters."
+        });
+    }
     let status = probe_freebsd_bridge();
     if !status.ready {
         return json!({
@@ -390,7 +404,10 @@ pub fn analyze_fsck_dry_run(output: &str) -> FsckDryRunAnalysis {
         && cg_failures.is_empty()
         && dup_count == 0
         && !output.contains("UNEXPECTED")
-        && !output.contains("INCONSISTENCY");
+        && !output.contains("INCONSISTENCY")
+        && !output.contains("UNKNOWN FILE TYPE")
+        && !output.contains("BAD SUPER BLOCK")
+        && !output.contains("CORRUPT CYLINDER GROUP");
 
     let safe_for_auto_yes = !root_dup;
     let recommendation = if clean {

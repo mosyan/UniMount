@@ -40,7 +40,7 @@ int op_utimens (const char *path, const struct timespec tv[2])
 	inode = vnode2inode(vnode);
 
 	inode->i_atime = tv[0].tv_sec;
-	inode->i_mtime = tv[0].tv_sec;
+	inode->i_mtime = tv[1].tv_sec;
 
 	rt = vnode_put(vnode, 1);
 	if (rt) {

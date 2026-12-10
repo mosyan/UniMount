@@ -38,13 +38,28 @@ fn write_sentinel(map: &HashMap<String, Value>) {
     }
 }
 
+pub fn is_crash_guarded_uuid(uuid: &str) -> bool {
+    let key = uuid.trim().to_uppercase();
+    CRASH_GUARD_UUIDS
+        .lock()
+        .map(|g| g.contains(&key))
+        .unwrap_or(false)
+}
+
 pub fn record_crash_guard_uuid(uuid: &str) {
-    let key = uuid.trim().to_string();
+    let key = uuid.trim().to_uppercase();
     if key.is_empty() {
         return;
     }
     if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
         g.insert(key);
+    }
+}
+
+pub fn clear_crash_guard_uuid(uuid: &str) {
+    let key = uuid.trim().to_uppercase();
+    if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
+        g.remove(&key);
     }
 }
 
@@ -99,7 +114,7 @@ pub fn recover_from_unclean_shutdown() {
         );
         if let Ok(mut cg) = CRASH_GUARD_UUIDS.lock() {
             for u in dirty_uuids {
-                cg.insert(u);
+                cg.insert(u.trim().to_uppercase());
             }
         }
     }
@@ -243,6 +258,9 @@ pub fn check_health(id: &str) -> HealthResult {
         "ufs" => {
             let ufs = crate::ufs2::inspect_ufs2_health(&part.device_node);
             if ufs.valid_ufs2 {
+                if ufs.healthy && ufs.status == "clean" {
+                    clear_crash_guard_uuid(&part.gpt_uuid);
+                }
                 return HealthResult {
                     healthy: ufs.healthy,
                     clean: ufs.status == "clean",
@@ -596,14 +614,15 @@ fn spawn_fuse_foreground(bin: &Path, args: &[String], mp: &str) -> Result<(), St
     Err(format!("Timed out waiting for {} to mount at {}", bin.display(), mp))
 }
 
-/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`.
-/// Uses Pre-Mount Capability Negotiation (`required_fs_features ⊆ driver_caps`) plus full
-/// Castagnoli CRC32C verification of `fs_ckhash` and all `cg_ckhash` headers.
-pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
+/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`,
+/// returning both the policy decision and the already-scanned `Ufs2HealthReport` (single-pass I/O).
+pub fn probe_ufs2_rw_safety_detailed(
+    device_node: &str,
+) -> (bool, String, crate::ufs2::Ufs2HealthReport) {
     let fuse_ufs_is_ng = find_trusted_binary("fuse-ufs")
         .map(|p| crate::ufs2::detect_fuse_ufs_ng_capabilities(&p))
         .unwrap_or(false);
-    let (safe, msg, _report) = crate::ufs2::evaluate_ufs2_rw_policy(device_node, fuse_ufs_is_ng);
+    let (safe, msg, report) = crate::ufs2::evaluate_ufs2_rw_policy(device_node, fuse_ufs_is_ng);
     if safe {
         (
             true,
@@ -613,10 +632,17 @@ pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
             } else {
                 "UFS2 superblock compatible with legacy R/W".to_string()
             },
+            report,
         )
     } else {
-        (false, msg)
+        (false, msg, report)
     }
+}
+
+/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`.
+pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
+    let (safe, msg, _) = probe_ufs2_rw_safety_detailed(device_node);
+    (safe, msg)
 }
 
 pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
@@ -657,10 +683,7 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
         });
     }
 
-    let crash_guarded = CRASH_GUARD_UUIDS
-        .lock()
-        .map(|g| g.contains(&part.gpt_uuid))
-        .unwrap_or(false);
+    let crash_guarded = is_crash_guarded_uuid(&part.gpt_uuid);
     if crash_guarded && mode == "rw" && cfg.global_settings.safe_ro_fallback_on_dirty {
         log(
             "WARN",
@@ -824,21 +847,21 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
         "ufs" => {
             let mut mounted_via_freebsd_bridge = false;
             if !final_ro {
-                let (safe_rw, reason) = probe_ufs2_rw_safety(&part.device_node);
+                let (safe_rw, reason, ufs_rep) = probe_ufs2_rw_safety_detailed(&part.device_node);
                 if !safe_rw {
-                    // Tier 2 Auto-Routing: clean FS_SUJ volume -> Micro-FreeBSD Bridge if installed
-                    if reason.contains("FS_SUJ") && crate::freebsd_bridge::probe_freebsd_bridge().ready {
-                        let ufs_rep = crate::ufs2::inspect_ufs2_health(&part.device_node);
-                        if ufs_rep.healthy && ufs_rep.has_suj {
-                            let res = crate::freebsd_bridge::mount_ufs2_via_freebsd_bridge(
-                                &part.device_node,
-                                &mp,
-                                false,
-                            );
-                            if res["success"] == true {
-                                driver_used = "freebsd-bridge".to_string();
-                                mounted_via_freebsd_bridge = true;
-                            }
+                    // Tier 2 Auto-Routing (single-pass): clean FS_SUJ volume -> Micro-FreeBSD Bridge if installed
+                    if ufs_rep.healthy
+                        && ufs_rep.has_suj
+                        && crate::freebsd_bridge::probe_freebsd_bridge().ready
+                    {
+                        let res = crate::freebsd_bridge::mount_ufs2_via_freebsd_bridge(
+                            &part.device_node,
+                            &mp,
+                            false,
+                        );
+                        if res["success"] == true {
+                            driver_used = "freebsd-bridge".to_string();
+                            mounted_via_freebsd_bridge = true;
                         }
                     }
                     if !mounted_via_freebsd_bridge {

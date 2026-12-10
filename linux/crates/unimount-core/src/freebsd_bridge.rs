@@ -188,6 +188,15 @@ fn pick_ephemeral_loopback_port() -> Option<u16> {
         .map(|a| a.port())
 }
 
+/// Validate path safety before embedding inside QEMU `-drive file=...,` option strings.
+pub fn is_safe_qemu_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.contains(',')
+        && !p.contains('\0')
+        && !p.contains('\n')
+        && !p.contains('\r')
+}
+
 /// Mount a FreeBSD UFS2 (`FS_SUJ` or any modern UFS2) partition via Tier 2 Micro-FreeBSD Bridge:
 /// 1. Starts isolated single-partition QEMU Micro-FreeBSD VM.
 /// 2. Waits for loopback NFSv4 export (`127.0.0.1:<port>:/mnt`).
@@ -197,6 +206,12 @@ pub fn mount_ufs2_via_freebsd_bridge(
     mount_point: &str,
     read_only: bool,
 ) -> Value {
+    if !is_safe_qemu_path(device_node) {
+        return json!({
+            "success": false,
+            "message": "SECURITY GUARD: Refused unsafe device path containing QEMU option delimiters."
+        });
+    }
     let status = probe_freebsd_bridge();
     if !status.ready {
         return json!({
@@ -419,7 +434,10 @@ pub fn analyze_fsck_dry_run(output: &str) -> FsckDryRunAnalysis {
         && cg_failures.is_empty()
         && dup_count == 0
         && !output.contains("UNEXPECTED")
-        && !output.contains("INCONSISTENCY");
+        && !output.contains("INCONSISTENCY")
+        && !output.contains("UNKNOWN FILE TYPE")
+        && !output.contains("BAD SUPER BLOCK")
+        && !output.contains("CORRUPT CYLINDER GROUP");
 
     let safe_for_auto_yes = !root_dup;
     let recommendation = if clean {
@@ -499,5 +517,27 @@ DUPS/BAD IN ROOT INODE\n";
         let res_ok = analyze_fsck_dry_run(clean_sample);
         assert!(res_ok.clean);
         assert!(res_ok.safe_for_auto_yes);
+
+        // CG-only hash failure (no root DUP) -> not clean, but safe_for_auto_yes = true
+        let cg_only = "CYLINDER GROUP 0: INTEGRITY CHECK FAILED\nCYLINDER GROUP 3: INTEGRITY CHECK FAILED\n";
+        let res_cg = analyze_fsck_dry_run(cg_only);
+        assert!(!res_cg.clean);
+        assert!(!res_cg.root_inode_dup_detected);
+        assert!(res_cg.safe_for_auto_yes);
+        assert_eq!(res_cg.cg_integrity_failures, vec![0, 3]);
+
+        // Bad superblock / unknown file type -> not clean
+        assert!(!analyze_fsck_dry_run("BAD SUPER BLOCK: MAGIC NUMBER WRONG\n").clean);
+        assert!(!analyze_fsck_dry_run("UNKNOWN FILE TYPE I=42\n").clean);
+        assert!(!analyze_fsck_dry_run("PHASE 5 SKIPPED DUE TO CORRUPT CYLINDER GROUP HEADER(S)\n").clean);
+
+        // QEMU path injection guard
+        assert!(is_safe_qemu_path("/dev/sda9"));
+        assert!(!is_safe_qemu_path(""));
+        assert!(!is_safe_qemu_path("/dev/sda9,readonly=off"));
+        assert!(!is_safe_qemu_path("/dev/sda9\n-net"));
+        let res_inj = mount_ufs2_via_freebsd_bridge("/dev/sda9,format=raw", "/mnt/x", false);
+        assert_eq!(res_inj["success"], false);
+        assert!(res_inj["message"].as_str().unwrap_or("").contains("SECURITY GUARD"));
     }
 }

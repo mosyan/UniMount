@@ -963,15 +963,19 @@ module UniMount
   end
 
   # ---------------------------------------------------------------------------
-  # FreeBSD UFS2 CRC32C Integrity & Sibling OS-Root Helpers
+  # FreeBSD UFS2 CRC32C Integrity & Sibling OS-Root Helpers (Table-Accelerated)
   # ---------------------------------------------------------------------------
+  UFS2_CRC32C_TABLE = (0..255).map do |i|
+    c = i
+    8.times { c = (c & 1) != 0 ? ((c >> 1) ^ 0x82F63B78) : (c >> 1) }
+    c & 0xFFFFFFFF
+  end.freeze
+
   def self.ufs2_crc32c(bytes)
     crc = 0xFFFFFFFF
+    tbl = UFS2_CRC32C_TABLE
     bytes.each_byte do |b|
-      crc ^= b
-      8.times do
-        crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0x82F63B78) : (crc >> 1)
-      end
+      crc = (crc >> 8) ^ tbl[(crc ^ b) & 0xFF]
     end
     crc & 0xFFFFFFFF
   end

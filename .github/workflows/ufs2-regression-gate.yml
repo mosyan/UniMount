@@ -80,7 +80,7 @@ jobs:
           ruby -c daemon/unimountd.rb
           ruby -e '
             src = File.read("daemon/unimountd.rb")
-            s = src.index("def self.ufs2_crc32c")
+            s = src.index("UFS2_CRC32C_TABLE =")
             e = src.index("  # Apply Anti-macOS Junk")
             mod = Module.new
             mod.module_eval(src[s...e])

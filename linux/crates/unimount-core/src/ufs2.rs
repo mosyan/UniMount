@@ -4,7 +4,8 @@
 //!
 //! All check-hash calculations match FreeBSD 12–15 `sys/libkern/crc32.c`
 //! (`calculate_crc32c(~0U, buf, len)`, Castagnoli polynomial `0x82F63B78`,
-//! initial state `0xFFFFFFFF`, no final XOR) bit-for-bit.
+//! initial state `0xFFFFFFFF`, no final XOR) bit-for-bit, accelerated via a
+//! compile-time 256-entry lookup table and zero-allocation streaming updates.
 
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -39,46 +40,74 @@ pub const FUSE_UFS2_NG_SIGNATURE: &[u8] = b"fuse-ufs2-ng:crc32c_sb_cg_ino";
 /// Defensive upper bound on cylinder groups scanned in a single health pass.
 const MAX_CGS_SCAN: u32 = 65_536;
 
-/// Compute Castagnoli CRC32C identical to FreeBSD `calculate_crc32c(~0U, buf, len)`
-/// (polynomial `0x82F63B78`, initial `0xFFFFFFFF`, no final XOR).
-pub fn crc32c_freebsd(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
+/// Compile-time Castagnoli CRC32C lookup table (polynomial `0x82F63B78`).
+const fn build_crc32c_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut j = 0;
+        while j < 8 {
             if (crc & 1) != 0 {
                 crc = (crc >> 1) ^ 0x82F6_3B78;
             } else {
                 crc >>= 1;
             }
+            j += 1;
         }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
+const CRC32C_TABLE: [u32; 256] = build_crc32c_table();
+
+/// Streaming Castagnoli CRC32C update (zero-allocation, table-accelerated).
+#[inline]
+pub fn crc32c_freebsd_update(mut crc: u32, data: &[u8]) -> u32 {
+    for &b in data {
+        crc = (crc >> 8) ^ CRC32C_TABLE[((crc ^ (b as u32)) & 0xFF) as usize];
     }
     crc
 }
 
-/// Compute `fs_ckhash` over a raw superblock slice (zeroing offset `1304..1308`).
+/// Compute Castagnoli CRC32C identical to FreeBSD `calculate_crc32c(~0U, buf, len)`
+/// (polynomial `0x82F63B78`, initial `0xFFFFFFFF`, no final XOR).
+#[inline]
+pub fn crc32c_freebsd(data: &[u8]) -> u32 {
+    crc32c_freebsd_update(0xFFFF_FFFF, data)
+}
+
+/// Compute `fs_ckhash` over a raw superblock slice (zeroing offset `1304..1308`)
+/// using zero-allocation 3-slice streaming CRC32C.
+#[inline]
 pub fn calc_ufs2_sb_ckhash(sb_buf: &[u8], sbsize: usize) -> Option<u32> {
     if sbsize < 1376 || sb_buf.len() < sbsize {
         return None;
     }
-    let mut copy = sb_buf[..sbsize].to_vec();
-    copy[1304..1308].copy_from_slice(&[0u8; 4]);
-    Some(crc32c_freebsd(&copy))
+    let crc = crc32c_freebsd_update(0xFFFF_FFFF, &sb_buf[..1304]);
+    let crc = crc32c_freebsd_update(crc, &[0u8; 4]);
+    Some(crc32c_freebsd_update(crc, &sb_buf[1308..sbsize]))
 }
 
-/// Compute `cg_ckhash` over a raw cylinder-group slice (zeroing offset `132..136`).
+/// Compute `cg_ckhash` over a raw cylinder-group slice (zeroing offset `132..136`)
+/// using zero-allocation 3-slice streaming CRC32C.
+#[inline]
 pub fn calc_ufs2_cg_ckhash(cg_buf: &[u8]) -> Option<u32> {
     if cg_buf.len() < 168 {
         return None;
     }
-    let mut copy = cg_buf.to_vec();
-    copy[132..136].copy_from_slice(&[0u8; 4]);
-    Some(crc32c_freebsd(&copy))
+    let crc = crc32c_freebsd_update(0xFFFF_FFFF, &cg_buf[..132]);
+    let crc = crc32c_freebsd_update(crc, &[0u8; 4]);
+    Some(crc32c_freebsd_update(crc, &cg_buf[136..]))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ufs2HealthReport {
     pub valid_ufs2: bool,
+    #[serde(default)]
+    pub unreadable: bool,
     pub status: String,
     pub healthy: bool,
     pub fs_clean: i8,
@@ -111,6 +140,7 @@ impl Default for Ufs2HealthReport {
     fn default() -> Self {
         Self {
             valid_ufs2: false,
+            unreadable: false,
             status: "not_ufs2".to_string(),
             healthy: true,
             fs_clean: 1,
@@ -149,14 +179,17 @@ pub struct Ufs2PostUnmountCheck {
     pub report: Ufs2HealthReport,
 }
 
+#[inline]
 fn read_u32_le(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
+#[inline]
 fn read_i32_le(buf: &[u8], off: usize) -> i32 {
     i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
+#[inline]
 fn read_i64_le(buf: &[u8], off: usize) -> i64 {
     i64::from_le_bytes([
         buf[off],
@@ -232,7 +265,7 @@ pub fn inspect_ufs2_health_reader<R: Read + Seek>(reader: &mut R) -> Ufs2HealthR
     if reader.seek(SeekFrom::Start(SBLOCK_UFS2)).is_err() {
         return report;
     }
-    let mut sb = vec![0u8; 8192];
+    let mut sb = [0u8; 8192];
     let n = read_exact_or_partial(reader, &mut sb);
     if n < 1376 {
         return report;
@@ -248,12 +281,12 @@ pub fn inspect_ufs2_health_reader<R: Read + Seek>(reader: &mut R) -> Ufs2HealthR
     let fs_ncg = read_i32_le(&sb, 44).max(0) as u32;
     let fs_bsize = read_i32_le(&sb, 48).max(0) as u32;
     let fs_fsize = read_i32_le(&sb, 52).max(0) as u32;
+    let fs_sbsize_raw = read_i32_le(&sb, 104);
     let fs_cgsize = read_i32_le(&sb, 160).max(0) as u32;
     let fs_ipg = read_i32_le(&sb, 184).max(0) as u32;
     let fs_fpg = read_i32_le(&sb, 188).max(0) as u32;
     let fs_fmod = sb[208] as i8;
     let fs_clean = sb[209] as i8;
-    let fs_sbsize_raw = read_i32_le(&sb, 104);
     let fs_sbsize = if (1376..=8192).contains(&fs_sbsize_raw) {
         fs_sbsize_raw as usize
     } else {
@@ -282,7 +315,7 @@ pub fn inspect_ufs2_health_reader<R: Read + Seek>(reader: &mut R) -> Ufs2HealthR
 
     // Verify superblock CRC32C if CK_SUPERBLOCK is enabled
     if (fs_metackhash & CK_SUPERBLOCK) != 0 {
-        if let Some(calc) = calc_ufs2_sb_ckhash(&sb, fs_sbsize.min(n)) {
+        if let Some(calc) = calc_ufs2_sb_ckhash(&sb[..n], fs_sbsize) {
             report.fs_ckhash_calc = calc;
             report.fs_ckhash_ok = calc == fs_ckhash;
             if !report.fs_ckhash_ok {
@@ -314,7 +347,7 @@ pub fn inspect_ufs2_health_reader<R: Read + Seek>(reader: &mut R) -> Ufs2HealthR
         report.reasons.push("FS_NEEDSFSCK".to_string());
     }
 
-    // Scan cylinder groups for cg_magic, cg_time, and cg_ckhash
+    // Scan cylinder groups for cg_magic, cg_time, and cg_ckhash (single reusable buffer)
     if fs_ncg > 0
         && fs_fsize >= 512
         && fs_fpg > 0
@@ -378,7 +411,7 @@ pub fn inspect_ufs2_health_reader<R: Read + Seek>(reader: &mut R) -> Ufs2HealthR
     } else if report.has_suj {
         report.status = "clean".to_string();
         report.healthy = true;
-        report.advice = "UFS2 volume is clean with Soft Updates Journaling (FS_SUJ). Userspace FUSE drivers cannot update `.sujournal`; UniMount enforces Safe Read-Only unless mounted via native FreeBSD or after `tunefs -j disable` on FreeBSD.".to_string();
+        report.advice = "UFS2 volume is clean with Soft Updates Journaling (FS_SUJ). Userspace FUSE drivers cannot update `.sujournal`; UniMount routes R/W to Tier 2 Micro-FreeBSD Bridge (if installed) or enforces Safe Read-Only unless `tunefs -j disable` is run in FreeBSD.".to_string();
     } else {
         report.status = "clean".to_string();
         report.healthy = true;
@@ -389,34 +422,65 @@ pub fn inspect_ufs2_health_reader<R: Read + Seek>(reader: &mut R) -> Ufs2HealthR
 }
 
 /// Inspect a UFS2 block device or disk image file by path (read-only).
+/// Marks `unreadable = true` if the device cannot be opened (strict fail-closed).
 pub fn inspect_ufs2_health(device_node: &str) -> Ufs2HealthReport {
     match File::open(device_node) {
         Ok(mut f) => inspect_ufs2_health_reader(&mut f),
-        Err(_) => Ufs2HealthReport::default(),
+        Err(e) => Ufs2HealthReport {
+            valid_ufs2: false,
+            unreadable: true,
+            status: "unreadable".to_string(),
+            healthy: false,
+            reasons: vec![format!("DEVICE_UNREADABLE ({})", e)],
+            advice: format!(
+                "Could not open {} for UFS2 superblock inspection ({}); enforcing Read-Only.",
+                device_node, e
+            ),
+            ..Ufs2HealthReport::default()
+        },
     }
 }
 
-/// Detect whether a `fuse-ufs` binary contains UniMount's hardened `fuse-ufs2-ng`
+/// Streaming 64 KB chunk detector (with overlap) for UniMount's hardened `fuse-ufs2-ng`
 /// FreeBSD 12–15 CRC32C + `cg_initediblk` + `FS_SUJ` guard capability signature.
 pub fn detect_fuse_ufs_ng_capabilities(binary_path: &Path) -> bool {
     let Ok(mut f) = File::open(binary_path) else {
         return false;
     };
-    let Ok(meta) = f.metadata() else {
-        return false;
-    };
-    let len = (meta.len() as usize).min(4 * 1024 * 1024);
-    let mut buf = vec![0u8; len];
-    let n = read_exact_or_partial(&mut f, &mut buf);
-    buf[..n]
-        .windows(FUSE_UFS2_NG_SIGNATURE.len())
-        .any(|w| w == FUSE_UFS2_NG_SIGNATURE)
+    let sig = FUSE_UFS2_NG_SIGNATURE;
+    let overlap = sig.len().saturating_sub(1);
+    let mut buf = vec![0u8; 65_536 + overlap];
+    let mut carry = 0usize;
+    let mut total_read = 0usize;
+    const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
+
+    while total_read < MAX_SCAN_BYTES {
+        let n = match f.read(&mut buf[carry..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        total_read += n;
+        let window_len = carry + n;
+        if buf[..window_len].windows(sig.len()).any(|w| w == sig) {
+            return true;
+        }
+        if window_len >= overlap {
+            buf.copy_within(window_len - overlap..window_len, 0);
+            carry = overlap;
+        } else {
+            carry = window_len;
+        }
+    }
+    false
 }
 
-/// Pre-Mount Capability Negotiator:
+/// Pre-Mount Capability Negotiator (Strict Fail-Closed):
 /// Evaluates `required_fs_features ⊆ driver_caps` AND full CRC32C metadata health
 /// before permitting a Read-Write UFS2 mount.
 ///
+/// - Unreadable device or unrecognized/truncated UFS superblock -> **FAIL-CLOSED (`false`)**.
 /// - `fuse_ufs_is_ng == true`: permits Safe R/W on clean plain UFS2 & clean Soft Updates (`-U`,
 ///   non-SU+J) with `CK_SUPERBLOCK | CK_CYLGRP | CK_INODE` verified 100% healthy.
 /// - `fuse_ufs_is_ng == false` (legacy `fuse-ufs`): blocks R/W on any `FS_DOSOFTDEP`,
@@ -428,8 +492,23 @@ pub fn evaluate_ufs2_rw_policy(
     fuse_ufs_is_ng: bool,
 ) -> (bool, String, Ufs2HealthReport) {
     let report = inspect_ufs2_health(device_node);
+    if report.unreadable {
+        let msg = format!(
+            "UFS2 Pre-Mount Guard could not open {} ({}): enforcing Safe Read-Only",
+            device_node,
+            report.reasons.join(", ")
+        );
+        return (false, msg, report);
+    }
     if !report.valid_ufs2 {
-        return (true, String::new(), report);
+        return (
+            false,
+            format!(
+                "UFS2 Pre-Mount Guard: {} does not contain a valid little-endian UFS2 superblock; enforcing Safe Read-Only",
+                device_node
+            ),
+            report,
+        );
     }
 
     let mut blockers: Vec<String> = Vec::new();
@@ -460,7 +539,7 @@ pub fn evaluate_ufs2_rw_policy(
     }
     if report.has_suj {
         blockers.push(
-            "FS_SUJ (Soft Updates Journaling requires native FreeBSD or `tunefs -j disable`)"
+            "FS_SUJ (Soft Updates Journaling requires Tier 2 Micro-FreeBSD Bridge or `tunefs -j disable`)"
                 .to_string(),
         );
     }
@@ -468,15 +547,14 @@ pub fn evaluate_ufs2_rw_policy(
     let supported_ck = CK_SUPERBLOCK | CK_CYLGRP | CK_INODE;
     let unsupported_ck = report.fs_metackhash & !supported_ck;
     if unsupported_ck != 0 {
-        blockers.push(format!(
-            "UNSUPPORTED_CK_FLAGS (0x{:04x})",
-            unsupported_ck
-        ));
+        blockers.push(format!("UNSUPPORTED_CK_FLAGS (0x{:04x})", unsupported_ck));
     }
 
     if !fuse_ufs_is_ng {
         if report.has_softdep {
-            blockers.push("FS_DOSOFTDEP (legacy fuse-ufs lacks Soft Updates/CRC32C support)".to_string());
+            blockers.push(
+                "FS_DOSOFTDEP (legacy fuse-ufs lacks Soft Updates/CRC32C support)".to_string(),
+            );
         }
         if report.has_metackhash {
             blockers.push(format!(
@@ -511,8 +589,12 @@ pub fn verify_ufs2_post_unmount(device_node: &str) -> Ufs2PostUnmountCheck {
     if !report.valid_ufs2 {
         return Ufs2PostUnmountCheck {
             checked: false,
-            clean: true,
-            message: String::new(),
+            clean: !report.unreadable,
+            message: if report.unreadable {
+                report.advice.clone()
+            } else {
+                String::new()
+            },
             report,
         };
     }
@@ -584,17 +666,18 @@ mod tests {
         fs_flags: u32,
         fs_metackhash: u32,
         corrupt_sb_hash: bool,
-        corrupt_cg0_hash: bool,
+        corrupt_cg_idx: Option<usize>,
+        corrupt_cg_magic_idx: Option<usize>,
+        zero_time_cg_idx: Option<usize>,
     ) -> Vec<u8> {
         let fsize: usize = 4096;
         let cgsize: usize = 4096;
-        let cblkno: usize = 32; // byte offset 131072
+        let cblkno: usize = 32;
         let fpg: usize = 64;
-        let ncg: usize = 2;
+        let ncg: usize = 3;
         let total = (ncg * fpg) * fsize;
         let mut img = vec![0u8; total];
 
-        // Build superblock at offset 65536
         let sb = &mut img[65_536..65_536 + 4096];
         sb[12..16].copy_from_slice(&(cblkno as i32).to_le_bytes());
         sb[44..48].copy_from_slice(&(ncg as i32).to_le_bytes());
@@ -615,15 +698,24 @@ mod tests {
         }
         sb[1304..1308].copy_from_slice(&sb_hash.to_le_bytes());
 
-        // Build valid cylinder groups
         for cg in 0..ncg {
             let off = (cg * fpg + cblkno) * fsize;
             let cgb = &mut img[off..off + cgsize];
-            cgb[4..8].copy_from_slice(&CG_MAGIC.to_le_bytes());
+            let magic = if corrupt_cg_magic_idx == Some(cg) {
+                0xBAD0_BAD0
+            } else {
+                CG_MAGIC
+            };
+            cgb[4..8].copy_from_slice(&magic.to_le_bytes());
             cgb[12..16].copy_from_slice(&(cg as i32).to_le_bytes());
-            cgb[136..144].copy_from_slice(&1_765_000_000i64.to_le_bytes());
+            let ts: i64 = if zero_time_cg_idx == Some(cg) {
+                0
+            } else {
+                1_765_000_000
+            };
+            cgb[136..144].copy_from_slice(&ts.to_le_bytes());
             let mut cgh = calc_ufs2_cg_ckhash(cgb).unwrap();
-            if cg == 0 && corrupt_cg0_hash {
+            if corrupt_cg_idx == Some(cg) {
                 cgh ^= 0x1234_5678;
             }
             cgb[132..136].copy_from_slice(&cgh.to_le_bytes());
@@ -632,107 +724,259 @@ mod tests {
     }
 
     #[test]
-    fn test_crc32c_freebsd_standard_vector() {
-        // Standard Castagnoli CRC32C of "123456789" without final XOR = ~0xE3069283 = 0x1CF96D7C
+    fn test_crc32c_freebsd_table_matches_bitwise_reference() {
+        // Standard Castagnoli vector
         assert_eq!(crc32c_freebsd(b"123456789") ^ 0xFFFF_FFFF, 0xE306_9283);
+        assert_eq!(crc32c_freebsd(b""), 0xFFFF_FFFF);
+
+        // Compare table-driven CRC32C against bit-by-bit reference over 4096B pseudo-random buffer
+        let mut buf = vec![0u8; 4096];
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((i * 131 + 17) & 0xFF) as u8;
+        }
+        let mut bit_crc: u32 = 0xFFFF_FFFF;
+        for &b in &buf {
+            bit_crc ^= b as u32;
+            for _ in 0..8 {
+                bit_crc = if (bit_crc & 1) != 0 {
+                    (bit_crc >> 1) ^ 0x82F6_3B78
+                } else {
+                    bit_crc >> 1
+                };
+            }
+        }
+        assert_eq!(crc32c_freebsd(&buf), bit_crc);
+
+        // Streaming 3-slice zero-copy hash MUST equal copying and zeroing manually
+        let mut copy = buf.clone();
+        copy[1304..1308].fill(0);
+        assert_eq!(
+            calc_ufs2_sb_ckhash(&buf, 4096).unwrap(),
+            crc32c_freebsd(&copy)
+        );
+        let mut cg_copy = buf.clone();
+        cg_copy[132..136].fill(0);
+        assert_eq!(
+            calc_ufs2_cg_ckhash(&buf).unwrap(),
+            crc32c_freebsd(&cg_copy)
+        );
     }
 
     #[test]
-    fn test_ufs2_health_and_capability_negotiation() {
-        // 1. Clean Soft Updates + CK_SUPERBLOCK|CK_CYLGRP|CK_INODE (no FS_SUJ)
-        let img = build_synthetic_ufs2(
+    fn test_ufs2_fail_closed_and_malformed_inputs() {
+        // 1. Non-existent device MUST fail-closed (NEVER fail-open!)
+        let (safe_missing, msg_missing, rep_missing) =
+            evaluate_ufs2_rw_policy("/nonexistent/unimount_missing_dev_99999", true);
+        assert!(!safe_missing);
+        assert!(rep_missing.unreadable);
+        assert_eq!(rep_missing.status, "unreadable");
+        assert!(msg_missing.contains("could not open"));
+
+        // 2. Empty / truncated / random non-UFS2 file MUST fail-closed
+        let tmp_rand = std::env::temp_dir().join("unimount_test_not_ufs2.bin");
+        std::fs::write(&tmp_rand, vec![0xAAu8; 100_000]).unwrap();
+        let (safe_non, _, rep_non) =
+            evaluate_ufs2_rw_policy(&tmp_rand.to_string_lossy(), true);
+        assert!(!safe_non);
+        assert!(!rep_non.valid_ufs2);
+        let _ = std::fs::remove_file(&tmp_rand);
+
+        // 3. Adversarial superblock (negative ncg, huge ncg, zero fpg, tiny cgsize) MUST not panic/OOM
+        let mut adv = vec![0u8; 70_000];
+        adv[65_536 + 12..65_536 + 16].copy_from_slice(&(-99i32).to_le_bytes());
+        adv[65_536 + 44..65_536 + 48].copy_from_slice(&i32::MAX.to_le_bytes());
+        adv[65_536 + 52..65_536 + 56].copy_from_slice(&0i32.to_le_bytes());
+        adv[65_536 + 160..65_536 + 164].copy_from_slice(&12i32.to_le_bytes());
+        adv[65_536 + 1372..65_536 + 1376].copy_from_slice(&UFS2_MAGIC.to_le_bytes());
+        let rep_adv = inspect_ufs2_health_reader(&mut Cursor::new(&adv));
+        assert!(rep_adv.valid_ufs2);
+        assert_eq!(rep_adv.cgs_scanned, 0);
+    }
+
+    #[test]
+    fn test_ufs2_health_matrix_and_capability_negotiation() {
+        let tmp = std::env::temp_dir().join("unimount_test_matrix_ufs2.img");
+        let p = tmp.to_string_lossy().to_string();
+
+        // Case A: Clean Plain UFS2 (no SU, no CK) -> BOTH legacy & NG allow RW
+        let img_legacy_plain = build_synthetic_ufs2(1, 0, 0, 0, false, None, None, None);
+        std::fs::write(&tmp, &img_legacy_plain).unwrap();
+        assert!(evaluate_ufs2_rw_policy(&p, false).0);
+        assert!(evaluate_ufs2_rw_policy(&p, true).0);
+
+        // Case B: Clean Soft Updates + CK_SUPERBLOCK|CK_CYLGRP|CK_INODE (no FS_SUJ)
+        let img_su_ck = build_synthetic_ufs2(
             1,
             0,
             FS_DOSOFTDEP | FS_METACKHASH,
             CK_SUPERBLOCK | CK_CYLGRP | CK_INODE,
             false,
-            false,
+            None,
+            None,
+            None,
         );
-        let rep = inspect_ufs2_health_reader(&mut Cursor::new(&img));
-        assert!(rep.valid_ufs2);
-        assert!(rep.healthy);
-        assert!(rep.fs_ckhash_ok);
-        assert_eq!(rep.cgs_scanned, 2);
-        assert_eq!(rep.cg_hash_mismatch_count, 0);
+        std::fs::write(&tmp, &img_su_ck).unwrap();
+        let (safe_leg, msg_leg, _) = evaluate_ufs2_rw_policy(&p, false);
+        assert!(!safe_leg);
+        assert!(msg_leg.contains("legacy fuse-ufs"));
+        assert!(evaluate_ufs2_rw_policy(&p, true).0);
+        let post_ok = verify_ufs2_post_unmount(&p);
+        assert!(post_ok.checked && post_ok.clean);
 
-        // Write to temp file to test evaluate_ufs2_rw_policy for legacy vs fuse-ufs2-ng
-        let tmp = std::env::temp_dir().join("unimount_test_ufs2_su.img");
-        std::fs::write(&tmp, &img).unwrap();
-        let p = tmp.to_string_lossy().to_string();
-
-        // Legacy fuse-ufs MUST refuse RW
-        let (safe_legacy, msg_legacy, _) = evaluate_ufs2_rw_policy(&p, false);
-        assert!(!safe_legacy);
-        assert!(msg_legacy.contains("legacy fuse-ufs"));
-
-        // Hardened fuse-ufs2-ng MUST allow Safe RW on clean non-SU+J UFS2
-        let (safe_ng, _, _) = evaluate_ufs2_rw_policy(&p, true);
-        assert!(safe_ng);
-
-        // Post-unmount sentinel MUST pass
-        let post = verify_ufs2_post_unmount(&p);
-        assert!(post.checked && post.clean);
-        let _ = std::fs::remove_file(&tmp);
-
-        // 2. FS_SUJ MUST be blocked even for fuse-ufs2-ng
+        // Case C: FS_SUJ -> BOTH legacy & NG MUST refuse FUSE RW
         let img_suj = build_synthetic_ufs2(
             1,
             0,
             FS_DOSOFTDEP | FS_SUJ | FS_METACKHASH,
             CK_SUPERBLOCK | CK_CYLGRP | CK_INODE,
             false,
-            false,
+            None,
+            None,
+            None,
         );
-        let tmp_suj = std::env::temp_dir().join("unimount_test_ufs2_suj.img");
-        std::fs::write(&tmp_suj, &img_suj).unwrap();
-        let (safe_suj, msg_suj, _) =
-            evaluate_ufs2_rw_policy(&tmp_suj.to_string_lossy(), true);
-        assert!(!safe_suj);
-        assert!(msg_suj.contains("FS_SUJ"));
-        let _ = std::fs::remove_file(&tmp_suj);
+        std::fs::write(&tmp, &img_suj).unwrap();
+        assert!(!evaluate_ufs2_rw_policy(&p, false).0);
+        let (safe_suj_ng, msg_suj_ng, rep_suj) = evaluate_ufs2_rw_policy(&p, true);
+        assert!(!safe_suj_ng);
+        assert!(msg_suj_ng.contains("FS_SUJ"));
+        assert!(rep_suj.healthy && rep_suj.has_suj);
 
-        // 3. Corrupted CG0 ckhash MUST be detected & blocked even for fuse-ufs2-ng
-        let img_bad_cg = build_synthetic_ufs2(
+        // Case D: Unsupported future CK_INDIR or CK_DIR -> MUST refuse even NG
+        let img_ck_dir = build_synthetic_ufs2(
+            1,
+            0,
+            FS_METACKHASH,
+            CK_SUPERBLOCK | CK_CYLGRP | CK_INODE | CK_DIR,
+            false,
+            None,
+            None,
+            None,
+        );
+        std::fs::write(&tmp, &img_ck_dir).unwrap();
+        let (safe_dir, msg_dir, _) = evaluate_ufs2_rw_policy(&p, true);
+        assert!(!safe_dir);
+        assert!(msg_dir.contains("UNSUPPORTED_CK_FLAGS"));
+
+        // Case E: Dirty flags (fs_clean=0, fs_fmod=1, FS_UNCLEAN, FS_NEEDSFSCK)
+        for (clean, fmod, fl) in [
+            (0, 0, 0),
+            (1, 1, 0),
+            (1, 0, FS_UNCLEAN),
+            (1, 0, FS_NEEDSFSCK),
+        ] {
+            let img_dirty = build_synthetic_ufs2(clean, fmod, fl, 0, false, None, None, None);
+            std::fs::write(&tmp, &img_dirty).unwrap();
+            assert!(!evaluate_ufs2_rw_policy(&p, true).0);
+            let post_bad = verify_ufs2_post_unmount(&p);
+            assert!(post_bad.checked && !post_bad.clean);
+        }
+
+        // Case F: Corrupted CG2 ckhash & corrupted CG1 magic & zero-time CG0
+        let img_bad_cg2 = build_synthetic_ufs2(
             1,
             0,
             FS_DOSOFTDEP | FS_METACKHASH,
             CK_SUPERBLOCK | CK_CYLGRP | CK_INODE,
             false,
-            true,
+            Some(2),
+            Some(1),
+            Some(0),
         );
-        let rep_bad = inspect_ufs2_health_reader(&mut Cursor::new(&img_bad_cg));
+        let rep_bad = inspect_ufs2_health_reader(&mut Cursor::new(&img_bad_cg2));
         assert!(!rep_bad.healthy);
         assert_eq!(rep_bad.status, "corrupted");
-        assert_eq!(rep_bad.cg_hash_mismatch_count, 1);
-        assert_eq!(rep_bad.bad_cgs, vec![0]);
+        assert_eq!(rep_bad.cgs_scanned, 3);
+        assert_eq!(rep_bad.cg_hash_mismatch_count, 2);
+        assert_eq!(rep_bad.bad_cgs, vec![1, 2]);
+        assert_eq!(rep_bad.zero_time_cgs, vec![0]);
 
-        // 4. Corrupted SB ckhash MUST be detected
+        // Case G: Corrupted SB ckhash
         let img_bad_sb = build_synthetic_ufs2(
             1,
             0,
             FS_METACKHASH,
             CK_SUPERBLOCK | CK_CYLGRP | CK_INODE,
             true,
-            false,
+            None,
+            None,
+            None,
         );
         let rep_sb = inspect_ufs2_health_reader(&mut Cursor::new(&img_bad_sb));
         assert!(!rep_sb.healthy);
         assert!(!rep_sb.fs_ckhash_ok);
         assert_eq!(rep_sb.status, "corrupted");
+
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
-    fn test_sibling_os_root_detection() {
-        let base = std::env::temp_dir().join("unimount_test_sibling_os");
-        let _ = std::fs::remove_dir_all(&base);
-        let fbsd = base.join("freebsd");
-        std::fs::create_dir_all(fbsd.join("boot/kernel")).unwrap();
-        std::fs::write(fbsd.join("boot/kernel/kernel"), b"ELF").unwrap();
-        assert_eq!(detect_sibling_os_root(&fbsd.to_string_lossy()), Some("FreeBSD"));
+    fn test_detect_fuse_ufs_ng_capabilities_chunk_boundary() {
+        let tmp = std::env::temp_dir().join("unimount_test_sig_boundary.bin");
+        // Place signature STRADDLING the 65536-byte streaming chunk boundary!
+        let mut blob = vec![0x90u8; 131_072];
+        let pos = 65_536 - 10;
+        blob[pos..pos + FUSE_UFS2_NG_SIGNATURE.len()].copy_from_slice(FUSE_UFS2_NG_SIGNATURE);
+        std::fs::write(&tmp, &blob).unwrap();
+        assert!(detect_fuse_ufs_ng_capabilities(&tmp));
 
+        // Legacy binary without signature -> false
+        std::fs::write(&tmp, vec![0x90u8; 131_072]).unwrap();
+        assert!(!detect_fuse_ufs_ng_capabilities(&tmp));
+
+        // Missing file -> false
+        let _ = std::fs::remove_file(&tmp);
+        assert!(!detect_fuse_ufs_ng_capabilities(&tmp));
+    }
+
+    #[test]
+    fn test_sibling_os_root_detection_all_platforms() {
+        let base = std::env::temp_dir().join("unimount_test_sibling_os_all");
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. FreeBSD via /boot/kernel/kernel
+        let fbsd1 = base.join("freebsd_k");
+        std::fs::create_dir_all(fbsd1.join("boot/kernel")).unwrap();
+        std::fs::write(fbsd1.join("boot/kernel/kernel"), b"ELF").unwrap();
+        assert_eq!(detect_sibling_os_root(&fbsd1.to_string_lossy()), Some("FreeBSD"));
+
+        // 2. FreeBSD via /etc/rc.conf + /sbin/init
+        let fbsd2 = base.join("freebsd_rc");
+        std::fs::create_dir_all(fbsd2.join("etc")).unwrap();
+        std::fs::create_dir_all(fbsd2.join("sbin")).unwrap();
+        std::fs::write(fbsd2.join("etc/rc.conf"), b"hostname=\"test\"").unwrap();
+        std::fs::write(fbsd2.join("sbin/init"), b"ELF").unwrap();
+        assert_eq!(detect_sibling_os_root(&fbsd2.to_string_lossy()), Some("FreeBSD"));
+
+        // 3. Partial /etc/rc.conf WITHOUT /sbin/init -> NOT sibling OS root (backup folder!)
+        let fbsd_bak = base.join("freebsd_backup");
+        std::fs::create_dir_all(fbsd_bak.join("etc")).unwrap();
+        std::fs::write(fbsd_bak.join("etc/rc.conf"), b"backup").unwrap();
+        assert_eq!(detect_sibling_os_root(&fbsd_bak.to_string_lossy()), None);
+
+        // 4. Windows
+        let win = base.join("win");
+        std::fs::create_dir_all(win.join("Windows/System32")).unwrap();
+        assert_eq!(detect_sibling_os_root(&win.to_string_lossy()), Some("Windows"));
+
+        // 5. macOS
+        let mac = base.join("mac");
+        std::fs::create_dir_all(mac.join("System/Library/CoreServices")).unwrap();
+        std::fs::write(mac.join("System/Library/CoreServices/SystemVersion.plist"), b"plist").unwrap();
+        assert_eq!(detect_sibling_os_root(&mac.to_string_lossy()), Some("macOS"));
+
+        // 6. Linux
+        let lin = base.join("lin");
+        std::fs::create_dir_all(lin.join("etc")).unwrap();
+        std::fs::create_dir_all(lin.join("usr/lib/systemd")).unwrap();
+        std::fs::write(lin.join("etc/os-release"), b"ID=arch").unwrap();
+        std::fs::write(lin.join("usr/lib/systemd/systemd"), b"ELF").unwrap();
+        assert_eq!(detect_sibling_os_root(&lin.to_string_lossy()), Some("Linux"));
+
+        // 7. Plain data disk & non-existent path -> None
         let data = base.join("data_disk");
         std::fs::create_dir_all(&data).unwrap();
         assert_eq!(detect_sibling_os_root(&data.to_string_lossy()), None);
+        assert_eq!(detect_sibling_os_root(&base.join("missing").to_string_lossy()), None);
 
         let _ = std::fs::remove_dir_all(&base);
     }

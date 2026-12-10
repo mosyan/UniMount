@@ -712,132 +712,116 @@ int
 ufs_truncate(uufsd_t *ufs, struct ufs_vnode *vnode, int newsize)
 {
 	struct inode *inode = vnode2inode(vnode);
-	int new_fbn = lblkno(&ufs->d_fs, newsize);
-	int old_fbn = lblkno(&ufs->d_fs, inode->i_size);
+	struct fs *fs = &ufs->d_fs;
+	int blksize = fs->fs_bsize;
+	u_int64_t old_size = inode->i_size;
 	ufs2_daddr_t blkno;
 	int retval = 0;
-	blk_t i;
-	int blksize = ufs->d_fs.fs_bsize;
-	struct fs *fs = &ufs->d_fs;
-	int size;
-	int partial_truncate = 0;
-	char *buf = NULL;
-	blk_t filesize = inode->i_size;
-	int l0, l1 , l2 , l3;
+	int l0 = 0, l1 = 0, l2 = 0, l3 = 0;
 
-	l0 = l1 = l2 = l3 = 0;
+	if (newsize < 0 || (u_int64_t)newsize >= old_size || old_size == 0) {
+		return 0;
+	}
 
-	for (i = old_fbn ; (int)i >= new_fbn; i--) {
-		retval = ufs_bmap(ufs, vnode, i, &blkno);
+	int old_last = (int)((old_size - 1) / (u_int64_t)blksize);
+	int new_last = (newsize > 0) ? (int)(((u_int64_t)newsize - 1) / (u_int64_t)blksize) : -1;
+
+	/* 1. Completely free every block strictly beyond new_last */
+	for (int i = old_last; i > new_last; i--) {
+		retval = ufs_bmap(ufs, vnode, (blk_t)i, &blkno);
 		if (retval) {
 			return retval;
 		}
-		//if (old_fbn < NDADDR && (i == old_fbn || i == new_fbn)) {
-		if (old_fbn < NDADDR && i == old_fbn) {
-			if (new_fbn != old_fbn) {
-				/* We are completely getting rid of the last block
-				 * See how many fragments we need to free
-				 */
-				if (inode->i_size % blksize) {
-					size = fragroundup(fs, inode->i_size % blksize);
-				} else {
-					size = blksize;
-				}
-			} else {
-				/* We are truncating in the same block
-				 * check if we need to free anything or not
-				 */
-				int ofrags = numfrags(fs, fragroundup(fs, inode->i_size));
-				int nfrags = numfrags(fs, fragroundup(fs, newsize));
-				if (nfrags == ofrags ) {
-					return 0;
-				}
-				size = (ofrags - nfrags) * fs->fs_fsize;
-				partial_truncate = 1;
-			}
-		} else {
-			size = blksize;
+		int size = blksize;
+		if (i == old_last && i < NDADDR && (old_size % (u_int64_t)blksize) != 0) {
+			size = (int)fragroundup(fs, old_size % (u_int64_t)blksize);
 		}
-
-		if (partial_truncate && blkno && newsize) {
-			buf = malloc(blksize);
-			if (!buf) {
-				return -ENOMEM;
-			}
-			memset(buf, 0, blksize);
-			(void)blkread(ufs, fsbtodb(fs, blkno), buf, size);
-			memset(buf + (newsize % blksize), 0, inode->i_size - newsize);
-		}
-
 		if (blkno) {
 			ufs_block_free(ufs, vnode, blkno, size, inode->i_ino);
 			l0++;
-			if (partial_truncate && newsize) {
-				retval = ufs_block_alloc(ufs, inode, size, &blkno);
-				if (retval) {
-					free(buf);
-					return retval;
+			retval = ufs_set_block(ufs, inode, (blk_t)i, 0);
+			if (retval) {
+				return retval;
+			}
+		}
+	}
+
+	/* 2. If newsize > 0, shrink trailing fragments & zero tail inside surviving block new_last */
+	if (newsize > 0 && new_last >= 0) {
+		retval = ufs_bmap(ufs, vnode, (blk_t)new_last, &blkno);
+		if (retval) {
+			return retval;
+		}
+		if (blkno) {
+			int old_alloc = blksize;
+			if (new_last == old_last && new_last < NDADDR &&
+			    (old_size % (u_int64_t)blksize) != 0) {
+				old_alloc = (int)fragroundup(fs, old_size % (u_int64_t)blksize);
+			}
+			int keep_bytes = (int)((u_int64_t)newsize % (u_int64_t)blksize);
+			if (keep_bytes == 0) {
+				keep_bytes = blksize;
+			}
+			int new_alloc = blksize;
+			if (new_last < NDADDR && keep_bytes < blksize) {
+				new_alloc = (int)fragroundup(fs, keep_bytes);
+			}
+			if (new_alloc < old_alloc) {
+				/* Return trailing fragments in-place to cylinder group free map */
+				ufs2_daddr_t tail_bno = blkno + numfrags(fs, new_alloc);
+				ufs_block_free(ufs, vnode, tail_bno, old_alloc - new_alloc, inode->i_ino);
+			}
+			if (keep_bytes < new_alloc) {
+				char *buf = malloc((size_t)new_alloc);
+				if (!buf) {
+					return -ENOMEM;
 				}
-				retval = ufs_set_block(ufs, inode, i, blkno);
-				if (retval) {
-					free(buf);
-					return retval;
+				if (blkread(ufs, fsbtodb(fs, blkno), buf, (size_t)new_alloc) != -1) {
+					memset(buf + keep_bytes, 0, (size_t)(new_alloc - keep_bytes));
+					(void)blkwrite(ufs, fsbtodb(fs, blkno), buf, (size_t)new_alloc);
 				}
-				(void)blkwrite(ufs, fsbtodb(fs, blkno), buf, size);
 				free(buf);
-			} else {
-				retval = ufs_set_block(ufs, inode, i, 0);
-				if (retval)
-					return retval;
 			}
 		}
 	}
 
-	int nindir = ufs->d_fs.fs_nindir;
-	/* Fix the indirect block pointers.
-	 * This can be optimized with upper loop,
-	 * but keep it simple for now.
-	 */
-	for (i = old_fbn ; (int)i > new_fbn;) {
-		if (i >= NDADDR) {
-			if ((i - NDADDR) % nindir == 0) {
-				ufs_clear_indirect(ufs, inode, i);
+	/* 3. Free indirect pointer blocks strictly beyond new_last */
+	int nindir = fs->fs_nindir;
+	int i = old_last;
+	while (i > new_last && i >= NDADDR) {
+		if ((i - NDADDR) % nindir == 0) {
+			ufs_clear_indirect(ufs, inode, (blk_t)i);
+		}
+		if (i == NDADDR) {
+			if (inode->i_din2.di_ib[0]) {
+				ufs_block_free(ufs, vnode, inode->i_din2.di_ib[0], blksize, inode->i_ino);
+				l1++;
 			}
-			if (i ==  NDADDR) {
-				if (inode->i_din2.di_ib[0]) {
-					ufs_block_free(ufs, vnode, inode->i_din2.di_ib[0], blksize, inode->i_ino);
-					l1++;
-				}
-				inode->i_din2.di_ib[0] = 0;
-			} else if (i == nindir + NDADDR) {
-				if (inode->i_din2.di_ib[1]) {
-					ufs_block_free(ufs, vnode, inode->i_din2.di_ib[1], blksize, inode->i_ino);
-					l2++;
-				}
-				inode->i_din2.di_ib[1] = 0;
-			} else if (i == (nindir*nindir + nindir + NDADDR)) {
-				if (inode->i_din2.di_ib[2]) {
-					ufs_block_free(ufs, vnode, inode->i_din2.di_ib[2], blksize, inode->i_ino);
-					l3++;
-				}
-				inode->i_din2.di_ib[2] = 0;
+			inode->i_din2.di_ib[0] = 0;
+		} else if (i == nindir + NDADDR) {
+			if (inode->i_din2.di_ib[1]) {
+				ufs_block_free(ufs, vnode, inode->i_din2.di_ib[1], blksize, inode->i_ino);
+				l2++;
 			}
+			inode->i_din2.di_ib[1] = 0;
+		} else if (i == (nindir * nindir + nindir + NDADDR)) {
+			if (inode->i_din2.di_ib[2]) {
+				ufs_block_free(ufs, vnode, inode->i_din2.di_ib[2], blksize, inode->i_ino);
+				l3++;
+			}
+			inode->i_din2.di_ib[2] = 0;
+		}
 
-			if ((i - NDADDR) % nindir) {
-				i -= ((i - NDADDR) % nindir);
-			} else {
-				i -= nindir;
-			}
+		if ((i - NDADDR) % nindir) {
+			i -= ((i - NDADDR) % nindir);
 		} else {
-			/* Otherwise it would have been zeroed above */
-			break;
-		//	inode->i_din2.di_db[i] = 0;
-			//i--;
+			i -= nindir;
 		}
 	}
 
-	printf("inum %u (size = %u) : Freed %d L0s and %d L1_indirects %d L2_indirects %d L3_indirects\n",
-			(int)inode->i_ino, (int)filesize, l0, l1, l2, l3);
+	inode->i_size = (u_int64_t)newsize;
+	debugf("inum %u (old=%llu -> new=%d): Freed %d L0s, %d L1, %d L2, %d L3",
+	       (unsigned)inode->i_ino, (unsigned long long)old_size, newsize, l0, l1, l2, l3);
 	retval = ufs_write_inode(ufs, inode->i_ino, vnode);
 	return retval;
 }

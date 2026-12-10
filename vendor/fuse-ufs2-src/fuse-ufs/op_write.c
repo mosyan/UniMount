@@ -48,9 +48,13 @@ size_t do_write (ufs_file_t efile, const char *buf, size_t size, off_t offset)
 		return rt;
 	}
 
-	for (rt = 0, wr = 0, tmp = buf; size > 0 && rt == 0; size -= wr, tmp += wr) {
+	size_t total_written = 0;
+	for (rt = 0, wr = 0, tmp = buf; size > 0 && rt == 0; size -= wr, tmp += wr, total_written += wr) {
 		debugf("size: %u, written: %u", size, wr);
 		rt = ufs_file_write(efile, tmp, size, &wr);
+		if (rt == 0 && wr == 0) {
+			break;
+		}
 	}
 	if (rt) {
 		debugf("ufs_file_write(edile, tmp, size, &wr); failed");
@@ -64,7 +68,7 @@ size_t do_write (ufs_file_t efile, const char *buf, size_t size, off_t offset)
 	}
 
 	debugf("leave");
-	return wr;
+	return total_written;
 }
 
 int op_write (const char *path, const char *buf, size_t size, off_t offset, struct fuse_file_info *fi)

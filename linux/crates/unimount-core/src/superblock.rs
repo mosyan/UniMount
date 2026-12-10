@@ -448,4 +448,35 @@ mod tests {
         swap2[4086..4096].copy_from_slice(b"SWAPSPACE2");
         assert_eq!(inspect_superblock_reader(&mut Cursor::new(swap2)).unwrap().fs, "linux_swap");
     }
+
+    #[test]
+    fn test_ufs2_superblock_clean_dirty_and_corrupted_ckhash_states() {
+        let mut img = vec![0u8; 65_536 + 4096];
+        let sb = &mut img[65_536..65_536 + 4096];
+        sb[104..108].copy_from_slice(&4096i32.to_le_bytes()); // fs_sbsize
+        sb[208] = 0; // fs_fmod = 0
+        sb[209] = 1; // fs_clean = 1
+        sb[1308..1312].copy_from_slice(&crate::ufs2::CK_SUPERBLOCK.to_le_bytes());
+        sb[1312..1316].copy_from_slice(&crate::ufs2::FS_METACKHASH.to_le_bytes());
+        sb[1372..1376].copy_from_slice(&0x1954_0119u32.to_le_bytes());
+        let valid_hash = crate::ufs2::calc_ufs2_sb_ckhash(sb, 4096).unwrap();
+        sb[1304..1308].copy_from_slice(&valid_hash.to_le_bytes());
+
+        // 1. Valid CRC32C + clean -> "clean"
+        let info = inspect_superblock_reader(&mut Cursor::new(&img)).unwrap();
+        assert_eq!(info.fs, "ufs");
+        assert_eq!(info.state, "clean");
+
+        // 2. fs_fmod = 1 (with valid hash) -> "dirty"
+        let mut dirty_img = img.clone();
+        dirty_img[65_536 + 208] = 1;
+        let h2 = crate::ufs2::calc_ufs2_sb_ckhash(&dirty_img[65_536..65_536 + 4096], 4096).unwrap();
+        dirty_img[65_536 + 1304..65_536 + 1308].copy_from_slice(&h2.to_le_bytes());
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(&dirty_img)).unwrap().state, "dirty");
+
+        // 3. Flip 1 bit in fs_ckhash -> "corrupted"
+        let mut bad_img = img.clone();
+        bad_img[65_536 + 1304] ^= 0x01;
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(&bad_img)).unwrap().state, "corrupted");
+    }
 }

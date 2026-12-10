@@ -382,14 +382,15 @@ pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
     (true, false, String::new())
 }
 
-/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`.
-/// Uses Pre-Mount Capability Negotiation (`required_fs_features ⊆ driver_caps`) plus full
-/// Castagnoli CRC32C verification of `fs_ckhash` and all `cg_ckhash` headers.
-pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
+/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`,
+/// returning both the policy decision and the already-scanned `Ufs2HealthReport` (single-pass I/O).
+pub fn probe_ufs2_rw_safety_detailed(
+    device_node: &str,
+) -> (bool, String, crate::ufs2::Ufs2HealthReport) {
     let fuse_ufs_is_ng = find_binary("fuse-ufs")
         .map(|p| crate::ufs2::detect_fuse_ufs_ng_capabilities(Path::new(&p)))
         .unwrap_or(false);
-    let (safe, msg, _report) = crate::ufs2::evaluate_ufs2_rw_policy(device_node, fuse_ufs_is_ng);
+    let (safe, msg, report) = crate::ufs2::evaluate_ufs2_rw_policy(device_node, fuse_ufs_is_ng);
     if safe {
         (
             true,
@@ -399,10 +400,17 @@ pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
             } else {
                 "UFS2 superblock compatible with legacy R/W".to_string()
             },
+            report,
         )
     } else {
-        (false, msg)
+        (false, msg, report)
     }
+}
+
+/// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`.
+pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
+    let (safe, msg, _) = probe_ufs2_rw_safety_detailed(device_node);
+    (safe, msg)
 }
 
 /// Apply cross-OS Anti-Junk, Linux Indexer Guard (`.nomedia` / `.trackerignore`),
@@ -755,24 +763,24 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                 }
             }
         } else if part.filesystem == "ufs" {
-            let (safe_rw, reason) = probe_ufs2_rw_safety(&part.device_node);
+            let (safe_rw, reason, ufs_rep) = probe_ufs2_rw_safety_detailed(&part.device_node);
             if !safe_rw {
-                // Tier 2 Auto-Routing: if volume is clean/healthy with FS_SUJ and Micro-FreeBSD Bridge is ready,
-                // route transparently to native FreeBSD kernel R/W over single-partition passthrough!
-                if reason.contains("FS_SUJ") && crate::freebsd_bridge::probe_freebsd_bridge().ready {
-                    let ufs_rep = crate::ufs2::inspect_ufs2_health(&part.device_node);
-                    if ufs_rep.healthy && ufs_rep.has_suj {
-                        let _ = set_block_device_readonly(&part.device_node, false);
-                        let res = crate::freebsd_bridge::mount_ufs2_via_freebsd_bridge(
-                            &part.device_node,
-                            &part.target_mount_point,
-                            false,
-                        );
-                        if res["success"] == true {
-                            record_mount_sentinel(&part, &part.target_mount_point, "rw");
-                            invalidate_partition_cache();
-                            return res;
-                        }
+                // Tier 2 Auto-Routing (single-pass): if volume is clean/healthy with FS_SUJ and
+                // Micro-FreeBSD Bridge is ready, route transparently to native FreeBSD kernel R/W!
+                if ufs_rep.healthy
+                    && ufs_rep.has_suj
+                    && crate::freebsd_bridge::probe_freebsd_bridge().ready
+                {
+                    let _ = set_block_device_readonly(&part.device_node, false);
+                    let res = crate::freebsd_bridge::mount_ufs2_via_freebsd_bridge(
+                        &part.device_node,
+                        &part.target_mount_point,
+                        false,
+                    );
+                    if res["success"] == true {
+                        record_mount_sentinel(&part, &part.target_mount_point, "rw");
+                        invalidate_partition_cache();
+                        return res;
                     }
                 }
                 if safe_ro {
@@ -1935,5 +1943,53 @@ mod tests {
         assert!(opt.contains("u:1000:0:1"));
         assert!(opt.contains("g:0:1000:1"));
         assert!(opt.contains("g:1001:1001:64533"));
+    }
+
+    #[test]
+    fn test_cross_feature_crash_guard_and_sibling_os_hygiene_shield() {
+        // 1. Crash-Recovery Guard case-insensitive lifecycle
+        let uuid = "fbsd-test-uuid-9988";
+        clear_crash_guard_uuid(uuid);
+        assert!(!is_crash_guarded_uuid(uuid));
+        record_crash_guard_uuid(uuid);
+        assert!(is_crash_guarded_uuid("FBSD-TEST-UUID-9988"));
+        assert!(is_crash_guarded_uuid("  fbsd-test-uuid-9988  "));
+        clear_crash_guard_uuid("FBSD-TEST-UUID-9988");
+        assert!(!is_crash_guarded_uuid(uuid));
+
+        // 2. Sibling OS-Root Shield MUST block ALL hygiene clutter writes on FreeBSD root!
+        let base = std::env::temp_dir().join("unimount_test_hygiene_shield");
+        let _ = fs::remove_dir_all(&base);
+        let fbsd_root = base.join("freebsd_root");
+        fs::create_dir_all(fbsd_root.join("boot/kernel")).unwrap();
+        fs::write(fbsd_root.join("boot/kernel/kernel"), b"ELF").unwrap();
+
+        let mut rule = PartitionRule::default_for("FBSD-ROOT", "ufs");
+        rule.anti_macos_junk = true;
+        rule.disable_spotlight = true;
+        rule.custom_icon = "freebsd".to_string();
+        rule.write_blocker = false;
+
+        apply_post_mount_hygiene(&fbsd_root.to_string_lossy(), &rule, true);
+        assert!(!fbsd_root.join(".nomedia").exists(), "MUST NOT write .nomedia on FreeBSD root");
+        assert!(!fbsd_root.join(".trackerignore").exists(), "MUST NOT write .trackerignore on FreeBSD root");
+        assert!(!fbsd_root.join(".directory").exists(), "MUST NOT write .directory on FreeBSD root");
+
+        // 3. On a plain data volume (not a sibling OS root), hygiene markers SHOULD work normally
+        let data_vol = base.join("plain_data");
+        fs::create_dir_all(&data_vol).unwrap();
+        apply_post_mount_hygiene(&data_vol.to_string_lossy(), &rule, true);
+        assert!(data_vol.join(".nomedia").exists());
+        assert!(data_vol.join(".trackerignore").exists());
+        assert!(data_vol.join(".directory").exists());
+
+        // 4. With write_blocker=true, even plain data volume MUST receive 0 writes
+        let wb_vol = base.join("wb_data");
+        fs::create_dir_all(&wb_vol).unwrap();
+        rule.write_blocker = true;
+        apply_post_mount_hygiene(&wb_vol.to_string_lossy(), &rule, true);
+        assert!(!wb_vol.join(".nomedia").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
