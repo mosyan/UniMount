@@ -281,27 +281,34 @@ To build macOS `.app`, `.pkg`, and `.dmg` from source:
 
 UniMount stands on the shoulders of extraordinary open-source filesystem, virtualization, and forensics projects. We deeply respect the authors and maintainers of every upstream tool integrated or orchestrated by UniMount.
 
-> **License Separation Notice:** UniMount's own source code (Rust crates, UI, CLI, Ruby daemon, scripts, and documentation) is licensed under the **MIT License**. Third-party drivers and utilities retain their respective upstream licenses and are executed strictly as **separate CLI subprocess binaries** (never statically linked into UniMount's MIT-licensed binaries).
+> **License Separation Notice:** UniMount's own source code (Rust crates, UI, CLI, Ruby daemon, scripts, and documentation) is licensed under the **MIT License**. Third-party filesystem drivers and CLI utilities retain their respective upstream licenses and are executed strictly as **separate CLI subprocess binaries** (never statically linked into UniMount's MIT-licensed binaries).
 
-### 1. Vendored Third-Party Sources & Drivers (`vendor/`)
+### 1. Core Compiled-In Frameworks (Permissive MIT / Apache-2.0)
+
+| Project | Upstream Repository | License | Role |
+| :--- | :--- | :--- | :--- |
+| **Tauri v2** | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) | Apache-2.0 / MIT | Compiled-in native desktop UI framework for Linux, macOS Rust v2.0, and Windows Native GUI apps |
+
+### 2. Vendored Third-Party Sources & Binaries (`vendor/` — Bundled in macOS `.app`/`.pkg`/`.dmg`)
+
+`scripts/build-app.sh` packages `vendor/` (including prebuilt macOS helpers in `vendor/bin/{fuse-ufs,fuse-ufs.probe,ntfs-3g}` while explicitly stripping `macfuse.dmg`) into the standalone macOS `.app`/`.pkg`/`.dmg`. Linux and Windows releases do **not** bundle these binaries and instead use native kernel drivers or OS package managers.
 
 | Project | Path in Repo | Upstream Repository | License | Role in UniMount |
 | :--- | :--- | :--- | :--- | :--- |
-| **fuse-ufs2** (+ FreeBSD `libufs`) | `vendor/fuse-ufs2-src` | [mkatiyar/fuse-ufs2](https://github.com/mkatiyar/fuse-ufs2) · [freebsd/freebsd-src](https://github.com/freebsd/freebsd-src) | GPL-2.0 / BSD-2-Clause | Tier 1 FreeBSD UFS2 FUSE driver, hardened by UniMount (`fuse-ufs2-ng`) for FreeBSD 12–15 CRC32C check-hashes & integrity — fixes contributed upstream ([Issue #6](https://github.com/mkatiyar/fuse-ufs2/issues/6), [PR #7](https://github.com/mkatiyar/fuse-ufs2/pull/7)) |
-| **NTFS-3G** (`ntfs-3g-mac`) | `vendor/ntfs-3g-mac` | [tuxera/ntfs-3g](https://github.com/tuxera/ntfs-3g) · [gromgit/homebrew-fuse](https://github.com/gromgit/homebrew-fuse) | GPL-2.0 | NTFS Read-Write driver & dirty/hibernation probe (`ntfs-3g.probe`, `ntfsfix`) on macOS |
+| **fuse-ufs2** (+ FreeBSD `libufs`) | `vendor/fuse-ufs2-src` (+ `vendor/bin/fuse-ufs`) | [mkatiyar/fuse-ufs2](https://github.com/mkatiyar/fuse-ufs2) · [freebsd/freebsd-src](https://github.com/freebsd/freebsd-src) | GPL-2.0 / BSD-2-Clause | Tier 1 FreeBSD UFS2 FUSE driver, hardened by UniMount (`fuse-ufs2-ng`) for FreeBSD 12–15 CRC32C check-hashes & integrity — fixes contributed upstream ([Issue #6](https://github.com/mkatiyar/fuse-ufs2/issues/6), [PR #7](https://github.com/mkatiyar/fuse-ufs2/pull/7)) |
+| **NTFS-3G** (`ntfs-3g-mac`) | `vendor/ntfs-3g-mac` (+ `vendor/bin/ntfs-3g`) | [tuxera/ntfs-3g](https://github.com/tuxera/ntfs-3g) · [gromgit/homebrew-fuse](https://github.com/gromgit/homebrew-fuse) | GPL-2.0 | NTFS Read-Write driver & dirty/hibernation probe (`ntfs-3g.probe`, `ntfsfix`) on macOS |
 | **e2fsprogs** (`fuse2fs`, `e2fsck`) | `vendor/e2fsprogs` | [tytso/e2fsprogs](https://github.com/tytso/e2fsprogs) | GPL-2.0 / LGPL-2.1 | EXT2/EXT3/EXT4 Read-Write FUSE driver (`fuse2fs`) & consistency checker (`e2fsck`) |
 | **ext4fuse** | `vendor/ext4fuse-mac` | [gerard/ext4fuse](https://github.com/gerard/ext4fuse) | GPL-2.0 | Lightweight Read-Only EXT4 FUSE fallback driver on macOS |
 | **ext2fuse** | `vendor/ext2fuse-mac` | [ext2fuse](https://sourceforge.net/projects/ext2fuse/) | GPL-2.0 | Legacy EXT2/EXT3 FUSE compatibility driver on macOS |
 | **GNU gettext** | `vendor/gettext` | [GNU gettext](https://www.gnu.org/software/gettext/) | GPL-3.0 / LGPL-2.1 | Localization runtime dependency for vendored C filesystem utilities |
 
-### 2. External Optional Runtime Engines & Ecosystem Projects (Not Bundled)
+### 3. External Optional Runtime Engines (Not Bundled — 1-Click Install in UI)
 
-The following projects are **not redistributed** inside UniMount; UniMount detects and invokes them automatically when installed by the user:
+The following tools are **never bundled or redistributed** inside UniMount's repository or installers (`.app`/`.pkg`/`.dmg`/`.msi`/Linux packages). UniMount detects them automatically when present and provides built-in **1-Click Install buttons** inside the **Engines & Drivers** tab (delegating safely to Homebrew, `apt`/`pacman`/`dnf`/`zypper`, `winget`, or `scripts/build-freebsd-bridge.sh`):
 
 | Project | Upstream Repository | License | Role |
 | :--- | :--- | :--- | :--- |
 | **FreeBSD Project** | [freebsd/freebsd-src](https://github.com/freebsd/freebsd-src) | BSD-2-Clause | Official FreeBSD 15.1 VM image for Tier 2 `Micro-FreeBSD Bridge` (native `SU+J` R/W) & UFS2 CRC32C specification |
-| **Tauri v2** | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) | Apache-2.0 / MIT | Native cross-platform desktop UI shell (Linux, macOS, Windows) |
 | **FUSE-T** | [macos-fuse-t/fuse-t](https://github.com/macos-fuse-t/fuse-t) | Apache-2.0 | Kext-less FUSE backend over loopback NFSv4 for Apple Silicon & Intel macOS |
 | **macFUSE** *(optional)* | [macfuse/macfuse](https://github.com/macfuse/macfuse) | Proprietary / BSD | Optional user-installed local VFS FUSE backend on macOS (never bundled) |
 | **WinFsp** | [winfsp/winfsp](https://github.com/winfsp/winfsp) | GPL-3.0 (FLOSS Exception) | User-mode filesystem proxy on Windows Native |

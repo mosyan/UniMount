@@ -2069,6 +2069,41 @@ module UniMount
       else
         { success: elev[:success], message: elev[:success] ? 'OpenZFS Monterey berhasil dipasang!' : elev[:error] }
       end
+    when 'install_engine'
+      eng_id = (payload['engine'] || '').to_s.strip
+      if eng_id == 'zfs'
+        zfs_script = File.join(PROJECT_ROOT, 'scripts', 'install-openzfs.sh')
+        out, err, st = Open3.capture3('/bin/zsh', zfs_script)
+        return { success: st.success?, message: st.success? ? 'OpenZFS installed!' : (err + out).strip }
+      elsif eng_id == 'freebsd_bridge'
+        fb_script = File.join(PROJECT_ROOT, 'scripts', 'build-freebsd-bridge.sh')
+        return { success: false, message: 'build-freebsd-bridge.sh not found.' } unless File.file?(fb_script)
+
+        out, err, st = Open3.capture3('/usr/bin/env', 'bash', fb_script)
+        return { success: st.success?, message: st.success? ? 'Tier 2 Micro-FreeBSD Bridge ready!' : (err + out).strip }
+      elsif eng_id == 'fuse_ufs_ng'
+        src_dir = File.join(VENDOR_DIR, 'fuse-ufs2-src')
+        return { success: false, message: 'vendor/fuse-ufs2-src not found.' } unless Dir.exist?(src_dir)
+
+        out, err, st = Open3.capture3('/bin/sh', '-c', 'cd "$1" && ./configure && make', '--', src_dir)
+        return { success: st.success?, message: st.success? ? 'Hardened fuse-ufs2-ng rebuilt successfully!' : (err + out).strip }
+      end
+
+      brew_args = case eng_id
+                  when 'fuse_t' then ['install', '--cask', 'macos-fuse-t/homebrew-cask/fuse-t']
+                  when 'ntfs' then ['install', 'gromgit/fuse/ntfs-3g-mac']
+                  when 'crypto' then ['install', 'dislocker', 'qemu']
+                  when 'qemu' then ['install', 'qemu']
+                  when 'forensics' then ['install', 'ddrescue', 'smartmontools']
+                  else nil
+                  end
+      return { success: false, message: "Engine tidak dikenal/tidak diizinkan: #{eng_id}" } unless brew_args
+
+      brew = find_bin(['brew'])
+      return { success: false, message: "Homebrew tidak ditemukan. Install Homebrew lalu jalankan: brew #{brew_args.join(' ')}" } unless brew
+
+      out, err, st = Open3.capture3(brew, *brew_args)
+      { success: st.success?, output: (out + err).strip, message: st.success? ? "SUKSES: Engine '#{eng_id}' terinstall via Homebrew!" : (err + out).strip }
     else
       { success: false, message: "Action tidak dikenal: #{action}" }
     end

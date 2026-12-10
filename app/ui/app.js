@@ -1166,7 +1166,7 @@ function renderEngines(data) {
       badge: eng.ext4_engine && eng.ext4_engine.installed ? (currentLang === 'id' ? 'Siap' : 'Ready') : 'Optional',
       binary: eng.ext4_engine && eng.ext4_engine.binary ? eng.ext4_engine.binary : 'Not Installed',
       desc: eng.ext4_engine ? eng.ext4_engine.description : '',
-      actionBtn: ''
+      actionBtn: (eng.ext4_engine && eng.ext4_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? '1-Click Install EXT4 Drivers' : '1-Click Install EXT4 Drivers'}</button>`
     },
     {
       title: '4. WinBtrfs & FreeBSD UFS2 Engine',
@@ -1179,7 +1179,7 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'WinBtrfs signed kernel driver untuk Btrfs R/W native di File Explorer, serta WinFsp fuse-ufs untuk FreeBSD UFS2.'
         : 'WinBtrfs signed kernel driver for native Btrfs R/W in File Explorer, plus WinFsp fuse-ufs for FreeBSD UFS2.',
-      actionBtn: ''
+      actionBtn: (eng.btrfs_engine && eng.btrfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? '1-Click Install WinBtrfs / Optional Drivers' : '1-Click Install WinBtrfs / Optional Drivers'}</button>`
     },
     {
       title: '5. OpenZFS on Windows Pool Engine (ZFS)',
@@ -1187,7 +1187,7 @@ function renderEngines(data) {
       badge: eng.zfs_engine && eng.zfs_engine.installed ? 'zpool Ready' : 'Optional',
       binary: eng.zfs_engine && eng.zfs_engine.binary ? eng.zfs_engine.binary : 'Not Installed',
       desc: eng.zfs_engine ? eng.zfs_engine.description : 'Native OpenZFS on Windows kernel driver.',
-      actionBtn: ''
+      actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? '1-Click Install OpenZFS' : '1-Click Install OpenZFS'}</button>`
     },
     {
       title: '6. Crypto & QEMU WHPX Bridge (BitLocker / LUKS2 / VeraCrypt)',
@@ -1226,7 +1226,7 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'Menggunakan driver kernel ntfs3 dengan fallback ntfs-3g otomatis, proteksi Windows Fast Startup (ntfs-3g.probe), dan repair aman ntfsfix.'
         : 'Uses kernel ntfs3 with automatic ntfs-3g fallback, Windows Fast Startup hibernation probing (ntfs-3g.probe), and safe ntfsfix repair.',
-      actionBtn: ''
+      actionBtn: (eng.ntfs_engine && eng.ntfs_engine.binary) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('ntfs', 'NTFS-3G &amp; exFAT')">${currentLang === 'id' ? '1-Click Install ntfs-3g &amp; exfatprogs' : '1-Click Install ntfs-3g &amp; exfatprogs'}</button>`
     },
     {
       title: '3. Apple APFS & HFS+/HFSX Engine',
@@ -1239,12 +1239,13 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'Mount drive macOS APFS (via apfs-fuse / linux-apfs-rw, termasuk FileVault) dan HFS+/HFSX native kernel hfsplus + fsck.hfsplus.'
         : 'Mount macOS APFS drives (via apfs-fuse / linux-apfs-rw, including FileVault) and HFS+/HFSX via native kernel hfsplus + fsck.hfsplus.',
-      actionBtn: (eng.apfs_engine && eng.apfs_engine.rw_capable)
-        ? ''
-        : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('apfs')">APFS R/W Bridge Guide (linux-apfs-rw)</button>`
+      actionBtn: [
+        (eng.hfs_engine && eng.hfs_engine.binary) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('apfs', 'HFS+ Tools')">${currentLang === 'id' ? '1-Click Install hfsprogs' : '1-Click Install hfsprogs'}</button>`,
+        (eng.apfs_engine && eng.apfs_engine.rw_capable) ? '' : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('apfs')">APFS R/W Guide</button>`
+      ].filter(Boolean).join(' ')
     },
     {
-      title: '4. FreeBSD UFS2, Haiku BeFS & OpenZFS Engine',
+      title: '4. FreeBSD UFS2 (Dual-Tier Safe-RW), Haiku BeFS & OpenZFS',
       ok: Boolean((eng.ufs_engine && eng.ufs_engine.installed) || (eng.zfs_engine && eng.zfs_engine.installed)),
       badge: (eng.zfs_engine && eng.zfs_engine.installed) ? 'UFS2 + ZFS Ready' : ((eng.ufs_engine && eng.ufs_engine.installed) ? 'UFS2 / BeFS Ready' : 'Optional'),
       binary: [
@@ -1253,11 +1254,13 @@ function renderEngines(data) {
         eng.zfs_engine?.binary ? `ZFS: ${eng.zfs_engine.binary}` : 'ZFS: optional'
       ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Dukungan native kernel untuk FreeBSD UFS2, Haiku BeFS, serta OpenZFS on Linux (zpool import/export) dengan fuse-ufs opsional untuk UFS R/W.'
-        : 'Native Linux kernel support for FreeBSD UFS2, Haiku BeFS, and OpenZFS on Linux (zpool import/export) with optional fuse-ufs for UFS R/W.',
-      actionBtn: (eng.ufs_engine && eng.ufs_engine.rw_capable)
-        ? ''
-        : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('ufs')">FreeBSD UFS2 R/W Bridge (fuse-ufs)</button>`
+        ? 'Proteksi CRC32C FreeBSD 12-15 penuh: Tier 1 fuse-ufs2-ng (non-SU+J R/W), Tier 2 Micro-FreeBSD Bridge (SU+J native R/W), Haiku BeFS, dan OpenZFS.'
+        : 'Full FreeBSD 12-15 CRC32C protection: Tier 1 fuse-ufs2-ng (non-SU+J R/W), Tier 2 Micro-FreeBSD Bridge (native SU+J R/W), Haiku BeFS, and OpenZFS.',
+      actionBtn: [
+        `<button class="btn btn-primary btn-sm" onclick="installEngine('freebsd_bridge', 'Micro-FreeBSD Bridge (SU+J R/W)')">${currentLang === 'id' ? '1-Click Setup Micro-FreeBSD Bridge' : '1-Click Setup Micro-FreeBSD Bridge'}</button>`,
+        (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('zfs', 'OpenZFS')">${currentLang === 'id' ? '1-Click Install OpenZFS' : '1-Click Install OpenZFS'}</button>`,
+        (eng.ufs_engine && eng.ufs_engine.rw_capable) ? '' : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('ufs')">UFS2 Guide</button>`
+      ].filter(Boolean).join(' ')
     },
     {
       title: '5. Unified Crypto Engine (LUKS2 / BitLocker / VeraCrypt)',
@@ -1271,7 +1274,9 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'Dekripsi langsung di kernel Linux via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) melalui stdin pipe tanpa kebocoran argv.'
         : 'Direct Linux kernel decryption via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) using stdin pipes with zero argv exposure.',
-      actionBtn: ''
+      actionBtn: (eng.crypto_engine && eng.crypto_engine.cryptsetup_binary && eng.crypto_engine.dislocker_binary)
+        ? ''
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('crypto', 'cryptsetup &amp; Dislocker')">${currentLang === 'id' ? '1-Click Install cryptsetup &amp; dislocker' : '1-Click Install cryptsetup &amp; dislocker'}</button>`
     },
     {
       title: '6. Zero-Copy Virtual Disks & CoW Overlay (losetup / qemu-nbd / KVM)',
@@ -1287,16 +1292,18 @@ function renderEngines(data) {
         : 'Mount multi-partition .img/.iso via losetup --partscan and .qcow2/.vmdk/.vdi/.vhdx directly via qemu-nbd + native CoW Overlay without raw conversion.',
       actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed)
         ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU-NBD Terinstall' : 'QEMU-NBD Installed'}</button>`
-        : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? 'Install Optional Tools (qemu-utils/forensic)' : 'Install Optional Tools (qemu-utils/forensic)'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('qemu', 'QEMU, ddrescue &amp; smartmontools')">${currentLang === 'id' ? '1-Click Install QEMU / Forensics' : '1-Click Install QEMU / Forensics'}</button>`
     }
   ] : [
     {
-      title: '1. macFUSE Kernel Layer (v5.5.0)',
-      ok: Boolean(eng.macfuse && eng.macfuse.installed && !eng.macfuse.needs_reboot),
-      badge: eng.macfuse && eng.macfuse.installed ? (currentLang === 'id' ? 'Aktif' : 'Active') : 'vendor/macfuse.dmg',
-      binary: eng.macfuse && eng.macfuse.path ? eng.macfuse.path : '/Library/Filesystems/macfuse.fs',
-      desc: eng.macfuse ? eng.macfuse.description : '',
-      actionBtn: (eng.macfuse && eng.macfuse.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
+      title: '1. FUSE Backend Layer (FUSE-T Kext-less / macFUSE)',
+      ok: Boolean((eng.fuse_t && eng.fuse_t.available) || (eng.macfuse && eng.macfuse.installed && !eng.macfuse.needs_reboot)),
+      badge: (eng.fuse_t && eng.fuse_t.available) ? 'FUSE-T Active' : (eng.macfuse && eng.macfuse.installed ? (currentLang === 'id' ? 'macFUSE Aktif' : 'macFUSE Active') : 'Not Installed'),
+      binary: eng.macfuse && eng.macfuse.path ? eng.macfuse.path : '/Library/Filesystems/macfuse.fs | FUSE-T',
+      desc: eng.macfuse ? eng.macfuse.description : 'Install kext-less FUSE-T (recommended for Apple Silicon) or optional macFUSE.',
+      actionBtn: ((eng.fuse_t && eng.fuse_t.available) || (eng.macfuse && eng.macfuse.installed))
+        ? ''
+        : `<button class="btn btn-primary btn-sm" onclick="installEngine('fuse_t', 'FUSE-T (Kext-less)')">${currentLang === 'id' ? '1-Click Install FUSE-T (Kext-less)' : '1-Click Install FUSE-T (Kext-less)'}</button> <button class="btn btn-secondary btn-sm" onclick="runOneClickSetup()">${t('engine_macfuse_btn')}</button>`
     },
     {
       title: '2. Direct NTFS Engine (ntfs-3g + ntfsprogs)',
@@ -1306,7 +1313,7 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'Deteksi otomatis Windows Fast Startup (ntfs-3g.probe) & pemulihan journal (ntfsfix). Teruji Read-Write pada partisi Windows.'
         : 'Auto-detects Windows Fast Startup (ntfs-3g.probe) & journal recovery (ntfsfix). Verified Read-Write mount on Windows partitions.',
-      actionBtn: ''
+      actionBtn: (eng.ntfs_engine && eng.ntfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('ntfs', 'NTFS-3G (Homebrew)')">${currentLang === 'id' ? '1-Click Install ntfs-3g' : '1-Click Install ntfs-3g'}</button>`
     },
     {
       title: '3. Direct EXT2/3/4 Engine (e2fsprogs + fuse2fs)',
@@ -1317,14 +1324,14 @@ function renderEngines(data) {
       actionBtn: (eng.ext4_engine && eng.ext4_engine.fuse2fs_binary) ? '' : `<button class="btn btn-success btn-sm" onclick="compileFuse2fs()">${t('engine_fuse2fs_btn')}</button>`
     },
     {
-      title: '4. Native FreeBSD UFS2 Engine (fuse-ufs)',
+      title: '4. FreeBSD UFS2 Dual-Tier Safe-RW (fuse-ufs2-ng + Micro-FreeBSD Bridge)',
       ok: Boolean(eng.ufs_engine && eng.ufs_engine.installed),
-      badge: eng.ufs_engine && eng.ufs_engine.installed ? (currentLang === 'id' ? 'Full R/W Teruji' : 'Full R/W Verified') : 'Missing',
+      badge: eng.ufs_engine && eng.ufs_engine.installed ? (currentLang === 'id' ? 'CRC32C Guard Aktif' : 'CRC32C Guard Active') : 'Missing',
       binary: eng.ufs_engine && eng.ufs_engine.binary ? eng.ufs_engine.binary : '-',
       desc: currentLang === 'id'
-        ? 'Porting native macOS untuk fuse-ufs (FreeBSD UFS1/UFS2) dengan Read-Write penuh, Finder Desktop presence, dan probe superblock.'
-        : 'Native custom macOS port of fuse-ufs (FreeBSD UFS1/UFS2) with full Read-Write, Finder Desktop visibility, and superblock probing.',
-      actionBtn: ''
+        ? 'Hardened fuse-ufs2-ng (CRC32C FreeBSD 12-15 untuk non-SU+J R/W) + Tier 2 Micro-FreeBSD Bridge (native SU+J R/W) dengan Sibling OS-Root Shield.'
+        : 'Hardened fuse-ufs2-ng (FreeBSD 12-15 CRC32C for non-SU+J R/W) + Tier 2 Micro-FreeBSD Bridge (native SU+J R/W) with Sibling OS-Root Shield.',
+      actionBtn: `<button class="btn btn-primary btn-sm" onclick="installEngine('freebsd_bridge', 'Micro-FreeBSD Bridge (SU+J R/W)')">${currentLang === 'id' ? '1-Click Setup Micro-FreeBSD Bridge' : '1-Click Setup Micro-FreeBSD Bridge'}</button> <button class="btn btn-secondary btn-sm" onclick="installEngine('fuse_ufs_ng', 'Rebuild fuse-ufs2-ng')">${currentLang === 'id' ? 'Rebuild fuse-ufs2-ng' : 'Rebuild fuse-ufs2-ng'}</button>`
     },
     {
       title: '5. OpenZFS Kernel Pool Engine (ZFS)',
@@ -1337,7 +1344,7 @@ function renderEngines(data) {
       actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installOpenZFS()">${t('engine_zfs_btn')}</button>`
     },
     {
-      title: '6. Crypto & HVF Bridge (BitLocker / LUKS2 / VeraCrypt)',
+      title: '6. Crypto & HVF Bridge (BitLocker / LUKS2 / VeraCrypt / QEMU)',
       ok: Boolean(eng.hvf_bridge_engine && (eng.hvf_bridge_engine.installed || eng.hvf_bridge_engine.dislocker_binary || eng.hvf_bridge_engine.veracrypt_binary)),
       badge: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.installed) ? 'HVF VM Ready' : ((eng.hvf_bridge_engine && eng.hvf_bridge_engine.hv_hardware_ready) ? 'HVF Hardware Ready' : 'Optional'),
       binary: [
@@ -1348,7 +1355,9 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'Unlock & mount Windows BitLocker (dislocker / HVF), Linux LUKS/LUKS2 (cryptsetup di Micro-Linux HVF), dan container VeraCrypt (.hc/.tc).'
         : 'Unlock & mount Windows BitLocker (dislocker / HVF), Linux LUKS/LUKS2 (cryptsetup in Micro-Linux HVF), and VeraCrypt (.hc/.tc) containers.',
-      actionBtn: ''
+      actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.dislocker_binary && eng.hvf_bridge_engine.qemu_binary)
+        ? ''
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('crypto', 'QEMU &amp; Dislocker (Homebrew)')">${currentLang === 'id' ? '1-Click Install QEMU &amp; Dislocker' : '1-Click Install QEMU &amp; Dislocker'}</button>`
     }
   ];
 
@@ -1661,6 +1670,25 @@ async function installOpenZFS() {
   const res = await callApi('install_openzfs');
   openModal('OpenZFS Installation', res.success ? 'SUCCESS' : 'INFO', res.success ? 'ok' : 'warn', `<div class="modal-pre">${escapeHtml(res.message || 'Done.')}</div>`);
   await refreshStatus();
+}
+
+async function installEngine(engineId, label) {
+  const title = label || engineId;
+  showToast(
+    currentLang === 'id'
+      ? `Memasang ${title} via package manager resmi...`
+      : `Installing ${title} via official package manager...`,
+    10000
+  );
+  const res = await callApi('install_engine', { engine: engineId });
+  const detail = (res && (res.output || res.message)) || 'Done.';
+  openModal(
+    `${title} — 1-Click Installer`,
+    res && res.success ? 'SUCCESS' : 'INFO',
+    res && res.success ? 'ok' : 'warn',
+    `<div class="modal-pre">${escapeHtml(detail)}</div>`
+  );
+  await refreshStatus(true);
 }
 
 // Theme Switcher (Default: Dark — Obsidian)

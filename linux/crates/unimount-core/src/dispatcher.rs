@@ -492,6 +492,7 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             }
         }
         "install_system" | "install_drivers" => handle_install_system(payload),
+        "install_engine" => handle_install_engine(payload),
         other => json!({
             "success": false,
             "message": format!("Unknown action '{}'", other)
@@ -818,5 +819,166 @@ fn handle_install_system(payload: &Value) -> Value {
             })
         }
         Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}
+
+/// Strictly allowlisted package-manager mapping for 1-Click External Engine installation on Linux.
+/// Zero shell interpolation: every command and package name is statically compiled.
+pub fn resolve_linux_engine_packages(engine: &str, pm: &str) -> Option<Vec<&'static str>> {
+    match (engine, pm) {
+        ("ntfs", "apt-get") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs"]),
+        ("ntfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "ntfs-3g", "exfatprogs"]),
+        ("ntfs", "dnf") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs"]),
+        ("ntfs", "zypper") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs"]),
+
+        ("apfs", "apt-get") => Some(vec!["install", "-y", "hfsprogs"]),
+        ("apfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "hfsprogs"]),
+        ("apfs", "dnf") => Some(vec!["install", "-y", "hfsplus-tools"]),
+        ("apfs", "zypper") => Some(vec!["install", "-y", "hfsutils"]),
+
+        ("zfs", "apt-get") => Some(vec!["install", "-y", "zfsutils-linux"]),
+        ("zfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "zfs-utils"]),
+        ("zfs", "dnf") => Some(vec!["install", "-y", "zfs"]),
+        ("zfs", "zypper") => Some(vec!["install", "-y", "zfs"]),
+
+        ("crypto", "apt-get") => Some(vec!["install", "-y", "cryptsetup", "dislocker"]),
+        ("crypto", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "cryptsetup", "dislocker"]),
+        ("crypto", "dnf") => Some(vec!["install", "-y", "cryptsetup", "dislocker"]),
+        ("crypto", "zypper") => Some(vec!["install", "-y", "cryptsetup", "dislocker"]),
+
+        ("qemu", "apt-get") => Some(vec!["install", "-y", "qemu-utils", "qemu-system-x86", "gddrescue", "smartmontools"]),
+        ("qemu", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "qemu-base", "ddrescue", "smartmontools"]),
+        ("qemu", "dnf") => Some(vec!["install", "-y", "qemu-img", "qemu-system-x86-core", "ddrescue", "smartmontools"]),
+        ("qemu", "zypper") => Some(vec!["install", "-y", "qemu-tools", "qemu-x86", "ddrescue", "smartmontools"]),
+
+        ("forensics", "apt-get") => Some(vec!["install", "-y", "gddrescue", "smartmontools"]),
+        ("forensics", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "ddrescue", "smartmontools"]),
+        ("forensics", "dnf") => Some(vec!["install", "-y", "ddrescue", "smartmontools"]),
+        ("forensics", "zypper") => Some(vec!["install", "-y", "ddrescue", "smartmontools"]),
+
+        _ => None,
+    }
+}
+
+fn handle_install_engine(payload: &Value) -> Value {
+    let engine = payload["engine"].as_str().unwrap_or("").trim();
+
+    if engine == "freebsd_bridge" {
+        let candidates = [
+            "/usr/share/unimount/scripts/build-freebsd-bridge.sh",
+            "/usr/local/share/unimount/scripts/build-freebsd-bridge.sh",
+        ];
+        let Some(script) = candidates
+            .iter()
+            .find(|p| crate::security::is_trusted_root_script(Path::new(p)))
+        else {
+            return json!({
+                "success": false,
+                "message": "Run `sudo ./scripts/build-freebsd-bridge.sh` from the UniMount source directory to download & prepare the official FreeBSD 15.1 Micro-FreeBSD Bridge image for native FS_SUJ R/W."
+            });
+        };
+        let output = if is_root() {
+            Command::new(script).output()
+        } else if let Some(pkexec) = find_binary("pkexec") {
+            Command::new(pkexec).arg(script).output()
+        } else {
+            return json!({
+                "success": false,
+                "requires_root": true,
+                "message": "Polkit (`pkexec`) not found. Run `sudo ./scripts/build-freebsd-bridge.sh` in terminal."
+            });
+        };
+        invalidate_engine_caches();
+        return match output {
+            Ok(out) if out.status.success() => json!({
+                "success": true,
+                "output": String::from_utf8_lossy(&out.stdout).trim(),
+                "message": "SUKSES: Tier 2 Micro-FreeBSD Bridge image ready for native FreeBSD SU+J R/W!"
+            }),
+            Ok(out) => json!({
+                "success": false,
+                "message": String::from_utf8_lossy(&out.stderr).trim()
+            }),
+            Err(e) => json!({ "success": false, "message": e.to_string() }),
+        };
+    }
+
+    let pm_candidates = ["apt-get", "pacman", "dnf", "zypper"];
+    let Some((pm_name, pm_bin)) = pm_candidates
+        .iter()
+        .find_map(|name| find_binary(name).map(|b| (*name, b)))
+    else {
+        return json!({
+            "success": false,
+            "message": "No supported Linux package manager (apt-get/pacman/dnf/zypper) detected."
+        });
+    };
+
+    let Some(args) = resolve_linux_engine_packages(engine, pm_name) else {
+        return json!({
+            "success": false,
+            "message": format!("Unsupported or disallowed engine identifier '{}'.", engine)
+        });
+    };
+
+    log(
+        "INFO",
+        &format!("[INSTALLER] 1-Click installing engine '{}' via {} {:?}", engine, pm_name, args),
+    );
+
+    let output = if is_root() {
+        Command::new(&pm_bin).args(&args).output()
+    } else if let Some(pkexec) = find_binary("pkexec") {
+        let mut pk_args = vec![pm_bin.as_str()];
+        pk_args.extend(args.iter().copied());
+        Command::new(pkexec).args(&pk_args).output()
+    } else {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": format!("Polkit (`pkexec`) not found. Run: sudo {} {}", pm_name, args.join(" "))
+        });
+    };
+
+    invalidate_engine_caches();
+    match output {
+        Ok(out) if out.status.success() => json!({
+            "success": true,
+            "output": String::from_utf8_lossy(&out.stdout).trim(),
+            "message": format!("SUKSES: Engine '{}' installed via {}!", engine, pm_name)
+        }),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            json!({
+                "success": false,
+                "output": if err.is_empty() { stdout.clone() } else { err.clone() },
+                "message": format!("Failed installing '{}' via {}: {}", engine, pm_name, if err.is_empty() { stdout } else { err })
+            })
+        }
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_install_engine_allowlist_and_command_plan() {
+        assert_eq!(
+            resolve_linux_engine_packages("ntfs", "apt-get").unwrap(),
+            vec!["install", "-y", "ntfs-3g", "exfatprogs"]
+        );
+        assert_eq!(
+            resolve_linux_engine_packages("crypto", "pacman").unwrap(),
+            vec!["-S", "--noconfirm", "--needed", "cryptsetup", "dislocker"]
+        );
+        assert!(resolve_linux_engine_packages("qemu", "dnf").is_some());
+        assert!(resolve_linux_engine_packages("zfs", "zypper").is_some());
+        // Injection attempts MUST be strictly rejected
+        assert!(resolve_linux_engine_packages("ntfs; rm -rf /", "apt-get").is_none());
+        assert!(resolve_linux_engine_packages("", "apt-get").is_none());
+        assert!(resolve_linux_engine_packages("ntfs", "sh").is_none());
     }
 }

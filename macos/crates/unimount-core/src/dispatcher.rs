@@ -507,6 +507,7 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "install_system" | "compile_fuse2fs" | "install_openzfs" => {
             run_trusted_setup_script(act)
         }
+        "install_engine" => handle_install_engine(payload),
         _ => json!({
             "success": false,
             "message": format!("Unknown action '{}'.", act)
@@ -524,6 +525,7 @@ fn run_trusted_setup_script(action: &str) -> Value {
         "install_system" => "install-macos-rust.sh",
         "compile_fuse2fs" => "compile-fuse2fs.sh",
         "install_openzfs" => "install-openzfs.sh",
+        "install_freebsd_bridge" => "build-freebsd-bridge.sh",
         _ => return json!({ "success": false, "message": "Invalid setup action." }),
     };
     let candidates = [
@@ -582,5 +584,96 @@ fn run_trusted_setup_script(action: &str) -> Value {
             script_name
         )
     })
+}
+
+/// Strictly allowlisted 1-Click External Engine installer on macOS (Homebrew + trusted scripts).
+/// Zero shell interpolation: every brew formula/cask is statically allowlisted.
+fn handle_install_engine(payload: &Value) -> Value {
+    let engine = payload
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    if engine == "zfs" {
+        return run_trusted_setup_script("install_openzfs");
+    }
+    if engine == "freebsd_bridge" {
+        return run_trusted_setup_script("install_freebsd_bridge");
+    }
+    if engine == "fuse_ufs_ng" {
+        let candidates = [
+            Path::new("/Library/Application Support/UniMount/vendor/fuse-ufs2-src"),
+            Path::new("/Applications/UniMount.app/Contents/Resources/vendor/fuse-ufs2-src"),
+        ];
+        let Some(src_dir) = candidates.iter().find(|p| p.is_dir()) else {
+            return json!({
+                "success": false,
+                "message": "vendor/fuse-ufs2-src not found. Rebuild from UniMount source: `cd vendor/fuse-ufs2-src && ./configure && make`."
+            });
+        };
+        return match Command::new("/bin/sh")
+            .args(["-c", "cd \"$1\" && ./configure && make", "--"])
+            .arg(src_dir)
+            .output()
+        {
+            Ok(o) if o.status.success() => json!({
+                "success": true,
+                "output": String::from_utf8_lossy(&o.stdout).trim(),
+                "message": "Hardened fuse-ufs2-ng rebuilt successfully!"
+            }),
+            Ok(o) => json!({
+                "success": false,
+                "message": String::from_utf8_lossy(&o.stderr).trim()
+            }),
+            Err(e) => json!({ "success": false, "message": e.to_string() }),
+        };
+    }
+
+    let brew_args: &[&str] = match engine {
+        "fuse_t" => &["install", "--cask", "macos-fuse-t/homebrew-cask/fuse-t"],
+        "ntfs" => &["install", "gromgit/fuse/ntfs-3g-mac"],
+        "crypto" => &["install", "dislocker", "qemu"],
+        "qemu" => &["install", "qemu"],
+        "forensics" => &["install", "ddrescue", "smartmontools"],
+        _ => {
+            return json!({
+                "success": false,
+                "message": format!("Unsupported or disallowed engine identifier '{}'.", engine)
+            })
+        }
+    };
+
+    let Some(brew) = crate::macho_guard::find_trusted_binary("brew") else {
+        return json!({
+            "success": false,
+            "message": format!(
+                "Homebrew not found. Install Homebrew from https://brew.sh then run: brew {}",
+                brew_args.join(" ")
+            )
+        });
+    };
+
+    log(
+        "INFO",
+        &format!("[INSTALLER] 1-Click installing '{}' via {} {:?}", engine, brew.display(), brew_args),
+    );
+    match Command::new(&brew).args(brew_args).output() {
+        Ok(o) if o.status.success() => json!({
+            "success": true,
+            "output": String::from_utf8_lossy(&o.stdout).trim(),
+            "message": format!("SUKSES: Engine '{}' installed via Homebrew!", engine)
+        }),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            json!({
+                "success": false,
+                "output": if err.is_empty() { out.clone() } else { err.clone() },
+                "message": format!("Homebrew install failed for '{}': {}", engine, if err.is_empty() { out } else { err })
+            })
+        }
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
 }
 
