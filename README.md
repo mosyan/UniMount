@@ -277,6 +277,45 @@ To build macOS `.app`, `.pkg`, and `.dmg` from source:
 
 ---
 
+## 🙏 Third-Party Projects, Vendored Drivers & License Attribution
+
+UniMount stands on the shoulders of extraordinary open-source filesystem, virtualization, and forensics projects. We deeply respect the authors and maintainers of every upstream tool integrated or orchestrated by UniMount.
+
+> **License Separation Notice:** UniMount's own source code (Rust crates, UI, CLI, Ruby daemon, scripts, and documentation) is licensed under the **MIT License**. Third-party drivers and utilities retain their respective upstream licenses and are executed strictly as **separate CLI subprocess binaries** (never statically linked into UniMount's MIT-licensed binaries).
+
+### 1. Vendored Third-Party Sources & Drivers (`vendor/`)
+
+| Project | Path in Repo | Upstream Repository | License | Role in UniMount |
+| :--- | :--- | :--- | :--- | :--- |
+| **fuse-ufs2** (+ FreeBSD `libufs`) | `vendor/fuse-ufs2-src` | [mkatiyar/fuse-ufs2](https://github.com/mkatiyar/fuse-ufs2) · [freebsd/freebsd-src](https://github.com/freebsd/freebsd-src) | GPL-2.0 / BSD-2-Clause | Tier 1 FreeBSD UFS2 FUSE driver, hardened by UniMount (`fuse-ufs2-ng`) for FreeBSD 12–15 CRC32C check-hashes & integrity — fixes contributed upstream ([Issue #6](https://github.com/mkatiyar/fuse-ufs2/issues/6), [PR #7](https://github.com/mkatiyar/fuse-ufs2/pull/7)) |
+| **NTFS-3G** (`ntfs-3g-mac`) | `vendor/ntfs-3g-mac` | [tuxera/ntfs-3g](https://github.com/tuxera/ntfs-3g) · [gromgit/homebrew-fuse](https://github.com/gromgit/homebrew-fuse) | GPL-2.0 | NTFS Read-Write driver & dirty/hibernation probe (`ntfs-3g.probe`, `ntfsfix`) on macOS |
+| **e2fsprogs** (`fuse2fs`, `e2fsck`) | `vendor/e2fsprogs` | [tytso/e2fsprogs](https://github.com/tytso/e2fsprogs) | GPL-2.0 / LGPL-2.1 | EXT2/EXT3/EXT4 Read-Write FUSE driver (`fuse2fs`) & consistency checker (`e2fsck`) |
+| **ext4fuse** | `vendor/ext4fuse-mac` | [gerard/ext4fuse](https://github.com/gerard/ext4fuse) | GPL-2.0 | Lightweight Read-Only EXT4 FUSE fallback driver on macOS |
+| **ext2fuse** | `vendor/ext2fuse-mac` | [ext2fuse](https://sourceforge.net/projects/ext2fuse/) | GPL-2.0 | Legacy EXT2/EXT3 FUSE compatibility driver on macOS |
+| **GNU gettext** | `vendor/gettext` | [GNU gettext](https://www.gnu.org/software/gettext/) | GPL-3.0 / LGPL-2.1 | Localization runtime dependency for vendored C filesystem utilities |
+
+### 2. External Optional Runtime Engines & Ecosystem Projects (Not Bundled)
+
+The following projects are **not redistributed** inside UniMount; UniMount detects and invokes them automatically when installed by the user:
+
+| Project | Upstream Repository | License | Role |
+| :--- | :--- | :--- | :--- |
+| **FreeBSD Project** | [freebsd/freebsd-src](https://github.com/freebsd/freebsd-src) | BSD-2-Clause | Official FreeBSD 15.1 VM image for Tier 2 `Micro-FreeBSD Bridge` (native `SU+J` R/W) & UFS2 CRC32C specification |
+| **Tauri v2** | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) | Apache-2.0 / MIT | Native cross-platform desktop UI shell (Linux, macOS, Windows) |
+| **FUSE-T** | [macos-fuse-t/fuse-t](https://github.com/macos-fuse-t/fuse-t) | Apache-2.0 | Kext-less FUSE backend over loopback NFSv4 for Apple Silicon & Intel macOS |
+| **macFUSE** *(optional)* | [macfuse/macfuse](https://github.com/macfuse/macfuse) | Proprietary / BSD | Optional user-installed local VFS FUSE backend on macOS (never bundled) |
+| **WinFsp** | [winfsp/winfsp](https://github.com/winfsp/winfsp) | GPL-3.0 (FLOSS Exception) | User-mode filesystem proxy on Windows Native |
+| **OpenZFS** | [openzfs/zfs](https://github.com/openzfs/zfs) · [openzfsonosx/openzfs-fork](https://github.com/openzfsonosx/openzfs-fork) | CDDL-1.0 | ZFS pool import/export (`zpool`) |
+| **QEMU** &amp; **virtiofsd** | [qemu/qemu](https://github.com/qemu/qemu) · [virtio-fs/virtiofsd](https://gitlab.com/virtio-fs/virtiofsd) | GPL-2.0 / Apache-2.0 | Hardware-accelerated Micro-VM bridges (KVM / HVF / AMD-safe TCG / WHPX), `qemu-nbd`/`qemu-img`, and `virtiofs` sharing |
+| **LKL (`lklfuse`)** | [lkl/linux](https://github.com/lkl/linux) | GPL-2.0 | Zero-VM user-space Linux kernel filesystem engine (Btrfs/XFS/F2FS on AMD Hackintosh) |
+| **cryptsetup** | [cryptsetup/cryptsetup](https://gitlab.com/cryptsetup/cryptsetup) | GPL-2.0+ | LUKS / LUKS2, BitLocker (`bitlk`), and VeraCrypt (`tcrypt`) unlocking |
+| **Dislocker** | [Aorimn/dislocker](https://github.com/Aorimn/dislocker) | GPL-2.0 | BitLocker volume decryption on macOS & Linux |
+| **VeraCrypt** | [veracrypt/VeraCrypt](https://github.com/veracrypt/VeraCrypt) | Apache-2.0 / TrueCrypt | VeraCrypt encrypted container mounting |
+| **apfs-fuse** | [sgan81/apfs-fuse](https://github.com/sgan81/apfs-fuse) | GPL-2.0 | Safe Read-Only Apple APFS container mounting on Linux |
+| **GNU ddrescue** &amp; **smartmontools** | [GNU ddrescue](https://www.gnu.org/software/ddrescue/) · [smartmontools](https://github.com/smartmontools/smartmontools) | GPL-2.0+ | Bad-sector forensic disk cloning & live S.M.A.R.T. health/temperature telemetry |
+
+---
+
 ## 👥 Author & Maintainers
 
 - **Author & Lead Engineer:** **Mochamad Syaiful Anwar** — [mosyans.web.id](https://mosyans.web.id)
