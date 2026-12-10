@@ -14,6 +14,7 @@ pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
 pub mod forensics;
+pub mod freebsd_bridge;
 pub mod fstab;
 pub mod gaming;
 pub mod images;

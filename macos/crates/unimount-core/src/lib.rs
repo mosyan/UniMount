@@ -18,6 +18,7 @@ pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
 pub mod forensics;
+pub mod freebsd_bridge;
 pub mod images;
 pub mod keychain;
 pub mod libproc_locks;

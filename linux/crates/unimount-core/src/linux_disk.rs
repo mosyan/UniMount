@@ -1018,6 +1018,11 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
             String::new()
         };
 
+        let sibling_os_root = if !is_host_os && mounted && !mount_point.is_empty() {
+            crate::ufs2::detect_sibling_os_root(&mount_point).map(|s| s.to_string())
+        } else {
+            None
+        };
         results.push(PartitionInfo {
             bsd_name: kname,
             device_node,
@@ -1047,6 +1052,7 @@ fn scan_partitions_live() -> Vec<PartitionInfo> {
             luks_tokens,
             is_system_partition: is_sys,
             is_host_os_drive: is_host_os,
+            sibling_os_root,
             apple_ro_trap: false,
             superblock_state,
             encrypted,
@@ -1112,6 +1118,11 @@ pub fn inspect_explicit_block_partition(identifier: &str) -> Option<PartitionInf
             .to_string_lossy()
             .to_string()
     };
+    let sibling_os_root = if mounted && !mount_point.is_empty() {
+        crate::ufs2::detect_sibling_os_root(&mount_point).map(|s| s.to_string())
+    } else {
+        None
+    };
     Some(PartitionInfo {
         bsd_name: kname.clone(),
         device_node: needle.to_string(),
@@ -1141,6 +1152,7 @@ pub fn inspect_explicit_block_partition(identifier: &str) -> Option<PartitionInf
         luks_tokens: Vec::new(),
         is_system_partition: false,
         is_host_os_drive: false,
+        sibling_os_root,
         apple_ro_trap: false,
         superblock_state: "clean".to_string(),
         encrypted: false,

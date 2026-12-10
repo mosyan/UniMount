@@ -803,10 +803,13 @@ function renderPartitions(data) {
         secondaryRowHtml += `<button class="btn btn-secondary" title="Software USB/Thunderbolt Port Reset" onclick="runMacosUsbReset('${escapeJsAttr(p.bsd_name)}', '${escapeJsAttr(p.resolved_name)}')">🔌 USB Reset</button>`;
       }
     }
-    const isDirtySb = p.superblock_state === 'dirty' || p.superblock_state === 'hibernated';
+    const siblingOsBadge = (!isHostOs && p.sibling_os_root)
+      ? `<span class="engine-mini-badge" style="border-color:var(--accent-amber,#f59e0b);color:var(--accent-amber,#f59e0b);" title="Sibling ${escapeHtml(p.sibling_os_root)} OS Root Partition — Root-directory hygiene clutter writes blocked automatically">🛡 Sibling ${escapeHtml(p.sibling_os_root)} OS</span>`
+      : '';
+    const isDirtySb = p.superblock_state === 'dirty' || p.superblock_state === 'hibernated' || p.superblock_state === 'corrupted';
     const dirtyWarningHtml = isDirtySb ? `
       <div class="dirty-warning-strip">
-        <span>⚠️ Dirty Bit / Fast Startup (${escapeHtml(p.superblock_state)})</span>
+        <span>⚠️ ${p.superblock_state === 'corrupted' ? 'Superblock CRC32C Check-Hash Corrupted' : `Dirty Bit / Fast Startup (${escapeHtml(p.superblock_state)})`}</span>
         <button class="btn btn-amber btn-sm" onclick="checkHealth('${escapeJsAttr(p.gpt_uuid)}', '${escapeJsAttr(p.bsd_name)}')">Quick Check</button>
       </div>` : '';
 
@@ -818,6 +821,7 @@ function renderPartitions(data) {
             <div class="part-bsd">${escapeHtml(formatDevicePath(p.bsd_name, data))}</div>
           </div>
           <div class="part-head-badges">
+            ${siblingOsBadge}
             ${engineBadge}
             ${luksTokensBadge}
             ${usbBadge}

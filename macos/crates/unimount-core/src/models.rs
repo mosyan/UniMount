@@ -270,6 +270,9 @@ pub struct PartitionInfo {
     /// Protected active macOS / Apple Silicon ISC / Asahi stub / OpenCore EFI partition
     #[serde(default)]
     pub is_host_os_drive: bool,
+    /// Detected sibling operating system root when mounted (e.g. `"FreeBSD"`, `"Windows"`, `"Linux"`).
+    #[serde(default)]
+    pub sibling_os_root: Option<String>,
     #[serde(default)]
     pub protection_reason: Option<String>,
     pub apple_ro_trap: bool,

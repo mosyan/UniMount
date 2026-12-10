@@ -38,6 +38,16 @@ fn write_sentinel(map: &HashMap<String, Value>) {
     }
 }
 
+pub fn record_crash_guard_uuid(uuid: &str) {
+    let key = uuid.trim().to_string();
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
+        g.insert(key);
+    }
+}
+
 pub fn record_sentinel_mount(uuid: &str, bsd: &str, mp: &str, rw: bool) {
     let _g = SENTINEL_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut map = read_sentinel();
@@ -812,23 +822,43 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
             }
         }
         "ufs" => {
+            let mut mounted_via_freebsd_bridge = false;
             if !final_ro {
                 let (safe_rw, reason) = probe_ufs2_rw_safety(&part.device_node);
                 if !safe_rw {
-                    if cfg.global_settings.safe_ro_fallback_on_dirty {
-                        log("WARN", &format!("[UFS2-GUARD] {} -> {}", part.bsd_name, reason));
-                        final_ro = true;
-                    } else {
-                        let _ = fs::remove_dir(&mp);
-                        return json!({
-                            "success": false,
-                            "dirty": true,
-                            "message": reason
-                        });
+                    // Tier 2 Auto-Routing: clean FS_SUJ volume -> Micro-FreeBSD Bridge if installed
+                    if reason.contains("FS_SUJ") && crate::freebsd_bridge::probe_freebsd_bridge().ready {
+                        let ufs_rep = crate::ufs2::inspect_ufs2_health(&part.device_node);
+                        if ufs_rep.healthy && ufs_rep.has_suj {
+                            let res = crate::freebsd_bridge::mount_ufs2_via_freebsd_bridge(
+                                &part.device_node,
+                                &mp,
+                                false,
+                            );
+                            if res["success"] == true {
+                                driver_used = "freebsd-bridge".to_string();
+                                mounted_via_freebsd_bridge = true;
+                            }
+                        }
+                    }
+                    if !mounted_via_freebsd_bridge {
+                        if cfg.global_settings.safe_ro_fallback_on_dirty {
+                            log("WARN", &format!("[UFS2-GUARD] {} -> {}", part.bsd_name, reason));
+                            final_ro = true;
+                        } else {
+                            let _ = fs::remove_dir(&mp);
+                            return json!({
+                                "success": false,
+                                "dirty": true,
+                                "message": reason
+                            });
+                        }
                     }
                 }
             }
-            if let Some(fuse_ufs) = find_trusted_binary("fuse-ufs") {
+            if mounted_via_freebsd_bridge {
+                // Already mounted R/W natively via Tier 2 Micro-FreeBSD Bridge
+            } else if let Some(fuse_ufs) = find_trusted_binary("fuse-ufs") {
                 if any_fuse_ready() {
                     let mut opts = format!(
                         "local,allow_other,noappledouble,noapplexattr,volname={}",
@@ -1063,6 +1093,7 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         }
     }
     let _ = fs::remove_dir(&part.mount_point);
+    crate::freebsd_bridge::stop_freebsd_bridge_for_mount(&part.mount_point);
     clear_sentinel_mount(&part.gpt_uuid);
     invalidate_partition_cache();
 
@@ -1070,13 +1101,15 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
     if part.filesystem == "ufs" {
         let sentinel = crate::ufs2::verify_ufs2_post_unmount(&part.device_node);
         if sentinel.checked && !sentinel.clean {
+            record_crash_guard_uuid(&part.gpt_uuid);
             log(
                 "ERROR",
-                &format!("[UFS2-SENTINEL] {} -> {}", part.bsd_name, sentinel.message),
+                &format!("[UFS2-SENTINEL] {} -> {} (flagged in Crash-Recovery Guard)", part.bsd_name, sentinel.message),
             );
             return json!({
                 "success": true,
                 "bsd_name": part.bsd_name,
+                "crash_guarded": true,
                 "ufs2_integrity_warning": true,
                 "ufs2_health": sentinel.report,
                 "message": format!("Unmounted {}, but {}", part.resolved_name, sentinel.message)

@@ -1,0 +1,91 @@
+name: UFS2 Integrity & Regression Gate
+
+on:
+  push:
+    paths:
+      - 'vendor/fuse-ufs2-src/**'
+      - 'linux/crates/unimount-core/src/ufs2.rs'
+      - 'linux/crates/unimount-core/src/freebsd_bridge.rs'
+      - 'linux/crates/unimount-core/src/superblock.rs'
+      - 'linux/crates/unimount-core/src/mount.rs'
+      - 'linux/crates/unimount-core/src/doctor.rs'
+      - 'macos/crates/unimount-core/src/ufs2.rs'
+      - 'macos/crates/unimount-core/src/freebsd_bridge.rs'
+      - 'macos/crates/unimount-core/src/superblock.rs'
+      - 'macos/crates/unimount-core/src/mount.rs'
+      - 'daemon/unimountd.rb'
+      - 'scripts/build-freebsd-bridge.sh'
+      - '.github/workflows/ufs2-regression-gate.yml'
+  pull_request:
+    paths:
+      - 'vendor/fuse-ufs2-src/**'
+      - 'linux/crates/unimount-core/src/**'
+      - 'macos/crates/unimount-core/src/**'
+      - 'daemon/unimountd.rb'
+      - 'scripts/build-freebsd-bridge.sh'
+  workflow_dispatch:
+
+jobs:
+  ufs2-integrity-gate:
+    name: UFS2 CRC32C ABI, Rust Guard, Ruby & Bridge Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc ruby nodejs
+
+      - name: Gate 1 — Verify FreeBSD 15.1 UFS2 C struct offsets & fuse-ufs2-ng capability marker
+        run: |
+          cat > /tmp/check_ufs2_abi.c <<'EOF'
+          #include <stdio.h>
+          #include <stddef.h>
+          #include <stdint.h>
+          #include <sys/types.h>
+          #include "dinode.h"
+          #include "fs.h"
+          int main(void) {
+              if (sizeof(struct fs) != 1376) return 1;
+              if (offsetof(struct fs, fs_cblkno) != 12) return 2;
+              if (offsetof(struct fs, fs_sbsize) != 104) return 3;
+              if (offsetof(struct fs, fs_ckhash) != 1304) return 4;
+              if (offsetof(struct fs, fs_metackhash) != 1308) return 5;
+              if (offsetof(struct fs, fs_flags) != 1312) return 6;
+              if (offsetof(struct fs, fs_magic) != 1372) return 7;
+              if (offsetof(struct cg, cg_ckhash) != 132) return 8;
+              if (sizeof(struct ufs2_dinode) != 256) return 9;
+              if (offsetof(struct ufs2_dinode, di_dirdepth) != 240) return 10;
+              if (offsetof(struct ufs2_dinode, di_ckhash) != 244) return 11;
+              printf("FreeBSD 15.1 UFS2 ABI verified OK\n");
+              return 0;
+          }
+          EOF
+          gcc -std=gnu99 -D_DEFAULT_SOURCE -Ivendor/fuse-ufs2-src/libufs /tmp/check_ufs2_abi.c -o /tmp/check_ufs2_abi
+          /tmp/check_ufs2_abi
+          grep -q "fuse-ufs2-ng:crc32c_sb_cg_ino" vendor/fuse-ufs2-src/fuse-ufs/fuse-ufs.c
+
+      - name: Gate 2 — Rust unimount-core UFS2 CRC32C, Capability Negotiation & FreeBSD Bridge tests
+        run: |
+          cargo test --manifest-path linux/Cargo.toml -p unimount-core
+
+      - name: Gate 3 — Verify Linux & macOS ufs2.rs parity
+        run: |
+          diff -u linux/crates/unimount-core/src/ufs2.rs macos/crates/unimount-core/src/ufs2.rs
+
+      - name: Gate 4 — Ruby daemon syntax, CRC32C vector, bridge script & UI JS syntax
+        run: |
+          ruby -c daemon/unimountd.rb
+          ruby -e '
+            src = File.read("daemon/unimountd.rb")
+            s = src.index("def self.ufs2_crc32c")
+            e = src.index("  # Apply Anti-macOS Junk")
+            mod = Module.new
+            mod.module_eval(src[s...e])
+            raise "CRC32C mismatch" unless (mod.ufs2_crc32c("123456789") ^ 0xFFFFFFFF) == 0xE3069283
+            puts "Ruby CRC32C Castagnoli verified OK"
+          '
+          bash -n scripts/build-freebsd-bridge.sh
+          node --check app/ui/app.js

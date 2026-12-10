@@ -497,6 +497,11 @@ pub fn list_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
                 .map(|s| s.state.clone())
                 .unwrap_or_else(|| "unknown".to_string());
 
+            let sibling_os_root = if !is_host_os && mounted && !mount_point.is_empty() {
+                crate::ufs2::detect_sibling_os_root(&mount_point).map(|s| s.to_string())
+            } else {
+                None
+            };
             parts.push(PartitionInfo {
                 bsd_name: bsd.clone(),
                 device_node: format!("/dev/{}", bsd),
@@ -525,6 +530,7 @@ pub fn list_partitions(force_refresh: bool) -> Vec<PartitionInfo> {
                 usb_bottleneck,
                 is_system_partition: is_sys,
                 is_host_os_drive: is_host_os || protection_reason.is_some(),
+                sibling_os_root,
                 protection_reason,
                 apple_ro_trap,
                 superblock_state: sb_state,

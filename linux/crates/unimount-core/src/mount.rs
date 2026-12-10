@@ -57,6 +57,16 @@ pub fn is_crash_guarded_uuid(uuid: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn record_crash_guard_uuid(uuid: &str) {
+    let key = uuid.trim().to_uppercase();
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
+        g.insert(key);
+    }
+}
+
 pub fn clear_crash_guard_uuid(uuid: &str) {
     let key = uuid.trim().to_uppercase();
     if let Ok(mut g) = CRASH_GUARD_UUIDS.lock() {
@@ -747,6 +757,24 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
         } else if part.filesystem == "ufs" {
             let (safe_rw, reason) = probe_ufs2_rw_safety(&part.device_node);
             if !safe_rw {
+                // Tier 2 Auto-Routing: if volume is clean/healthy with FS_SUJ and Micro-FreeBSD Bridge is ready,
+                // route transparently to native FreeBSD kernel R/W over single-partition passthrough!
+                if reason.contains("FS_SUJ") && crate::freebsd_bridge::probe_freebsd_bridge().ready {
+                    let ufs_rep = crate::ufs2::inspect_ufs2_health(&part.device_node);
+                    if ufs_rep.healthy && ufs_rep.has_suj {
+                        let _ = set_block_device_readonly(&part.device_node, false);
+                        let res = crate::freebsd_bridge::mount_ufs2_via_freebsd_bridge(
+                            &part.device_node,
+                            &part.target_mount_point,
+                            false,
+                        );
+                        if res["success"] == true {
+                            record_mount_sentinel(&part, &part.target_mount_point, "rw");
+                            invalidate_partition_cache();
+                            return res;
+                        }
+                    }
+                }
                 if safe_ro {
                     effective_mode = "ro".to_string();
                     ro_fallback = true;
@@ -1330,7 +1358,8 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         });
     }
 
-    // Wait briefly for FUSE helper exit & final sync
+    // Wait briefly for FUSE helper exit & stop any Tier 2 Micro-FreeBSD Bridge VM cleanly
+    crate::freebsd_bridge::stop_freebsd_bridge_for_mount(&part.mount_point);
     thread::sleep(Duration::from_millis(120));
     unsafe { libc::sync() };
 
@@ -1366,12 +1395,14 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
     if part.filesystem == "ufs" {
         let sentinel = crate::ufs2::verify_ufs2_post_unmount(&part.device_node);
         if sentinel.checked && !sentinel.clean {
+            record_crash_guard_uuid(&part.gpt_uuid);
             log(
                 "ERROR",
-                &format!("[UFS2-SENTINEL] {} -> {}", part.resolved_name, sentinel.message),
+                &format!("[UFS2-SENTINEL] {} -> {} (flagged in Crash-Recovery Guard)", part.resolved_name, sentinel.message),
             );
             return json!({
                 "success": true,
+                "crash_guarded": true,
                 "ufs2_integrity_warning": true,
                 "ufs2_health": sentinel.report,
                 "message": format!(
@@ -1877,6 +1908,7 @@ mod tests {
             luks_tokens: Vec::new(),
             is_system_partition: false,
             is_host_os_drive: false,
+            sibling_os_root: None,
             apple_ro_trap: false,
             superblock_state: "clean".to_string(),
             encrypted: false,

@@ -265,6 +265,9 @@ pub struct PartitionInfo {
     /// serves the live running Linux OS (`/`, `/boot`, `/boot/efi`, `/usr`, `/var`, `/home`, swap).
     #[serde(default)]
     pub is_host_os_drive: bool,
+    /// Detected sibling operating system root when mounted (e.g. `"FreeBSD"`, `"Windows"`, `"macOS"`, `"Linux"`).
+    #[serde(default)]
+    pub sibling_os_root: Option<String>,
     pub apple_ro_trap: bool,
     pub superblock_state: String,
     pub encrypted: bool,
