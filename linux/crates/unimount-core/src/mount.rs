@@ -372,6 +372,92 @@ pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
     (true, false, String::new())
 }
 
+/// Inspect FreeBSD UFS2 superblock (offset 65536, 1376 bytes) prior to R/W mount via legacy `fuse-ufs`.
+/// Blocks R/W when FreeBSD 9+/12+/15 metadata features unsupported by `fuse-ufs` are enabled
+/// (`FS_SUJ`, `FS_DOSOFTDEP`, `FS_METACKHASH` / `CK_SUPERBLOCK|CK_CYLGRP|CK_INODE`) or volume is dirty.
+pub fn probe_ufs2_rw_safety(device_node: &str) -> (bool, String) {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const SBLOCK_UFS2: u64 = 65536;
+    const SBLOCK_LEN: usize = 1376;
+    const FS_UFS2_MAGIC: u32 = 0x1954_0119;
+    const FS_UNCLEAN: u32 = 0x0000_0001;
+    const FS_DOSOFTDEP: u32 = 0x0000_0002;
+    const FS_NEEDSFSCK: u32 = 0x0000_0004;
+    const FS_SUJ: u32 = 0x0000_0008;
+    const FS_METACKHASH: u32 = 0x0000_0200;
+    const CK_SUPERBLOCK: u32 = 0x0001;
+    const CK_CYLGRP: u32 = 0x0002;
+    const CK_INODE: u32 = 0x0004;
+
+    let mut file = match fs::File::open(device_node) {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                false,
+                format!("UFS2 Pre-Mount Guard could not open {} for superblock inspection ({}); enforcing Read-Only", device_node, e),
+            );
+        }
+    };
+    if file.seek(SeekFrom::Start(SBLOCK_UFS2)).is_err() {
+        return (false, "UFS2 superblock seek failed; enforcing Read-Only".to_string());
+    }
+    let mut sb = [0u8; SBLOCK_LEN];
+    if file.read_exact(&mut sb).is_err() {
+        return (false, "UFS2 superblock read truncated; enforcing Read-Only".to_string());
+    }
+
+    let magic = u32::from_le_bytes([sb[1372], sb[1373], sb[1374], sb[1375]]);
+    if magic != FS_UFS2_MAGIC {
+        return (
+            false,
+            format!("Unrecognized UFS magic 0x{:08x} (non-UFS2); enforcing Read-Only", magic),
+        );
+    }
+
+    let fs_fmod = sb[208] as i8;
+    let fs_clean = sb[209] as i8;
+    let fs_metackhash = u32::from_le_bytes([sb[1308], sb[1309], sb[1310], sb[1311]]);
+    let fs_flags = u32::from_le_bytes([sb[1312], sb[1313], sb[1314], sb[1315]]);
+
+    let mut reasons: Vec<&str> = Vec::new();
+    if fs_clean == 0 {
+        reasons.push("fs_clean=0 (dirty)");
+    }
+    if fs_fmod != 0 {
+        reasons.push("fs_fmod!=0 (unflushed superblock)");
+    }
+    if (fs_flags & FS_UNCLEAN) != 0 {
+        reasons.push("FS_UNCLEAN");
+    }
+    if (fs_flags & FS_NEEDSFSCK) != 0 {
+        reasons.push("FS_NEEDSFSCK");
+    }
+    if (fs_flags & FS_SUJ) != 0 {
+        reasons.push("FS_SUJ (Soft Updates Journaling)");
+    }
+    if (fs_flags & FS_DOSOFTDEP) != 0 {
+        reasons.push("FS_DOSOFTDEP (Soft Updates)");
+    }
+    if (fs_flags & FS_METACKHASH) != 0
+        || (fs_metackhash & (CK_SUPERBLOCK | CK_CYLGRP | CK_INODE)) != 0
+    {
+        reasons.push("FS_METACKHASH (CRC32C check-hashes)");
+    }
+
+    if reasons.is_empty() {
+        (true, "UFS2 superblock compatible with legacy R/W".to_string())
+    } else {
+        (
+            false,
+            format!(
+                "UFS2 Pre-Mount Guard blocked unsafe fuse-ufs R/W ({}): forcing Safe Read-Only",
+                reasons.join(", ")
+            ),
+        )
+    }
+}
+
 /// Apply cross-OS Anti-Junk, Linux Indexer Guard (`.nomedia` / `.trackerignore`),
 /// and optional best-effort custom icon (KDE `.directory` / GNOME `gio`) on RW non-forensic mounts.
 fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti_junk: bool) {
@@ -707,6 +793,21 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                         "success": false,
                         "dirty": true,
                         "message": format!("{} superblock is '{}'. Run repair first or mount Read-Only.", part.resolved_name, part.superblock_state)
+                    });
+                }
+            }
+        } else if part.filesystem == "ufs" {
+            let (safe_rw, reason) = probe_ufs2_rw_safety(&part.device_node);
+            if !safe_rw {
+                if safe_ro {
+                    effective_mode = "ro".to_string();
+                    ro_fallback = true;
+                    fallback_reason = reason;
+                } else {
+                    return json!({
+                        "success": false,
+                        "dirty": true,
+                        "message": reason
                     });
                 }
             }

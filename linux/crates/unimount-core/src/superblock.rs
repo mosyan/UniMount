@@ -300,10 +300,24 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
                 let ufs_magic_be =
                     u32::from_be_bytes([buf64[1372], buf64[1373], buf64[1374], buf64[1375]]);
                 if ufs_magic == 0x1954_0119 || ufs_magic_be == 0x1954_0119 {
+                    let state = if ufs_magic == 0x1954_0119 {
+                        let fs_fmod = buf64[208] as i8;
+                        let fs_clean = buf64[209] as i8;
+                        let fs_flags = u32::from_le_bytes([
+                            buf64[1312], buf64[1313], buf64[1314], buf64[1315],
+                        ]);
+                        if fs_clean == 0 || fs_fmod != 0 || (fs_flags & 0x05) != 0 {
+                            "dirty"
+                        } else {
+                            "clean"
+                        }
+                    } else {
+                        "clean"
+                    };
                     return Some(SuperblockInfo {
                         fs: "ufs".to_string(),
                         label: None,
-                        state: "clean".to_string(),
+                        state: state.to_string(),
                         family: "kernel_ufs".to_string(),
                         encrypted: false,
                         encryption_type: None,

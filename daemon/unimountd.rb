@@ -1409,6 +1409,46 @@ module UniMount
 
       if ufs_bin && macfuse_ok
         effective_mode = mode
+        ufs_guard_reason = nil
+        if effective_mode == 'rw'
+          # Pre-Mount UFS2 Superblock Safety Guard:
+          # Inspect raw superblock at SBLOCK_UFS2 (65536) for FreeBSD 9+/12+/15 features
+          # unsupported by fuse-ufs (FS_SUJ, FS_DOSOFTDEP, FS_METACKHASH/CK_*) or dirty state.
+          begin
+            sb = File.binread(dev, 1376, 65_536)
+            if sb && sb.bytesize == 1376
+              magic = sb.byteslice(1372, 4).unpack1('V')
+              if magic == 0x19540119
+                fs_fmod = sb.getbyte(208)
+                fs_clean = sb.getbyte(209)
+                fs_metackhash = sb.byteslice(1308, 4).unpack1('V')
+                fs_flags = sb.byteslice(1312, 4).unpack1('V')
+                reasons = []
+                reasons << 'fs_clean=0' if fs_clean == 0
+                reasons << 'fs_fmod!=0' if fs_fmod != 0
+                reasons << 'FS_UNCLEAN' if (fs_flags & 0x00000001) != 0
+                reasons << 'FS_DOSOFTDEP' if (fs_flags & 0x00000002) != 0
+                reasons << 'FS_NEEDSFSCK' if (fs_flags & 0x00000004) != 0
+                reasons << 'FS_SUJ' if (fs_flags & 0x00000008) != 0
+                reasons << 'FS_METACKHASH' if (fs_flags & 0x00000200) != 0 || (fs_metackhash & 0x0007) != 0
+                unless reasons.empty?
+                  effective_mode = 'ro'
+                  ufs_guard_reason = "UFS2 Pre-Mount Guard downgraded #{bsd} to Read-Only (#{reasons.join(', ')})"
+                  log('WARN', ufs_guard_reason)
+                end
+              else
+                effective_mode = 'ro'
+                ufs_guard_reason = "UFS2 Pre-Mount Guard: non-UFS2 magic 0x#{magic.to_s(16)}, enforcing Read-Only"
+                log('WARN', ufs_guard_reason)
+              end
+            end
+          rescue => e
+            effective_mode = 'ro'
+            ufs_guard_reason = "UFS2 Pre-Mount Guard read error (#{e.message}), enforcing Read-Only"
+            log('WARN', ufs_guard_reason)
+          end
+        end
+
         opts = [
           effective_mode,
           'local',
@@ -1433,13 +1473,15 @@ module UniMount
         end
 
         if mounted_now || fetch_active_mounts.key?(bsd)
-          apply_macos_hygiene(mount_point, rule)
+          # Only apply macOS hygiene markers on genuine R/W mounts to avoid Hygiene Write Paradox
+          apply_macos_hygiene(mount_point, rule) if effective_mode == 'rw'
           log('INFO', "SUKSES mount UFS #{bsd} (#{effective_mode.upcase}) via native fuse-ufs di #{mount_point}")
           return {
             success: true,
             mount_point: mount_point,
             mode: effective_mode,
-            message: "Berhasil mount UFS #{vol_name} (#{effective_mode.upcase}) di #{mount_point}"
+            read_only_fallback: !ufs_guard_reason.nil?,
+            message: ufs_guard_reason || "Berhasil mount UFS #{vol_name} (#{effective_mode.upcase}) di #{mount_point}"
           }
         else
           Dir.rmdir(mount_point) rescue nil
