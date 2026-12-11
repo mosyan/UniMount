@@ -48,7 +48,18 @@ exec /bin/sh
 INIT_EOF
 chmod +x "${WORK_DIR}/rootfs/init"
 
+echo "[unimount-vm] Downloading Alpine netboot kernel (vmlinuz-virt -> vmlinuz-${OUT_ARCH})..."
+KERNEL_RAW="${WORK_DIR}/vmlinuz-virt"
+curl -fsSL "${MIRROR}/releases/${ALPINE_ARCH}/netboot/vmlinuz-virt" -o "$KERNEL_RAW"
+if [ "$OUT_ARCH" = "arm64" ] && gzip -t "$KERNEL_RAW" 2>/dev/null; then
+  # Apple Virtualization.framework VZLinuxBootLoader requires an uncompressed ARM64 Image
+  gzip -dc "$KERNEL_RAW" > "${OUT_DIR}/vmlinuz-${OUT_ARCH}"
+else
+  cp "$KERNEL_RAW" "${OUT_DIR}/vmlinuz-${OUT_ARCH}"
+fi
+chmod 644 "${OUT_DIR}/vmlinuz-${OUT_ARCH}"
+
 echo "[unimount-vm] Packing initramfs-${OUT_ARCH}.cpio.zst..."
 (cd "${WORK_DIR}/rootfs" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | zstd -19 -q > "${OUT_DIR}/initramfs-${OUT_ARCH}.cpio.zst")
-echo "[unimount-vm] Ready: ${OUT_DIR}/initramfs-${OUT_ARCH}.cpio.zst"
+echo "[unimount-vm] Ready: ${OUT_DIR}/vmlinuz-${OUT_ARCH} + ${OUT_DIR}/initramfs-${OUT_ARCH}.cpio.zst"
 

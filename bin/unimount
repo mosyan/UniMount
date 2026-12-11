@@ -62,7 +62,10 @@ def api_call(action, payload = {}, timeout: 35)
   http = Net::HTTP.new(API_URI.host, API_URI.port)
   http.open_timeout = 2
   http.read_timeout = timeout
-  req = Net::HTTP::Post.new(API_URI.path, { 'Content-Type' => 'application/json' })
+  headers = { 'Content-Type' => 'application/json' }
+  tok = (File.read('/tmp/unimount_api.token').strip rescue '')
+  headers['X-UniMount-Token'] = tok unless tok.empty?
+  req = Net::HTTP::Post.new(API_URI.path, headers)
   req.body = JSON.generate(body)
   res = http.request(req)
   JSON.parse(res.body)

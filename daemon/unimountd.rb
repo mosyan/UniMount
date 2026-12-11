@@ -19,6 +19,7 @@ require 'webrick'
 require 'fileutils'
 require 'open3'
 require 'time'
+require 'securerandom'
 
 Encoding.default_external = Encoding::UTF_8
 Encoding.default_internal = Encoding::UTF_8
@@ -32,6 +33,7 @@ module UniMount
   USER_LOG_PATH = File.join(PROJECT_ROOT, 'logs', 'unimount.log')
   LIVE_STATE_JS_PATH = File.join(PROJECT_ROOT, 'app', 'ui', 'live_state.js')
   CMD_QUEUE_DIR = '/tmp/unimount_queue'
+  API_TOKEN_FILE = '/tmp/unimount_api.token'
   API_PORT = 19_845
 
   # Known GPT Partition Type GUIDs
@@ -120,7 +122,7 @@ module UniMount
             pid = cand_pid
             is_root = (cand_uid == 0)
             File.write(DAEMON_PID_FILE, "#{pid}\n#{is_root ? 'root' : 'user'}\n#{Time.now.to_i}") rescue nil
-            File.chmod(0o666, DAEMON_PID_FILE) rescue nil
+            File.chmod(0o644, DAEMON_PID_FILE) rescue nil
           end
         end
       rescue StandardError
@@ -1819,7 +1821,18 @@ module UniMount
     log('INFO', '=================================================================')
 
     File.write(DAEMON_PID_FILE, "#{Process.pid}\n#{root? ? 'root' : 'user'}\n#{Time.now.to_i}") rescue nil
-    File.chmod(0o666, DAEMON_PID_FILE) rescue nil
+    File.chmod(0o644, DAEMON_PID_FILE) rescue nil
+
+    api_token = SecureRandom.hex(32)
+    begin
+      atomic_write(API_TOKEN_FILE, api_token, chmod_mode: 0o600)
+      if root?
+        console_uid = (`stat -f %u /dev/console 2>/dev/null`.strip.to_i rescue 0)
+        File.chown(console_uid, nil, API_TOKEN_FILE) if console_uid > 0
+      end
+    rescue StandardError => e
+      log('WARN', "Gagal menulis API token file: #{e.message}")
+    end
 
     # Perform Startup Auto-Mount in a background thread ONLY when running as Root LaunchDaemon
     if root?
@@ -1892,11 +1905,20 @@ module UniMount
         res['Access-Control-Allow-Origin'] = origin_hdr
       end
       res['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
-      res['Access-Control-Allow-Headers'] = 'Content-Type'
+      res['Access-Control-Allow-Headers'] = 'Content-Type, X-UniMount-Token'
 
       if req.request_method == 'OPTIONS'
         res.status = 200
         res.body = '{}'
+        next
+      end
+
+      provided_tok = req['x-unimount-token'].to_s.strip
+      tok_match = provided_tok.bytesize == api_token.bytesize &&
+                  provided_tok.bytes.zip(api_token.bytes).reduce(0) { |acc, (a, b)| acc | (a ^ b) }.zero?
+      unless tok_match
+        res.status = 401
+        res.body = JSON.generate({ success: false, message: 'Unauthorized: invalid or missing X-UniMount-Token.' })
         next
       end
 
@@ -1922,8 +1944,9 @@ module UniMount
       res.body = JSON.generate({ success: false, message: e.message })
     end
 
-    log('INFO', "unimountd API aktif di http://127.0.0.1:#{API_PORT}/api")
+    log('INFO', "unimountd API aktif di http://127.0.0.1:#{API_PORT}/api (TokenAuth: ON)")
     server.start
+    File.delete(API_TOKEN_FILE) if File.exist?(API_TOKEN_FILE) rescue nil
     log('INFO', 'unimountd berhenti dengan bersih (Exit 0).')
   end
 
@@ -2191,7 +2214,7 @@ module UniMount
 
   def self.save_mounted_images(items)
     IMAGES_MUTEX.synchronize do
-      atomic_write(MOUNTED_IMAGES_FILE, JSON.pretty_generate(items), chmod_mode: 0o666)
+      atomic_write(MOUNTED_IMAGES_FILE, JSON.pretty_generate(items), chmod_mode: 0o644)
     end
   rescue StandardError
     nil
@@ -3345,13 +3368,13 @@ module UniMount
       begin
         if File.exist?(target_path) && File.writable?(target_path)
           File.write(target_path, js_content)
-          File.chmod(0o666, target_path) rescue nil
+          File.chmod(0o644, target_path) rescue nil
         else
           tmp_path = "/tmp/unimount_live_#{Process.pid}_#{rand(10000)}.tmp"
           File.write(tmp_path, js_content)
-          File.chmod(0o666, tmp_path) rescue nil
+          File.chmod(0o644, tmp_path) rescue nil
           (FileUtils.cp(tmp_path, target_path) rescue FileUtils.mv(tmp_path, target_path)) rescue nil
-          File.chmod(0o666, target_path) rescue nil
+          File.chmod(0o644, target_path) rescue nil
           File.delete(tmp_path) rescue nil
         end
       rescue StandardError => e

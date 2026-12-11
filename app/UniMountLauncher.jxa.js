@@ -54,7 +54,7 @@ function syncStateFromDaemonOrLocal(onDone) {
     return;
   }
   syncInFlight = true;
-  const cmd = "/usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1";
+  const cmd = "TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '{\"action\":\"status\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' write-state >/dev/null 2>&1";
   runAsyncShell(cmd, function() {
     syncInFlight = false;
     if (onDone) onDone();
@@ -62,7 +62,7 @@ function syncStateFromDaemonOrLocal(onDone) {
 }
 
 function sendCmdToDaemonOrLocal(cmdFile, onDone) {
-  const cmd = "/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1";
+  const cmd = "TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" --data-binary @'" + cmdFile + "' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' exec-file '" + cmdFile + "' >/dev/null 2>&1";
   runAsyncShell(cmd, onDone);
 }
 
@@ -230,7 +230,7 @@ ObjC.registerSubclass({
       types: ['void', ['id']],
       implementation: function(sender) {
         mainWindow.makeKeyAndOrderFront(null);
-        runAsyncShell("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1", function() {
+        runAsyncShell("TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '{\"action\":\"mount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' mount-all >/dev/null 2>&1", function() {
           syncStateFromDaemonOrLocal(function() {
             webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
           });
@@ -240,7 +240,7 @@ ObjC.registerSubclass({
     'unmountAllAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        runAsyncShell("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1", function() {
+        runAsyncShell("TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '{\"action\":\"unmount_all\"}' >/dev/null 2>&1 || /usr/bin/ruby '" + DAEMON_SCRIPT + "' unmount-all >/dev/null 2>&1", function() {
           syncStateFromDaemonOrLocal(function() {
             webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
           });
@@ -335,7 +335,7 @@ ObjC.registerSubclass({
         const fp = ObjC.unwrap(pathObj);
         const payload = JSON.stringify({ action: 'mount_image', file_path: fp, mode: 'ro' });
         const escaped = payload.replace(/'/g, "'\\''");
-        runAsyncShell("/usr/bin/curl -sf --max-time 60 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '" + escaped + "' >/dev/null 2>&1", function() {
+        runAsyncShell("TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 60 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '" + escaped + "' >/dev/null 2>&1", function() {
           syncStateFromDaemonOrLocal(function() {
             webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
           });
@@ -345,7 +345,7 @@ ObjC.registerSubclass({
     'clearRecentImagesAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        runAsyncShell("/usr/bin/curl -sf --max-time 10 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"clear_recent_images\"}' >/dev/null 2>&1", function() {
+        runAsyncShell("TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 10 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '{\"action\":\"clear_recent_images\"}' >/dev/null 2>&1", function() {
           syncStateFromDaemonOrLocal(function() {
             webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
           });
@@ -355,7 +355,7 @@ ObjC.registerSubclass({
     'exportDebugBundleAction:': {
       types: ['void', ['id']],
       implementation: function(sender) {
-        runAsyncShell("/usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '{\"action\":\"export_debug_bundle\"}' | /usr/bin/python3 -c \"import sys,json,subprocess; d=json.load(sys.stdin); p=d.get('zip_path',''); p and subprocess.run(['/usr/bin/open','-R',p])\" >/dev/null 2>&1", function() {
+        runAsyncShell("TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 30 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '{\"action\":\"export_debug_bundle\"}' | /usr/bin/python3 -c \"import sys,json,subprocess; d=json.load(sys.stdin); p=d.get('zip_path',''); p and subprocess.run(['/usr/bin/open','-R',p])\" >/dev/null 2>&1", function() {
           syncStateFromDaemonOrLocal(function() {
             webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
           });
@@ -559,7 +559,7 @@ function readLatestStateForTray() {
 
 function setMountProfileFromTray(profile) {
   const payload = JSON.stringify({ action: 'set_mount_profile', profile: profile });
-  runAsyncShell("/usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -d '" + payload + "' >/dev/null 2>&1", function() {
+  runAsyncShell("TOK=\"$(cat /tmp/unimount_api.token 2>/dev/null)\"; /usr/bin/curl -sf --max-time 15 -X POST http://127.0.0.1:19845/api -H 'Content-Type: application/json' -H \"X-UniMount-Token: $TOK\" -d '" + payload + "' >/dev/null 2>&1", function() {
     syncStateFromDaemonOrLocal(function() {
       webView.evaluateJavaScriptCompletionHandler($('refreshStatus();'), null);
     });

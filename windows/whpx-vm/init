@@ -338,17 +338,33 @@ case "$UM_FS" in
     ;;
 
   ufs)
-    OPTS="ro,ufstype=ufs2"
-    [ "$UM_MODE" = "rw" ] && OPTS="rw,ufstype=ufs2"
-    if mount -t ufs -o "$OPTS" "$MOUNT_DEV" /mnt/target 2>/dev/null; then
-      MOUNT_OK="1"
-      MOUNT_ENGINE="linux-ufs2 (GPLv2)"
-    else
-      OPTS="ro,ufstype=44bsd"
-      [ "$UM_MODE" = "rw" ] && OPTS="rw,ufstype=44bsd"
-      if mount -t ufs -o "$OPTS" "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+    if [ "$UM_MODE" = "rw" ]; then
+      if mount -t ufs -o rw,ufstype=ufs2 "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_ENGINE="linux-ufs2 (GPLv2)"
+        if awk '$2 == "/mnt/target" {print $4}' /proc/mounts | grep -qE '(^|,)ro(,|$)'; then
+          log "INFO: Linux kernel UFS2 driver mounted R/O (CONFIG_UFS_FS_WRITE disabled / dirty)."
+          MOUNT_EFFECTIVE_MODE="ro"
+          MOUNT_ENGINE="linux-ufs2 (GPLv2 RO)"
+        fi
+      elif mount -t ufs -o rw,ufstype=44bsd "$MOUNT_DEV" /mnt/target 2>/dev/null; then
         MOUNT_OK="1"
         MOUNT_ENGINE="linux-ufs1 (GPLv2)"
+        if awk '$2 == "/mnt/target" {print $4}' /proc/mounts | grep -qE '(^|,)ro(,|$)'; then
+          MOUNT_EFFECTIVE_MODE="ro"
+          MOUNT_ENGINE="linux-ufs1 (GPLv2 RO)"
+        fi
+      fi
+    fi
+    if [ "$MOUNT_OK" = "0" ]; then
+      if mount -t ufs -o ro,ufstype=ufs2 "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_EFFECTIVE_MODE="ro"
+        MOUNT_ENGINE="linux-ufs2 (GPLv2 RO)"
+      elif mount -t ufs -o ro,ufstype=44bsd "$MOUNT_DEV" /mnt/target 2>/dev/null; then
+        MOUNT_OK="1"
+        MOUNT_EFFECTIVE_MODE="ro"
+        MOUNT_ENGINE="linux-ufs1 (GPLv2 RO)"
       fi
     fi
     ;;

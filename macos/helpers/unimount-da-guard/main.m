@@ -17,6 +17,65 @@ static io_object_t g_notifier = 0;
 static dispatch_queue_t g_debounce_queue = NULL;
 static NSMutableDictionary<NSString *, dispatch_block_t> *g_pending_timers = nil;
 
+static NSString *read_api_token(void) {
+    NSArray<NSString *> *candidates = @[
+        @"/Library/Application Support/UniMount/run/api.token",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/UniMount/run/api.token"],
+        @"/tmp/unimount/api.token"
+    ];
+    for (NSString *path in candidates) {
+        NSString *tok = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        if (tok) {
+            NSString *trimmed = [tok stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (trimmed.length > 0) return trimmed;
+        }
+    }
+    return nil;
+}
+
+static NSDictionary *load_unimount_config(void) {
+    NSArray<NSString *> *candidates = @[
+        @"/Library/Application Support/UniMount/config.json",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/UniMount/config.json"]
+    ];
+    for (NSString *path in candidates) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (!data) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) return (NSDictionary *)obj;
+    }
+    return nil;
+}
+
+static void notify_unimountd_hotplug(NSString *bsdName) {
+    NSString *token = read_api_token();
+    if (!token) return;
+    NSDictionary *cfg = load_unimount_config();
+    NSDictionary *gs = [cfg[@"global_settings"] isKindOfClass:[NSDictionary class]] ? cfg[@"global_settings"] : nil;
+    NSString *profile = [gs[@"mount_profile"] isKindOfClass:[NSString class]] ? gs[@"mount_profile"] : @"";
+    BOOL autoMount = [gs[@"auto_mount_on_plug"] respondsToSelector:@selector(boolValue)] ? [gs[@"auto_mount_on_plug"] boolValue] : NO;
+    NSString *action = (![profile isEqualToString:@"forensic"] && autoMount) ? @"mount_all" : @"status";
+
+    NSURL *url = [NSURL URLWithString:@"http://127.0.0.1:19845/api"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 3.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:token forHTTPHeaderField:@"X-UniMount-Token"];
+    NSDictionary *payload = @{ @"action": action, @"bsd_name": bsdName ?: @"" };
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        (void)data;
+        (void)resp;
+        if (err) {
+            fprintf(stderr, "[unimount-da-guard] IPC notify (%s) error: %s\n",
+                    action.UTF8String, err.localizedDescription.UTF8String);
+        }
+    }];
+    [task resume];
+}
+
 static DADissenterRef mount_approval_cb(DADiskRef disk, void *context) {
     (void)context;
     CFDictionaryRef desc = DADiskCopyDescription(disk);
@@ -28,15 +87,29 @@ static DADissenterRef mount_approval_cb(DADiskRef disk, void *context) {
     BOOL isWhole = [d[(__bridge NSString *)kDADiskDescriptionMediaWholeKey] boolValue];
     BOOL isLeaf = [d[(__bridge NSString *)kDADiskDescriptionMediaLeafKey] boolValue];
 
+    DADissenterRef dissenter = NULL;
     if (!isWhole && isLeaf && bsd.length > 0) {
-        if ([kind isEqualToString:@"ntfs"] || [kind isEqualToString:@"lifs"] ||
-            [content containsString:@"linux"] || [content containsString:@"freebsd"]) {
-            fprintf(stderr, "[unimount-da-guard] Pre-mount intercepted /dev/%s (kind=%s)\n",
-                    bsd.UTF8String, kind.UTF8String);
+        BOOL managedKind = ([kind isEqualToString:@"ntfs"] || [kind isEqualToString:@"lifs"] ||
+                            [kind isEqualToString:@"ufs"] ||
+                            [content containsString:@"linux"] || [content containsString:@"freebsd"] ||
+                            [content containsString:@"btrfs"] || [content containsString:@"xfs"]);
+        NSDictionary *cfg = load_unimount_config();
+        NSDictionary *gs = [cfg[@"global_settings"] isKindOfClass:[NSDictionary class]] ? cfg[@"global_settings"] : nil;
+        NSString *profile = [gs[@"mount_profile"] isKindOfClass:[NSString class]] ? gs[@"mount_profile"] : @"";
+        BOOL isForensic = [profile isEqualToString:@"forensic"];
+        BOOL daemonActive = (read_api_token() != nil);
+
+        if (isForensic || (managedKind && daemonActive)) {
+            fprintf(stderr, "[unimount-da-guard] Dissented /dev/%s (kind=%s, forensic=%d, daemon=%d)\n",
+                    bsd.UTF8String, kind.UTF8String, isForensic ? 1 : 0, daemonActive ? 1 : 0);
+            CFStringRef reason = isForensic
+                ? CFSTR("Blocked by UniMount Forensic Write-Blocker")
+                : CFSTR("Intercepted by UniMount DiskArbitration Guard");
+            dissenter = DADissenterCreate(kCFAllocatorDefault, kDAReturnBusy, reason);
         }
     }
     CFRelease(desc);
-    return NULL;
+    return dissenter;
 }
 
 static void disk_appeared_cb(DADiskRef disk, void *context) {
@@ -57,6 +130,7 @@ static void disk_appeared_cb(DADiskRef disk, void *context) {
         if (prev) dispatch_block_cancel(prev);
         dispatch_block_t block = dispatch_block_create(0, ^{
             fprintf(stderr, "[unimount-da-guard] Debounced 250ms hotplug ready: /dev/%s\n", bsd.UTF8String);
+            notify_unimountd_hotplug(bsd);
             [g_pending_timers removeObjectForKey:bsd];
         });
         g_pending_timers[bsd] = block;

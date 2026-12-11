@@ -26,6 +26,7 @@ pub mod mount;
 pub mod naming;
 pub mod security;
 pub mod superblock;
+pub mod ufs2;
 pub mod win32_disk;
 
 pub const VERSION: &str = "1.0.0";

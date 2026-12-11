@@ -276,9 +276,9 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         }
     }
 
-    // 12. Btrfs ("_BHRfS_M" at offset 0x10040 = 65600) & UFS2 (4096B aligned read for 4Kn drives!)
+    // 12. Btrfs ("_BHRfS_M" at offset 0x10040 = 65600) & UFS2 (8192B aligned read for 4Kn & SBLOCKSIZE)
     if reader.seek(SeekFrom::Start(65_536)).is_ok() {
-        let mut buf64 = vec![0u8; 4096];
+        let mut buf64 = vec![0u8; 8192];
         if let Some(n64) = read_some(reader, &mut buf64) {
             buf64.truncate(n64);
             if buf64.len() >= 556 && &buf64[64..72] == b"_BHRfS_M" {
@@ -299,10 +299,40 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
                 let ufs_magic_be =
                     u32::from_be_bytes([buf64[1372], buf64[1373], buf64[1374], buf64[1375]]);
                 if ufs_magic == 0x1954_0119 || ufs_magic_be == 0x1954_0119 {
+                    let state = if ufs_magic == 0x1954_0119 {
+                        let fs_fmod = buf64[208] as i8;
+                        let fs_clean = buf64[209] as i8;
+                        let fs_sbsize = i32::from_le_bytes([
+                            buf64[104], buf64[105], buf64[106], buf64[107],
+                        ]);
+                        let fs_ckhash = u32::from_le_bytes([
+                            buf64[1304], buf64[1305], buf64[1306], buf64[1307],
+                        ]);
+                        let fs_metackhash = u32::from_le_bytes([
+                            buf64[1308], buf64[1309], buf64[1310], buf64[1311],
+                        ]);
+                        let fs_flags = u32::from_le_bytes([
+                            buf64[1312], buf64[1313], buf64[1314], buf64[1315],
+                        ]);
+                        let sb_hash_bad = (fs_metackhash & crate::ufs2::CK_SUPERBLOCK) != 0
+                            && (1376..=8192).contains(&fs_sbsize)
+                            && crate::ufs2::calc_ufs2_sb_ckhash(&buf64, fs_sbsize as usize)
+                                .map(|c| c != fs_ckhash)
+                                .unwrap_or(false);
+                        if sb_hash_bad {
+                            "corrupted"
+                        } else if fs_clean == 0 || fs_fmod != 0 || (fs_flags & crate::ufs2::FS_UNCLEAN) != 0 {
+                            "dirty"
+                        } else {
+                            "clean"
+                        }
+                    } else {
+                        "clean"
+                    };
                     return Some(SuperblockInfo {
                         fs: "ufs".to_string(),
                         label: None,
-                        state: "clean".to_string(),
+                        state: state.to_string(),
                         family: "winfsp_ufs".to_string(),
                         encrypted: false,
                         encryption_type: None,
