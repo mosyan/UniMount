@@ -26,6 +26,16 @@ pub fn mount_via_vm_or_lkl(
     mount_point: &str,
     read_only: bool,
 ) -> Value {
+    mount_via_vm_or_lkl_with_secret(device_node, fs_type, mount_point, read_only, None)
+}
+
+pub fn mount_via_vm_or_lkl_with_secret(
+    device_node: &str,
+    fs_type: &str,
+    mount_point: &str,
+    read_only: bool,
+    secret_pw: Option<&str>,
+) -> Value {
     let caps = get_platform_capabilities(false);
 
     // 0. If user-space `lklfuse` is installed (fast & zero-VM, ideal on AMD Hackintosh!)
@@ -135,8 +145,65 @@ pub fn mount_via_vm_or_lkl(
                 format!("q35,accel={}", accel)
             };
             let mode_tag = if caps.is_amd_hackintosh { "qemu_tcg" } else { "qemu_hvf" };
-            let _ = (qemu, machine, mode_tag);
-            // Spawned asynchronously in full VM bundle; report actionable status if VM image missing
+            let ro_flag = if read_only { "1" } else { "0" };
+            let drive_opt = format!(
+                "file={},format=raw,if=virtio,cache=none{}",
+                device_node,
+                if read_only { ",readonly=on" } else { "" }
+            );
+            let append_arg = format!(
+                "console=ttyS0 quiet unimount_fs={} unimount_ro={}",
+                fs_type, ro_flag
+            );
+            let mut cmd = Command::new(&qemu);
+            cmd.args([
+                "-machine",
+                &machine,
+                "-m",
+                "256M",
+                "-smp",
+                "2",
+                "-display",
+                "none",
+                "-kernel",
+                &kernel.to_string_lossy(),
+                "-initrd",
+                &initrd.to_string_lossy(),
+                "-append",
+                &append_arg,
+                "-drive",
+                &drive_opt,
+                "-netdev",
+                "user,id=net0,restrict=on",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+            if let Some(pw) = secret_pw {
+                if !pw.is_empty() {
+                    cmd.env("UNIMOUNT_CRYPTO_PASS", pw);
+                }
+            }
+            if let Ok(mut child) = cmd.spawn() {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                if let Ok(None) = child.try_wait() {
+                    let pid = child.id();
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    log(
+                        "INFO",
+                        &format!("[{}] Started QEMU fallback pid={} for {} ({})", mode_tag, pid, device_node, fs_type),
+                    );
+                    return json!({
+                        "success": true,
+                        "driver": mode_tag,
+                        "pid": pid,
+                        "mount_point": mount_point,
+                        "message": format!("Mounted {} ({}) via QEMU ({}).", device_node, fs_type, mode_tag)
+                    });
+                }
+            }
         }
     }
 

@@ -58,6 +58,12 @@ static bool read_raw_superblock_win32(uint32_t disk_num, uint64_t offset, Superb
     bool ok0 = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) &&
                ReadFile(h, head, sizeof(head), &read0, nullptr) && read0 > 0;
 
+    uint8_t sec8[4096] = {0};
+    DWORD read8 = 0;
+    li.QuadPart = static_cast<LONGLONG>(offset + 8192ULL);
+    bool ok8 = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) &&
+               ReadFile(h, sec8, sizeof(sec8), &read8, nullptr) && read8 > 0;
+
     uint8_t sec64[4096] = {0};
     DWORD read64 = 0;
     li.QuadPart = static_cast<LONGLONG>(offset + 65536ULL);
@@ -65,9 +71,10 @@ static bool read_raw_superblock_win32(uint32_t disk_num, uint64_t offset, Superb
                 ReadFile(h, sec64, sizeof(sec64), &read64, nullptr) && read64 > 0;
 
     CloseHandle(h);
-    if (!ok0 && !ok64) return false;
+    if (!ok0 && !ok8 && !ok64) return false;
     return inspect_superblock_bytes(ok0 ? head : nullptr, read0,
-                                    ok64 ? sec64 : nullptr, read64, out);
+                                    ok64 ? sec64 : nullptr, read64, out,
+                                    ok8 ? sec8 : nullptr, read8);
 }
 #endif
 

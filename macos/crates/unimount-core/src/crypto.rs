@@ -256,7 +256,13 @@ pub fn unlock_encrypted_volume(
             }
         }
         "luks" | "luks2" => {
-            crate::vm_bridge::mount_via_vm_or_lkl(&dev_node, &detected_enc, &mp, ro)
+            crate::vm_bridge::mount_via_vm_or_lkl_with_secret(
+                &dev_node,
+                &detected_enc,
+                &mp,
+                ro,
+                (!secret_pw.is_empty()).then_some(secret_pw.as_str()),
+            )
         }
         other => json!({
             "success": false,

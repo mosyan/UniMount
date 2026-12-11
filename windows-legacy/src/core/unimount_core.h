@@ -129,7 +129,8 @@ struct UniMountConfig {
 MagicResult detect_image_magic(const std::string& path);
 bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
                               const uint8_t* sec64, size_t sec64_len,
-                              SuperblockInfo& out);
+                              SuperblockInfo& out,
+                              const uint8_t* sec8 = nullptr, size_t sec8_len = 0);
 
 // Smart Naming & Classification
 bool is_meaningful_name(const std::string& s);

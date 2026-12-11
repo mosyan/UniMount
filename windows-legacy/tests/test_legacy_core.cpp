@@ -126,7 +126,11 @@ static void test_superblocks() {
     ufs[1372] = 0x19; ufs[1373] = 0x01; ufs[1374] = 0x54; ufs[1375] = 0x19;
     assert(inspect_superblock_bytes(nullptr, 0, ufs.data(), ufs.size(), sb));
     assert(sb.fs == "ufs");
-    std::cout << "PASS superblock: FreeBSD UFS2\n";
+    std::vector<uint8_t> ufs1(2048, 0);
+    ufs1[1372] = 0x54; ufs1[1373] = 0x19; ufs1[1374] = 0x01; ufs1[1375] = 0x00;
+    assert(inspect_superblock_bytes(nullptr, 0, nullptr, 0, sb, ufs1.data(), ufs1.size()));
+    assert(sb.fs == "ufs");
+    std::cout << "PASS superblock: FreeBSD UFS1 & UFS2\n";
 
     // ReFS & FAT16
     std::vector<uint8_t> refs(512, 0);

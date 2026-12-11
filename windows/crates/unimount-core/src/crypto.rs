@@ -137,7 +137,7 @@ pub fn unlock_encrypted_volume(
                 // Unlock via WMI/CIM using environment variable so Recovery Key NEVER appears in process argv!
                 let dev_id_q = ps_single_quote(&format!("{}:", drive_letter)).unwrap_or_else(|_| "''".to_string());
                 let ps_unlock = format!(
-                    "$v = Get-CimInstance -Namespace root\\cimv2\\Security\\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter (\"DriveLetter='\" + {} + \"'\") -ErrorAction SilentlyContinue; \
+                    "$v = Get-CimInstance -Namespace root\\cimv2\\Security\\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter (\"DriveLetter=\" + {}) -ErrorAction SilentlyContinue; \
                      if ($v) {{ $r = Invoke-CimMethod -InputObject $v -MethodName UnlockWithNumericalPassword -Arguments @{{ NumericalPassword = $env:UNIMOUNT_RK }}; if ($r.ReturnValue -eq 0) {{ exit 0 }} else {{ Write-Error (\"CIM code \" + $r.ReturnValue); exit 1 }} }} else {{ exit 2 }}",
                     dev_id_q
                 );

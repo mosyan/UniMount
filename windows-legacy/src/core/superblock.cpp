@@ -35,7 +35,8 @@ static std::string read_cstr(const uint8_t* p, size_t max_len) {
 
 bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
                               const uint8_t* sec64, size_t sec64_len,
-                              SuperblockInfo& out) {
+                              SuperblockInfo& out,
+                              const uint8_t* sec8, size_t sec8_len) {
     out = SuperblockInfo{};
 
     if (head && head_len >= 64) {
@@ -136,14 +137,31 @@ bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
         }
     }
 
-    // 13. Btrfs ("_BHRfS_M" at 65536 + 64) & 14. FreeBSD UFS2 / UFS1 (0x19540119 / 0x00011954 at 65536 + 1372)
+    // 12b. FreeBSD UFS1 (offset 8192 + 1372, magic 0x00011954 LE/BE)
+    if (sec8 && sec8_len >= 1376) {
+        uint32_t ufs1_le = rd_le32(sec8 + 1372);
+        uint32_t ufs1_be = (static_cast<uint32_t>(sec8[1372]) << 24) |
+                           (static_cast<uint32_t>(sec8[1373]) << 16) |
+                           (static_cast<uint32_t>(sec8[1374]) << 8) |
+                           static_cast<uint32_t>(sec8[1375]);
+        if (ufs1_le == 0x00011954U || ufs1_be == 0x00011954U) {
+            out = {"ufs", "", "clean", "ufs_driver", false, ""};
+            return true;
+        }
+    }
+
+    // 13. Btrfs ("_BHRfS_M" at 65536 + 64) & 14. FreeBSD UFS2 (0x19540119 at 65536 + 1372)
     if (sec64 && sec64_len >= 556 && std::memcmp(sec64 + 64, "_BHRfS_M", 8) == 0) {
         out = {"btrfs", read_cstr(sec64 + 299, 256), "clean", "winbtrfs", false, ""};
         return true;
     }
     if (sec64 && sec64_len >= 1376) {
         uint32_t ufs_m = rd_le32(sec64 + 1372);
-        if (ufs_m == 0x19540119U || ufs_m == 0x00011954U) {
+        uint32_t ufs_m_be = (static_cast<uint32_t>(sec64[1372]) << 24) |
+                            (static_cast<uint32_t>(sec64[1373]) << 16) |
+                            (static_cast<uint32_t>(sec64[1374]) << 8) |
+                            static_cast<uint32_t>(sec64[1375]);
+        if (ufs_m == 0x19540119U || ufs_m_be == 0x19540119U) {
             out = {"ufs", "", "clean", "ufs_driver", false, ""};
             return true;
         }

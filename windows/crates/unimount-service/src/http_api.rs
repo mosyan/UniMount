@@ -241,8 +241,74 @@ fn process_request(mut req: tiny_http::Request, api_token: &str) {
     }
 }
 
+#[cfg(windows)]
+fn bind_exclusive_loopback(port: u16) -> Result<std::net::TcpListener, String> {
+    use std::os::windows::io::FromRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        bind, closesocket, htons, listen, setsockopt, socket, socklen_t, WSAStartup, AF_INET,
+        INADDR_LOOPBACK, INVALID_SOCKET, SOCKADDR_IN, SOCKET_ERROR, SOCK_STREAM, SOL_SOCKET,
+        SO_EXCLUSIVEADDRUSE, WSADATA,
+    };
+
+    unsafe {
+        let mut wsa: WSADATA = std::mem::zeroed();
+        let rc = WSAStartup(0x0202, &mut wsa);
+        if rc != 0 {
+            return Err(format!("WSAStartup failed with code {}", rc));
+        }
+
+        let sock = socket(AF_INET as i32, SOCK_STREAM, 0);
+        if sock == INVALID_SOCKET {
+            return Err("WinSock socket() failed".to_string());
+        }
+
+        let excl: i32 = 1;
+        if setsockopt(
+            sock,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&excl as *const i32).cast::<u8>(),
+            std::mem::size_of::<i32>() as i32,
+        ) == SOCKET_ERROR
+        {
+            closesocket(sock);
+            return Err("setsockopt(SO_EXCLUSIVEADDRUSE) failed".to_string());
+        }
+
+        let mut sa: SOCKADDR_IN = std::mem::zeroed();
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(port);
+        sa.sin_addr.S_un.S_addr = u32::to_be(INADDR_LOOPBACK);
+
+        if bind(
+            sock,
+            (&sa as *const SOCKADDR_IN).cast(),
+            std::mem::size_of::<SOCKADDR_IN>() as socklen_t,
+        ) == SOCKET_ERROR
+        {
+            closesocket(sock);
+            return Err(format!("WinSock bind(127.0.0.1:{}) failed", port));
+        }
+
+        if listen(sock, 128) == SOCKET_ERROR {
+            closesocket(sock);
+            return Err(format!("WinSock listen(127.0.0.1:{}) failed", port));
+        }
+
+        Ok(std::net::TcpListener::from_raw_socket(sock as _))
+    }
+}
+
 pub fn run_http_server(shutdown_flag: Arc<AtomicBool>, run_boot_mount: bool) -> Result<(), String> {
     let addr = format!("{}:{}", API_HOST, API_PORT);
+    #[cfg(windows)]
+    let server = {
+        let listener = bind_exclusive_loopback(API_PORT)
+            .map_err(|e| format!("Gagal bind HTTP API (SO_EXCLUSIVEADDRUSE) di {}: {}", addr, e))?;
+        Server::from_listener(listener, None)
+            .map_err(|e| format!("Gagal inisialisasi HTTP server di {}: {}", addr, e))?
+    };
+    #[cfg(not(windows))]
     let server = Server::http(&addr)
         .map_err(|e| format!("Gagal bind HTTP API di {}: {}", addr, e))?;
 
