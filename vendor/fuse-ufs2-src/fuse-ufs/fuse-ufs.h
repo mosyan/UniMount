@@ -314,7 +314,7 @@ int ufs_file_read(ufs_file_t file, void *buf, unsigned int wanted,
 			unsigned int *got);
 int ufs_block_alloc(uufsd_t *ufs, struct inode* inode, int size, ufs2_daddr_t *blkno);
 int ufs_set_block(uufsd_t *fs, struct inode *inode, blk_t fbn, ufs2_daddr_t blockno);
-int ufs_truncate(uufsd_t *ufs, struct ufs_vnode *vnode, int newsize);
+int ufs_truncate(uufsd_t *ufs, struct ufs_vnode *vnode, off_t newsize);
 void ufs_block_free( uufsd_t *ufs, struct ufs_vnode *vnode, ufs2_daddr_t bno,
 			long size, ino_t inum);
 int ufs_file_open2(uufsd_t *fs, ino_t ino, struct ufs_vnode *vnode,

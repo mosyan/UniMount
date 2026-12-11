@@ -211,6 +211,12 @@ struct WinFspMountRecord {
     drive_letter: String,
     pid: u32,
     engine: String,
+    #[serde(default = "default_winfsp_mode")]
+    mode: String,
+}
+
+fn default_winfsp_mode() -> String {
+    "ro".to_string()
 }
 
 fn winfsp_mounts_file() -> PathBuf {
@@ -271,7 +277,13 @@ fn save_winfsp_mounts_unlocked(list: &[WinFspMountRecord]) {
     }
 }
 
-pub(crate) fn register_winfsp_mount(part: &PartitionInfo, drive_letter: &str, pid: u32, engine: &str) {
+pub(crate) fn register_winfsp_mount(
+    part: &PartitionInfo,
+    drive_letter: &str,
+    pid: u32,
+    engine: &str,
+    mode: &str,
+) {
     let _g = WINFSP_MOUNTS_MUTEX.lock();
     let mut list = load_winfsp_mounts_unlocked();
     list.retain(|m| !m.gpt_uuid.eq_ignore_ascii_case(&part.gpt_uuid));
@@ -281,6 +293,7 @@ pub(crate) fn register_winfsp_mount(part: &PartitionInfo, drive_letter: &str, pi
         drive_letter: drive_letter.to_string(),
         pid,
         engine: engine.to_string(),
+        mode: mode.to_string(),
     });
     save_winfsp_mounts_unlocked(&list);
 }
@@ -818,10 +831,14 @@ pub fn flush_active_rw_volumes() {
         {
             continue;
         }
+        let is_foreign_fs = !matches!(
+            part.filesystem.as_str(),
+            "ntfs" | "refs" | "exfat" | "fat32" | "fat16" | "fat12"
+        );
         let managed = is_tracked_native_mount(&part.gpt_uuid)
             || has_tracked_winfsp_mount(&part)
             || has_tracked_whpx_mount(&part)
-            || part.rule.enabled;
+            || is_foreign_fs;
         if managed {
             flush_and_dismount_volume(&part.mount_point, &part.volume_guid_path, false);
         }
@@ -1102,7 +1119,7 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                 {
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if !matches!(child.try_wait(), Ok(Some(_))) {
-                        register_winfsp_mount(&part, &target_mp, child.id(), "fuse2fs");
+                        register_winfsp_mount(&part, &target_mp, child.id(), "fuse2fs", &mode);
                         finalize_mount_bookkeeping(&part, &target_mp, &mode, false);
                         return json!({
                             "success": true,
@@ -1186,7 +1203,7 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                 {
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if !matches!(child.try_wait(), Ok(Some(_))) {
-                        register_winfsp_mount(&part, &target_mp, child.id(), "fuse-ufs");
+                        register_winfsp_mount(&part, &target_mp, child.id(), "fuse-ufs", &mode);
                         finalize_mount_bookkeeping(&part, &target_mp, &mode, false);
                         return json!({
                             "success": true,
@@ -1260,7 +1277,7 @@ pub fn mount_partition(identifier: &str, requested_mode: Option<&str>) -> Value 
                 {
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if !matches!(child.try_wait(), Ok(Some(_))) {
-                        register_winfsp_mount(&part, &target_mp, child.id(), "apfs-fuse");
+                        register_winfsp_mount(&part, &target_mp, child.id(), "apfs-fuse", "ro");
                         finalize_mount_bookkeeping(&part, &target_mp, "ro", false);
                         return json!({
                             "success": true,
@@ -1422,7 +1439,7 @@ pub fn unmount_partition(identifier: &str, force: bool) -> Value {
         .global_settings
         .mount_profile
         .eq_ignore_ascii_case("forensic");
-    if cfg.global_settings.anti_macos_junk
+    if (cfg.global_settings.anti_windows_junk && cfg.global_settings.anti_macos_junk)
         && !part.rule.write_blocker
         && !forensic_profile
         && part.read_write
@@ -1651,14 +1668,18 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
         if is_protected_from_bulk_ops(&part) {
             continue;
         }
+        let is_foreign_fs = !matches!(
+            part.filesystem.as_str(),
+            "ntfs" | "refs" | "exfat" | "fat32" | "fat16" | "fat12"
+        );
         let managed = is_tracked_native_mount(&part.gpt_uuid)
             || has_tracked_winfsp_mount(&part)
             || has_tracked_whpx_mount(&part)
-            || part.rule.enabled;
-        if !part.mounted && !has_tracked_winfsp_mount(&part) {
+            || is_foreign_fs;
+        if !part.mounted && !has_tracked_winfsp_mount(&part) && !has_tracked_whpx_mount(&part) {
             continue;
         }
-        // Only dismount volumes explicitly managed by UniMount (never unmount unrelated Windows D:\ data drives!)
+        // Only dismount volumes explicitly managed by UniMount or foreign OS partitions (never unmount unrelated Windows D:\ data drives!)
         if !managed {
             continue;
         }

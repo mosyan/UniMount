@@ -392,7 +392,7 @@ pub fn unlock_encrypted_volume(
                             });
                         }
                         if let Some(ref p) = part {
-                            register_winfsp_mount(p, &target_mp, child.id(), "apfs-fuse");
+                            register_winfsp_mount(p, &target_mp, child.id(), "apfs-fuse", "ro");
                         }
                         invalidate_status_cache();
                         json!({

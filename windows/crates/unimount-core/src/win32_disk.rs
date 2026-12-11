@@ -1197,7 +1197,7 @@ fn merge_user_mode_and_whpx_mounts(partitions: &mut [PartitionInfo]) {
         device: String,
         #[serde(default)]
         partition: u32,
-        #[serde(default)]
+        #[serde(default, alias = "drive_letter")]
         mount_point: String,
         #[serde(default)]
         mode: String,

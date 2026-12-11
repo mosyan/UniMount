@@ -1,7 +1,8 @@
 #!/bin/zsh
 set -e
 
-PROJECT_ROOT="/Users/mosyans/Sites/UniMount"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VENDOR_FUSE2FS="$PROJECT_ROOT/vendor/e2fsprogs/1.47.0/sbin/fuse2fs"
 LOG_FILE="/var/log/unimountd.log"
 

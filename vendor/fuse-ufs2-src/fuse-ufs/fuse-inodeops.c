@@ -626,15 +626,16 @@ int
 ufs_clear_indirect(uufsd_t *fs, struct inode *inode, blk_t fbn)
 {
 	int nindir = fs->d_fs.fs_nindir;
-	fbn -= NDADDR;
 	ufs2_daddr_t tempblock;
 	int index;
-	char *blockbuf;
+	char *blockbuf = NULL;
 	int blksize = fs->d_fs.fs_bsize;
 
-	if (fbn < NDADDR || (fbn % nindir))
+	if (fbn < NDADDR)
 		return 0;
-
+	fbn -= NDADDR;
+	if (fbn % nindir)
+		return 0;
 
 	int indir = fbn / nindir;
 	if (indir == 0) {
@@ -653,12 +654,13 @@ ufs_clear_indirect(uufsd_t *fs, struct inode *inode, blk_t fbn)
 			tempblock = inode->i_din2.di_ib[1];
 
 			if (!tempblock) {
+				ufs_free_mem(&blockbuf);
 				return 0;
 			}
 
 			if (blkread(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize) == -1) {
 				debugf("Unable to read block %d\n", tempblock);
-				ufs_free_mem(blockbuf);
+				ufs_free_mem(&blockbuf);
 				return -1;
 			}
 
@@ -670,32 +672,34 @@ ufs_clear_indirect(uufsd_t *fs, struct inode *inode, blk_t fbn)
 				(void)blkwrite(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize);
 			}
 		} else {
-			/* Block lies in 3nd indirect block */
+			/* Block lies in 3rd indirect block */
 			fbn = fbn - nindir * nindir;
-			tempblock = inode->i_din2.di_ib[1];
+			tempblock = inode->i_din2.di_ib[2];
 			if (!tempblock) {
+				ufs_free_mem(&blockbuf);
 				return 0;
 			}
 
 			if (blkread(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize) == -1) {
 				debugf("Unable to read block %d\n", tempblock);
-				ufs_free_mem(blockbuf);
+				ufs_free_mem(&blockbuf);
 				return -1;
 			}
 			index = fbn / (nindir * nindir);
 			tempblock = *((ufs2_daddr_t *)blockbuf + index);
 
 			if (!tempblock) {
+				ufs_free_mem(&blockbuf);
 				return 0;
 			}
 
 			/* At 2nd level */
 			if (blkread(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize) == -1) {
 				debugf("Unable to read block %d\n", tempblock);
-				ufs_free_mem(blockbuf);
+				ufs_free_mem(&blockbuf);
 				return -1;
 			}
-			index = fbn / nindir;
+			index = (fbn / nindir) % nindir;
 			if (*((ufs2_daddr_t *)blockbuf + index)) {
 				ufs_block_free(fs, inode2vnode(inode),
 					       *((ufs2_daddr_t *)blockbuf + index),
@@ -704,12 +708,13 @@ ufs_clear_indirect(uufsd_t *fs, struct inode *inode, blk_t fbn)
 				(void)blkwrite(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize);
 			}
 		}
+		ufs_free_mem(&blockbuf);
 	}
 	return 0;
 }
 
 int
-ufs_truncate(uufsd_t *ufs, struct ufs_vnode *vnode, int newsize)
+ufs_truncate(uufsd_t *ufs, struct ufs_vnode *vnode, off_t newsize)
 {
 	struct inode *inode = vnode2inode(vnode);
 	struct fs *fs = &ufs->d_fs;

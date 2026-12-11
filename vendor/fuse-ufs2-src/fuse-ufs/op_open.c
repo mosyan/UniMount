@@ -56,6 +56,11 @@ int op_open (const char *path, struct fuse_file_info *fi)
 	debugf("enter");
 	debugf("path = %s", path);
 
+	if (((fi->flags & O_ACCMODE) != O_RDONLY) && ufs->d_fs.fs_ronly) {
+		debugf("op_open(%s): write open rejected on read-only mount", path);
+		return -EROFS;
+	}
+
 	file = do_open(ufs, path, fi->flags);
 	if (file == NULL) {
 		debugf("do_open(%s); failed", path);

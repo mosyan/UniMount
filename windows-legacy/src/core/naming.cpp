@@ -111,7 +111,10 @@ std::string pick_available_drive_letter(const std::vector<char>& used,
             return std::string(1, ch) + ":\\";
         }
     }
-    return "Z:\\";
+    if (!is_used('D')) {
+        return "D:\\";
+    }
+    return "";
 }
 
 std::string classify_gpt_type_guid(const std::string& guid) {

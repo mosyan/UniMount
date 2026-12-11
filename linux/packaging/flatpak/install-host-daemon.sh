@@ -44,9 +44,10 @@ RuntimeDirectory=unimount
 RuntimeDirectoryMode=0755
 StateDirectory=unimount
 StateDirectoryMode=0755
-ProtectClock=yes
+# Note: ProtectClock / ProtectKernelLogs are intentionally omitted because systemd
+# creates a private slave mount namespace for them, preventing host mount propagation
+# under /run/media/<user>/ and blocking /dev/kmsg storage panic monitoring.
 ProtectHostname=yes
-ProtectKernelLogs=yes
 LockPersonality=yes
 RestrictRealtime=yes
 

@@ -511,6 +511,7 @@ $mounts += [PSCustomObject]@{
     device        = $Device
     partition     = $Partition
     drive_letter  = "$DriveClean\"
+    mount_point   = "$DriveClean\"
     format        = $Format
     mode          = $EffMode
     transport     = $transport

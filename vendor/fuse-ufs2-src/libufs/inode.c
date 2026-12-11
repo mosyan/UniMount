@@ -71,8 +71,11 @@ getino(struct uufsd *disk, void **dino, ino_t inode, int *mode)
 	}
 	if (inode >= min && inode < max)
 		goto gotit;
-	bread(disk, fsbtodb(fs, ino_to_fsba(fs, inode)), inoblock,
-	    fs->fs_bsize);
+	if (bread(disk, fsbtodb(fs, ino_to_fsba(fs, inode)), inoblock,
+	    fs->fs_bsize) == -1) {
+		ERROR(disk, "unable to read inode block");
+		return (-1);
+	}
 	disk->d_inomin = min = inode - (inode % INOPB(fs));
 	disk->d_inomax = max = min + INOPB(fs);
 gotit:	switch (disk->d_ufs) {

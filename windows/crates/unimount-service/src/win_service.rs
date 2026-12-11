@@ -66,12 +66,12 @@ pub mod scm {
                     ServiceControlHandlerResult::NoError
                 }
                 ServiceControl::PowerEvent(PowerEventParam::QuerySuspend | PowerEventParam::Suspend) => {
-                    // Flush dirty R/W buffers immediately before Sleep/Hibernate; unmount foreign mounts if configured
+                    // Flush dirty R/W buffers immediately before Sleep/Hibernate; unmount foreign mounts ONLY if unmount_on_sleep is explicitly enabled
                     let _ = std::thread::spawn(|| {
                         flush_active_rw_volumes();
                         let cfg = unimount_core::config::load_config();
-                        if cfg.global_settings.unmount_on_sleep || cfg.global_settings.safe_unmount_on_shutdown {
-                            log("INFO", "[POWER-GUARD] Sistem akan Sleep/Hibernate — flush & unmount partisi/VM aktif...");
+                        if cfg.global_settings.unmount_on_sleep {
+                            log("INFO", "[POWER-GUARD] Sistem akan Sleep/Hibernate — flush & unmount partisi/VM aktif (unmount_on_sleep=true)...");
                             let _ = unmount_all_managed(true);
                         }
                     });

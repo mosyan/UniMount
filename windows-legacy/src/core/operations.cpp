@@ -171,7 +171,9 @@ static std::string do_benchmark(const std::string& id) {
     if (!find_partition(id, part, false) || !part.mounted) {
         return json::result(false, "Partition must be mounted before running Quick I/O Benchmark.");
     }
-    bool writable = part.read_write && !part.rule.write_blocker;
+    UniMountConfig cfg = load_config();
+    bool forensic = (cfg.global_settings.mount_profile == "forensic");
+    bool writable = part.read_write && !part.rule.write_blocker && !part.is_host_os_drive && !forensic;
     std::string bench_path = part.mount_point + ".unimount_bench.tmp";
     const size_t mb = 32; // 32MB lightweight test friendly to XP/older HDDs
     std::vector<char> chunk(1024 * 1024, 0x55);
@@ -473,9 +475,17 @@ std::string handle_action_json(const std::string& action, const std::string& pay
         if (!find_partition(json::get_string(payload, "id"), part, false)) {
             return "{\"healthy\":false,\"status\":\"error\",\"message\":\"Partition not found.\"}";
         }
-        return "{\"healthy\":true,\"clean\":true,\"status\":\"clean\",\"message\":\"Partition " +
+        bool is_clean = part.superblock_state.empty() ||
+                        part.superblock_state == "clean" ||
+                        part.superblock_state == "unknown";
+        std::string st = part.superblock_state.empty() ? "clean" : part.superblock_state;
+        return std::string("{\"healthy\":") + (is_clean ? "true" : "false") +
+               ",\"clean\":" + (is_clean ? "true" : "false") +
+               ",\"dirty\":" + (is_clean ? "false" : "true") +
+               ",\"status\":" + json::quote(st) +
+               ",\"message\":\"Partition " +
                json::esc(part.bsd_name) + " (" + json::esc(part.filesystem) + ") superblock status: " +
-               json::esc(part.superblock_state) + "\"}";
+               json::esc(st) + "\"}";
     }
     if (action == "repair") {
         PartitionInfo part;

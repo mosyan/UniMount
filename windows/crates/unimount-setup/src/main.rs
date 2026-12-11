@@ -855,7 +855,7 @@ fn perform_installation(app: &AppHandle<Wry>, options: InstallOptions) -> Value 
         let mut cfg: Value = fs::read_to_string(&cfg_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({ "version": "1.0.0", "global_settings": {}, "partitions": {} }));
+            .unwrap_or_else(|| json!({ "version": "1.0.0", "global_settings": {}, "partition_rules": {} }));
         if let Some(obj) = cfg.as_object_mut() {
             let gs = obj.entry("global_settings").or_insert_with(|| json!({}));
             if let Some(gso) = gs.as_object_mut() {

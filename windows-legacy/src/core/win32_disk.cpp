@@ -493,7 +493,9 @@ bool set_partition_readonly(const PartitionInfo& part, bool readonly) {
     if (part.mount_point.size() < 2 || part.mount_point.size() > 3 || part.mount_point[1] != ':') return false;
     char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(part.mount_point[0])));
     if (letter < 'D' || letter > 'Z' || letter == get_host_os_drive_letter()) return false;
-    std::string tmp_script = get_data_dir() + "\\wb_diskpart.txt";
+    std::string tmp_script = get_data_dir() + "\\wb_diskpart_" +
+                             std::to_string(GetCurrentProcessId()) + "_" +
+                             std::to_string(GetTickCount()) + ".txt";
     {
         std::ofstream f(tmp_script, std::ios::trunc);
         f << "select volume " << letter << "\n"

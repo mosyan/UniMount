@@ -545,7 +545,12 @@ function readLatestStateForTray() {
     const statePath = fm.fileExistsAtPath($(LIVE_STATE_JS)) ? LIVE_STATE_JS : (PROJECT_ROOT + '/app/ui/live_state.js');
     const raw = $.NSString.stringWithContentsOfFileEncodingError($(statePath), $.NSUTF8StringEncoding, null);
     if (!raw || raw.isNil()) return {};
-    const str = ObjC.unwrap(raw).replace(/^window\.__UNIMOUNT_LIVE_STATE__\s*=\s*/, '').replace(/;\s*$/, '');
+    const rawStr = ObjC.unwrap(raw).trim();
+    const str = rawStr
+      .replace(/^window\.__UNIMOUNT_RECEIVE_STATE__\s*\(/, '')
+      .replace(/\)\s*;?\s*$/, '')
+      .replace(/^window\.__UNIMOUNT_LIVE_STATE__\s*=\s*/, '')
+      .replace(/;\s*$/, '');
     return JSON.parse(str) || {};
   } catch (e) {
     return {};

@@ -273,10 +273,10 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 return json!({ "success": false, "message": "Parameter global_settings tidak valid." });
             };
             if let Some(prof) = gs_obj.get("mount_profile").and_then(|v| v.as_str()) {
-                if !matches!(prof.to_lowercase().as_str(), "normal" | "forensic") {
+                if !matches!(prof.to_lowercase().as_str(), "normal" | "forensic" | "minimalist") {
                     return json!({
                         "success": false,
-                        "message": "Nilai mount_profile tidak valid (hanya 'normal' atau 'forensic')."
+                        "message": "Nilai mount_profile tidak valid (hanya 'normal', 'forensic', atau 'minimalist')."
                     });
                 }
             }

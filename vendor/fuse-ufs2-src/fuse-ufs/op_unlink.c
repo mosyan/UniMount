@@ -57,15 +57,16 @@ int op_unlink (const char *path)
 	rt = do_readvnode(ufs, path, &r_ino, &r_vnode);
 	if (rt) {
 		debugf("do_readvnode(%s, &r_ino, &r_vnode); failed", path);
+		vnode_put(p_vnode, 0);
 		free_split(p_path, r_path);
 		return rt;
-
 	}
 	r_inode = vnode2inode(r_vnode);
 
 	if(S_ISDIR(r_inode->i_mode)) {
 		debugf("%s is a directory", path);
 		vnode_put(r_vnode, 0);
+		vnode_put(p_vnode, 0);
 		free_split(p_path, r_path);
 		return -EISDIR;
 	}

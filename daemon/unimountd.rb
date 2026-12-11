@@ -530,6 +530,7 @@ module UniMount
         end
 
         mounts[bsd] = {
+          bsd_name: bsd,
           mount_point: mp,
           read_only: ro,
           read_write: !ro,
@@ -1598,7 +1599,7 @@ module UniMount
         end
         out, err, st = Open3.capture3('/usr/sbin/diskutil', 'mount', 'readOnly', bsd)
         if st.success?
-          active_mp = fetch_active_mounts[bsd]
+          active_mp = fetch_active_mounts.dig(bsd, :mount_point) || mount_point
           log('INFO', "SUKSES mount UFS #{bsd} di #{active_mp} [Mode: Read-Only]")
           return { success: true, mode: 'ro', mount_point: active_mp, message: "Mounted #{bsd} (Read-Only) di #{active_mp}" }
         else
@@ -1646,9 +1647,9 @@ module UniMount
       Dir.rmdir(mount_point) rescue nil
       out, err, st = Open3.capture3('/usr/sbin/diskutil', 'mount', bsd)
       if st.success?
-        active_mp = fetch_active_mounts[bsd]
-        apply_macos_hygiene(active_mp, rule) if active_mp
-        return { success: true, message: out.strip }
+        active_mp = fetch_active_mounts.dig(bsd, :mount_point)
+        apply_macos_hygiene(active_mp, rule) if active_mp.is_a?(String) && !active_mp.empty?
+        return { success: true, mount_point: active_mp, message: out.strip }
       else
         return { success: false, message: (err + out).strip }
       end
@@ -1860,9 +1861,36 @@ module UniMount
     Signal.trap('INT')  { shutdown_proc.call('SIGINT') }
     Signal.trap('HUP')  { shutdown_proc.call('SIGHUP') }
 
+    allowed_origins = [
+      "http://127.0.0.1:#{API_PORT}",
+      "http://localhost:#{API_PORT}",
+      'http://tauri.localhost',
+      'https://tauri.localhost',
+      'tauri://localhost',
+      'null'
+    ]
+    allowed_hosts = ['127.0.0.1', 'localhost', "127.0.0.1:#{API_PORT}", "localhost:#{API_PORT}"]
+
     server.mount_proc '/api' do |req, res|
       res['Content-Type'] = 'application/json; charset=utf-8'
-      res['Access-Control-Allow-Origin'] = '*'
+      res['X-Content-Type-Options'] = 'nosniff'
+
+      host_hdr = req['host'].to_s.strip.downcase
+      unless host_hdr.empty? || allowed_hosts.include?(host_hdr)
+        res.status = 403
+        res.body = JSON.generate({ success: false, message: 'Forbidden Host header.' })
+        next
+      end
+
+      origin_hdr = req['origin'].to_s.strip
+      if !origin_hdr.empty?
+        unless allowed_origins.include?(origin_hdr)
+          res.status = 403
+          res.body = JSON.generate({ success: false, message: 'Forbidden Origin header.' })
+          next
+        end
+        res['Access-Control-Allow-Origin'] = origin_hdr
+      end
       res['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
       res['Access-Control-Allow-Headers'] = 'Content-Type'
 
@@ -1874,6 +1902,11 @@ module UniMount
 
       payload = req.body.to_s.empty? ? {} : (JSON.parse(req.body) rescue {})
       action = req.query['action'] || payload['action'] || 'status'
+      if req.request_method == 'GET' && !%w[status health lsof locks logs inspect_image].include?(action)
+        res.status = 405
+        res.body = JSON.generate({ success: false, message: "Action '#{action}' requires HTTP POST." })
+        next
+      end
 
       response_data = handle_action(action, payload)
       if action == 'status'
@@ -3115,6 +3148,7 @@ module UniMount
       locks.each do |l|
         pid = l[:pid].to_i
         next if pid <= 100 || pid == Process.pid
+        next if %w[kernel_task launchd WindowServer loginwindow].include?(l[:command].to_s)
         Process.kill('KILL', pid) rescue nil
       end
     end
@@ -3349,7 +3383,7 @@ if __FILE__ == $PROGRAM_NAME
       req = JSON.parse(File.read(req_file)) rescue {}
       File.delete(req_file) rescue nil
       act = req['action'] || 'status'
-      pay = req['payload'] || {}
+      pay = req['payload'].is_a?(Hash) ? req['payload'] : req
       res = UniMount.handle_action(act, pay)
       UniMount.write_live_state_js!({
         req_id: req['id'],

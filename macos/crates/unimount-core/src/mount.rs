@@ -347,9 +347,7 @@ pub fn repair_partition(id: &str) -> Value {
             };
             match Command::new(&ntfsfix).args(["-d", &part.device_node]).output() {
                 Ok(o) if o.status.success() => {
-                    if let Ok(mut cg) = CRASH_GUARD_UUIDS.lock() {
-                        cg.remove(&part.gpt_uuid);
-                    }
+                    clear_crash_guard_uuid(&part.gpt_uuid);
                     json!({ "success": true, "message": format!("NTFS dirty bit cleared cleanly on {} via ntfsfix -d.", part.bsd_name) })
                 }
                 Ok(o) => json!({ "success": false, "message": String::from_utf8_lossy(&o.stderr).trim() }),
@@ -362,9 +360,7 @@ pub fn repair_partition(id: &str) -> Value {
             };
             match Command::new(&e2fsck).args(["-p", &part.device_node]).output() {
                 Ok(o) if matches!(o.status.code(), Some(0) | Some(1)) => {
-                    if let Ok(mut cg) = CRASH_GUARD_UUIDS.lock() {
-                        cg.remove(&part.gpt_uuid);
-                    }
+                    clear_crash_guard_uuid(&part.gpt_uuid);
                     json!({ "success": true, "message": format!("e2fsck -p repaired {} cleanly.", part.bsd_name) })
                 }
                 Ok(o) => json!({ "success": false, "message": String::from_utf8_lossy(&o.stderr).trim() }),

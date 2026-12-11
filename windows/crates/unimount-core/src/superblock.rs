@@ -242,7 +242,7 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         });
     }
     if buf0.len() >= 62 && (&buf0[54..62] == b"FAT16   " || &buf0[54..62] == b"FAT12   ") {
-        let fs_tag = if &buf0[54..62] == b"FAT16   " { "fat16" } else { "fat32" };
+        let fs_tag = if &buf0[54..62] == b"FAT16   " { "fat16" } else { "fat12" };
         let label = cstr_from_slice(&buf0[43..54]);
         return Some(SuperblockInfo {
             fs: fs_tag.to_string(),

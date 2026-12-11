@@ -325,10 +325,15 @@ if (-not $dl) {
 }
 
 pub fn mount_image_or_archive(file_path: &str, mode_req: &str) -> Value {
-    mount_image_internal(file_path, mode_req, true)
+    mount_image_internal(file_path, mode_req, true, false)
 }
 
-fn mount_image_internal(file_path: &str, mode_req: &str, record_recent: bool) -> Value {
+fn mount_image_internal(
+    file_path: &str,
+    mode_req: &str,
+    record_recent: bool,
+    allow_isolated_overlay_rw: bool,
+) -> Value {
     let clean_owned = strip_verbatim_prefix(file_path.trim());
     let path_str = clean_owned.as_str();
     if path_str.is_empty() || path_str.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
@@ -344,7 +349,11 @@ fn mount_image_internal(file_path: &str, mode_req: &str, record_recent: bool) ->
 
     let cfg = load_config();
     let forensic = cfg.global_settings.mount_profile.eq_ignore_ascii_case("forensic");
-    let mode = if forensic || mode_req != "rw" { "ro" } else { "rw" };
+    let mode = if (forensic && !allow_isolated_overlay_rw) || mode_req != "rw" {
+        "ro"
+    } else {
+        "rw"
+    };
 
     let fmt = detect_image_format(path);
     if record_recent {
@@ -1039,8 +1048,8 @@ pub fn mount_image_overlay(file_path: &str) -> Value {
             .output();
         match create {
             Ok(o) if o.status.success() => {
-                // Temporarily bypass global forensic read-only for the isolated overlay file ONLY if needed? Wait: VirtDisk still mounts diff_vhdx RW when requested; if forensic profile is ON, use ReadWrite on diff_vhdx ONLY (original is backing file!)
-                let mut res = mount_image_internal(&diff_vhdx.to_string_lossy(), "rw", false);
+                // Mount isolated differencing VHDX RW even under Forensic profile (backing evidence file remains strictly 0-bit untouched; Commit is still blocked in Forensic mode).
+                let mut res = mount_image_internal(&diff_vhdx.to_string_lossy(), "rw", false, true);
                 if res["success"] == true {
                     let fname = Path::new(path_str)
                         .file_name()

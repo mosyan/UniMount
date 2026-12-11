@@ -124,7 +124,11 @@ pub fn unlock_encrypted_volume(
             args.push("--".to_string());
             args.push(stage.to_string_lossy().to_string());
 
-            match Command::new(&dislocker).args(&args).output() {
+            let dl_out = Command::new(&dislocker).args(&args).output();
+            for a in &mut args {
+                zeroize_string(a);
+            }
+            match dl_out {
                 Ok(o) if o.status.success() => {
                     let dl_file = stage.join("dislocker-file");
                     if let Some(ntfs3g) = find_trusted_binary("ntfs-3g") {

@@ -658,7 +658,31 @@ fn handle_install_engine(payload: &Value) -> Value {
         "INFO",
         &format!("[INSTALLER] 1-Click installing '{}' via {} {:?}", engine, brew.display(), brew_args),
     );
-    match Command::new(&brew).args(brew_args).output() {
+    // Homebrew explicitly refuses to execute as UID 0 (root); when invoked via
+    // the root LaunchDaemon, drop privileges to the active console desktop user.
+    let brew_out = if is_root() {
+        let (uid, _, user, home) = crate::security::resolve_desktop_user();
+        if uid >= 501 && !user.is_empty() && user != "root" {
+            Command::new("/usr/bin/sudo")
+                .args(["-u", &user, "-H", "--"])
+                .arg(&brew)
+                .args(brew_args)
+                .env("HOME", &home)
+                .output()
+        } else {
+            return json!({
+                "success": false,
+                "message": format!(
+                    "Cannot run Homebrew as root (no console desktop user detected). Run manually as your user: {} {}",
+                    brew.display(),
+                    brew_args.join(" ")
+                )
+            });
+        }
+    } else {
+        Command::new(&brew).args(brew_args).output()
+    };
+    match brew_out {
         Ok(o) if o.status.success() => json!({
             "success": true,
             "output": String::from_utf8_lossy(&o.stdout).trim(),

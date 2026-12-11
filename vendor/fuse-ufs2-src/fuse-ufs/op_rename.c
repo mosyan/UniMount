@@ -59,10 +59,11 @@ int op_rename(const char *source, const char *dest)
 	int rt = 0;
 	int destrt;
 
-	char *p_src;
-	char *r_src;
-	char *p_dest;
-	char *r_dest;
+	char *p_src = NULL;
+	char *r_src = NULL;
+	char *p_dest = NULL;
+	char *r_dest = NULL;
+	int dirty_put = 0;
 
 	ino_t src_ino;
 	ino_t dest_ino;
@@ -169,61 +170,21 @@ int op_rename(const char *source, const char *dest)
 			rt = -EIO;
 			goto out_free_vnodes;
 		}
+		dirty_put = 1;
 
 		if (S_ISDIR(dest_inode->i_mode)) {
-			/* empty dir */
-			rt = do_killfilebyinode(ufs, dest_ino, inode2vnode(dest_inode));
-			if (rt) {
-				debugf("do_killfilebyinode(r_ino, &r_inode); failed");
-				goto out_free_vnodes;
-			}
-			/*
-			rt = do_readinode(ufs, p_dest, &d_dest_ino, &d_dest_inode);
-			if (rt) {
-				debugf("do_readinode(p_dest, &d_dest_ino, &d_dest_inode); failed");
-				goto out_free;
-			}
-			*/
+			/* Empty dir: mark nlink=0 so vnode_put() calls do_killfilebyinode() ONCE (prevents double-free!) */
+			dest_inode->i_nlink = 0;
 			if (vnode2inode(d_dest_vnode)->i_nlink > 1) {
 				vnode2inode(d_dest_vnode)->i_nlink--;
 			}
-			/*
-			rt = ufs_write_inode(ufs, d_dest_ino, &d_dest_inode);
-			if (rt) {
-				debugf("ufs_write_inode(ufs, ino, inode); failed");
-				rt = -EIO;
-			}
-			vnode_put(dest_vnode, 0);
-			vnode_put(d_dest_vnode, 1);
-			*/
 		} else {
 			/* file */
 			if (dest_inode->i_nlink > 0) {
 				dest_inode->i_nlink -= 1;
 			}
-			/*
-			rt = vnode_put(dest_vnode, 1);
-			if (rt) {
-				debugf("vnode_put(dest_vnode,1); failed");
-				rt = -EIO;
-				goto out_free_vnodes;
-			}
-			*/
 		}
 	}
-  	
-	/* Step 2: add the link
-	if (dest_ino == 0) {
-		dest_ino = src_ino;
-	}
-
-	dest_vnode = vnode_get(ufs, dest_ino);
-	if (dest_vnode == NULL) {
-		debugf("do_readinode(%s, &dest_ino, &dest_inode); failed", dest);
-		rt = -ENOMEM;
-		goto out_free_vnodes;
-	}
-	*/
 
 	debugf("calling ufs_link(ufs, %d, %s, %d, %d);", d_dest_ino, r_dest, src_ino, do_modetoufslag(src_inode->i_mode));
 	rt = ufs_link(ufs, d_dest_ino, r_dest, src_vnode, src_inode->i_mode);
@@ -231,14 +192,19 @@ int op_rename(const char *source, const char *dest)
 		debugf("ufs_link(ufs, %d, %s, %d, %d); failed", d_dest_ino, r_dest, src_ino, do_modetoufslag(src_inode->i_mode));
 		goto out_free_vnodes;
 	}
+	dirty_put = 1;
 
 
 	/* Special case: if moving dir across different parents 
-		 fix counters and '..' */
+		 fix counters, di_dirdepth, and '..' */
 	if (S_ISDIR(src_inode->i_mode) && d_src_ino != d_dest_ino) {
 		vnode2inode(d_dest_vnode)->i_nlink++;
 		if (vnode2inode(d_src_vnode)->i_nlink > 1)
 			vnode2inode(d_src_vnode)->i_nlink--;
+		if (ufs->d_fs.fs_magic == FS_UFS2_MAGIC) {
+			UFS_DINODE(src_inode)->di_dirdepth =
+				UFS_DINODE(vnode2inode(d_dest_vnode))->di_dirdepth + 1;
+		}
 		rt = ufs_write_inode(ufs, d_src_ino, d_src_vnode);
 		if (rt != 0) {
 			debugf("ufs_write_inode(ufs, src_ino, &src_inode); failed");
@@ -254,20 +220,6 @@ int op_rename(const char *source, const char *dest)
 
 	/* utimes and inodes update */
 	vnode2inode(d_dest_vnode)->i_mtime = vnode2inode(d_dest_vnode)->i_ctime = src_inode->i_ctime = ufs->now ? ufs->now : time(NULL);
-	/*
-	rt = ufs_write_inode(ufs, d_dest_ino, d_dest_vnode);
-	if (rt != 0) {
-		debugf("ufs_write_inode(ufs, d_dest_ino, &d_dest_inode); failed");
-		rt = -EIO;
-		goto out_free_vnodes;
-	}
-	rt = vnode_put(src_vnode, 1);
-	if (rt != 0) {
-		debugf("vnode_put(src_vnode,1); failed");
-		rt = -EIO;
-		goto out_free;
-	}
-	*/
 	debugf("done");
 
 	/* Step 3: delete the source */
@@ -276,28 +228,30 @@ int op_rename(const char *source, const char *dest)
 	if (rt) {
 		debugf("while unlinking src ino %d", (int) src_ino);
 		rt = -EIO;
-		goto out_free;
+		goto out_free_vnodes;
 	} else {
 		vnode2inode(src_vnode)->i_nlink--;
 	}
 
 out_free_vnodes:
 	if (dest_vnode) {
-		vnode_put(dest_vnode, 1);
+		vnode_put(dest_vnode, dirty_put);
 	}
 	if (src_vnode) {
-		vnode_put(src_vnode, 1);
+		vnode_put(src_vnode, dirty_put);
 	}
 	if (d_dest_vnode) {
-		vnode_put(d_dest_vnode, 1);
+		vnode_put(d_dest_vnode, dirty_put);
 	}
 	if (d_src_vnode) {
-		vnode_put(d_src_vnode, 1);
+		vnode_put(d_src_vnode, dirty_put);
 	}
-out_free:
-	free_split(p_src, r_src);
-	free_split(p_dest, r_dest);
-	//free_split(p_src, r_src);
+	if (p_src || r_src) {
+		free_split(p_src, r_src);
+	}
+	if (p_dest || r_dest) {
+		free_split(p_dest, r_dest);
+	}
 
 	return rt;
 }

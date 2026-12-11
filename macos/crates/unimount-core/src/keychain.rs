@@ -38,6 +38,18 @@ pub fn biometric_status() -> Value {
     })
 }
 
+fn build_security_command() -> Command {
+    if crate::security::is_root() {
+        let (uid, _, user, _) = crate::security::resolve_desktop_user();
+        if uid >= 501 && !user.is_empty() && user != "root" {
+            let mut cmd = Command::new("/bin/launchctl");
+            cmd.args(["asuser", &uid.to_string(), "/usr/bin/sudo", "-u", &user, "--", "/usr/bin/security"]);
+            return cmd;
+        }
+    }
+    Command::new("/usr/bin/security")
+}
+
 /// Store an encrypted-volume passphrase/recovery key in macOS Keychain keyed by volume UUID.
 pub fn store_volume_secret(volume_id: &str, secret: &str) -> Result<(), String> {
     let clean_id = volume_id.trim();
@@ -52,7 +64,7 @@ pub fn store_volume_secret(volume_id: &str, secret: &str) -> Result<(), String> 
     // Pass secret via `security -i` stdin (NEVER via command-line argv!)
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new("/usr/bin/security")
+    let mut child = build_security_command()
         .arg("-i")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -89,7 +101,7 @@ pub fn retrieve_volume_secret(volume_id: &str) -> Result<String, String> {
     if clean_id.is_empty() {
         return Err("Volume ID must be non-empty.".to_string());
     }
-    let out = Command::new("/usr/bin/security")
+    let out = build_security_command()
         .args(["find-generic-password", "-a", clean_id, "-s", KEYCHAIN_SERVICE, "-w"])
         .output()
         .map_err(|e| format!("Failed querying macOS Keychain: {}", e))?;
@@ -110,7 +122,7 @@ pub fn retrieve_volume_secret(volume_id: &str) -> Result<String, String> {
 
 /// Delete a stored secret from macOS Keychain.
 pub fn delete_volume_secret(volume_id: &str) -> Result<(), String> {
-    let out = Command::new("/usr/bin/security")
+    let out = build_security_command()
         .args(["delete-generic-password", "-a", volume_id.trim(), "-s", KEYCHAIN_SERVICE])
         .output()
         .map_err(|e| e.to_string())?;

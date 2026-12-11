@@ -295,9 +295,9 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
         }
     }
 
-    // 12. Btrfs & UFS2
+    // 12. Btrfs & UFS2 (8192B aligned read for 4Kn & SBLOCKSIZE)
     if reader.seek(SeekFrom::Start(65_536)).is_ok() {
-        let mut buf64 = vec![0u8; 4096];
+        let mut buf64 = vec![0u8; 8192];
         if let Some(n64) = read_some(reader, &mut buf64) {
             buf64.truncate(n64);
             if buf64.len() >= 556 && &buf64[64..72] == b"_BHRfS_M" {
@@ -333,7 +333,7 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
                             buf64[1312], buf64[1313], buf64[1314], buf64[1315],
                         ]);
                         let sb_hash_bad = (fs_metackhash & crate::ufs2::CK_SUPERBLOCK) != 0
-                            && (1376..=4096).contains(&fs_sbsize)
+                            && (1376..=8192).contains(&fs_sbsize)
                             && crate::ufs2::calc_ufs2_sb_ckhash(&buf64, fs_sbsize as usize)
                                 .map(|c| c != fs_ckhash)
                                 .unwrap_or(false);

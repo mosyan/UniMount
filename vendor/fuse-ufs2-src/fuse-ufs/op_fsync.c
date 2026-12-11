@@ -23,12 +23,31 @@ int op_fsync (const char *path, int datasync, struct fuse_file_info *fi)
 {
 	int rc;
 	uufsd_t *ufs = current_ufs();
+	struct fs *fs = &ufs->d_fs;
 
 	RETURN_IF_RDONLY(ufs);
 
 	debugf("enter");
 	debugf("path = %s (%p)", path, fi);
-	
+
+	if (fi && fi->fh) {
+		rc = ufs_file_flush(UFS_FILE(fi->fh));
+		if (rc) {
+			return rc < 0 ? rc : -EIO;
+		}
+	}
+
+	if (fs->fs_fmod && fs->fs_csp) {
+		int i;
+		for (i = 0; i < fs->fs_cssize; i += fs->fs_bsize) {
+			int sz = (fs->fs_cssize - i < fs->fs_bsize) ? (fs->fs_cssize - i) : fs->fs_bsize;
+			(void)blkwrite(ufs,
+				       fsbtodb(fs, fs->fs_csaddr + numfrags(fs, i)),
+				       (char *)fs->fs_csp + i,
+				       (size_t)sz);
+		}
+	}
+
 	rc = sbwrite(ufs, 0);
 	if (rc) {
 		return -EIO;

@@ -65,17 +65,21 @@ int do_create (uufsd_t *ufs, const char *path, mode_t mode, dev_t dev, const cha
 	char *r_path;
 
 	ino_t ino;
-	struct ufs_vnode *vnode;
-	struct ufs_vnode *dirnode;
+	struct ufs_vnode *vnode = NULL;
+	struct ufs_vnode *dirnode = NULL;
 	struct inode *inode = NULL;
 	int ret = 0;
+	int dir_dirty = 0;
 
 	struct fuse_context *ctx;
 
 	debugf("enter");
 	debugf("path = %s, mode: 0%o", path, mode);
 
-	rt=do_check_split(path, &p_path, &r_path);
+	rt = do_check_split(path, &p_path, &r_path);
+	if (rt != 0) {
+		return rt;
+	}
 
 	debugf("parent: %s, child: %s", p_path, r_path);
 
@@ -127,22 +131,16 @@ int do_create (uufsd_t *ufs, const char *path, mode_t mode, dev_t dev, const cha
 		strncpy(dst_buf, fastsymlink, dst_len);
 	}
 
-	/* update parent dir */
-	rt = do_readvnode(ufs, p_path, &ino, &dirnode);
-	if (rt) {
-		debugf("do_readinode(%s, &ino, &inode); dailed", p_path);
-		ret = -EIO;
-		goto out1;
-	}
+	/* update parent dir timestamps on already-held dirnode */
 	inode = vnode2inode(dirnode);
 	inode->i_ctime = inode->i_mtime = tm;
+	dir_dirty = 1;
 
-out1:
-	if (dirnode)
-		vnode_put(dirnode, 1);
 out:
+	if (dirnode)
+		vnode_put(dirnode, dir_dirty);
 	if (vnode)
-		vnode_put(vnode, 1);
+		vnode_put(vnode, ret == 0 ? 1 : 0);
 	free_split(p_path, r_path);
 
 	debugf("leave");

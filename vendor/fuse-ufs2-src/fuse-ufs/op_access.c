@@ -112,6 +112,7 @@ int op_access (const char *path, int mask)
 	}
 
 	res = inode_access(vnode2inode(vnode), mask);
+	vnode_put(vnode, 0);
 
 	debugf("leave");
 	return res;

@@ -47,7 +47,8 @@ bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
         // 2. Linux LUKS / LUKS2 ("LUKS\xBA\xBE" at offset 0)
         if (head_len >= 256 && std::memcmp(head, "LUKS\xBA\xBE", 6) == 0) {
             uint16_t ver = rd_be16(head + 6);
-            std::string lbl = (ver == 1) ? read_cstr(head + 168, 32) : "";
+            std::string lbl = (ver == 2) ? read_cstr(head + 24, 48)
+                                         : ((ver == 1) ? read_cstr(head + 168, 32) : "");
             std::string tag = (ver == 2) ? "luks2" : "luks";
             out = {tag, lbl, "encrypted", "crypto", true, tag};
             return true;
@@ -124,7 +125,8 @@ bool inspect_superblock_bytes(const uint8_t* head, size_t head_len,
         }
         if (head_len >= 62 && (std::memcmp(head + 54, "FAT16   ", 8) == 0 ||
                                std::memcmp(head + 54, "FAT12   ", 8) == 0)) {
-            out = {"fat16", read_cstr(head + 43, 11), "clean", "native_windows", false, ""};
+            std::string fs_tag = (std::memcmp(head + 54, "FAT16   ", 8) == 0) ? "fat16" : "fat12";
+            out = {fs_tag, read_cstr(head + 43, 11), "clean", "native_windows", false, ""};
             return true;
         }
         // 12. ReFS ("ReFS\0" at offset 3)

@@ -40,10 +40,11 @@ int op_chown (const char *path, uid_t uid, gid_t gid)
 	}
 	inode = vnode2inode(vnode);
 	
-	if (uid != -1)
-		inode->i_gid = gid;
-	if (gid != -1)
+	if (uid != (uid_t)-1)
 		inode->i_uid = uid;
+	if (gid != (gid_t)-1)
+		inode->i_gid = gid;
+	inode->i_ctime = ufs->now ? ufs->now : time(NULL);
 
 	rc=vnode_put(vnode,1);
 	if (rc) {

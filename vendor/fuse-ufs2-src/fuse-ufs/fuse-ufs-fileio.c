@@ -249,37 +249,13 @@ ufs_set_block(uufsd_t *fs, struct inode *inode, blk_t fbn, ufs2_daddr_t blockno)
 					return -EIO;
 				}
 			} else {
-				debugf("File too big for me....");
-				exit(-1);
-				/* Block lies in 3nd indirect block */
-				fbn = fbn - nindir * nindir;
-				tempblock = inode->i_din2.di_ib[1];
-				if (blkread(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize) == -1) {
-					debugf("Unable to read block %d\n", tempblock);
-					ufs_free_mem(&blockbuf);
-					return -1;
-				}
-				index = fbn / (nindir * nindir);
-				tempblock = *((ufs2_daddr_t *)blockbuf + index);
-				/* At 2nd level */
-				if (blkread(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize) == -1) {
-					debugf("Unable to read block %d\n", tempblock);
-					ufs_free_mem(&blockbuf);
-					return -1;
-				}
-				index = fbn / nindir;
-				tempblock = *((ufs2_daddr_t *)blockbuf + index);
-				/* At 3rd level */
-				if (blkread(fs, fsbtodb(&fs->d_fs, tempblock), blockbuf, blksize) == -1) {
-					debugf("Unable to read block %d\n", tempblock);
-					ufs_free_mem(&blockbuf);
-					return -1;
-				}
-				index = fbn % nindir;
-				tempblock = *((ufs2_daddr_t *)blockbuf + index);
+				debugf("Triple-indirect block write not yet supported (returning -EFBIG)");
+				ufs_free_mem(&blockbuf);
+				return -EFBIG;
 			}
 		}
 	}
+	ufs_free_mem(&blockbuf);
 	return 0;
 }
 
@@ -396,6 +372,10 @@ ufs_bmap(uufsd_t *fs, struct ufs_vnode *vnode, blk_t fbn, ufs2_daddr_t *pbno)
 			/* Block lies in 1st indirect block */
 			index = fbn % nindir;
 			*pbno = inode->i_din2.di_ib[0];
+			if (*pbno == 0) {
+				ufs_free_mem(&blockbuf);
+				return 0;
+			}
 			if (blkread(fs, fsbtodb(&fs->d_fs, *pbno), blockbuf, blksize) == -1) {
 				debugf("Unable to read block %d\n", *pbno);
 				ufs_free_mem(&blockbuf);
@@ -409,12 +389,20 @@ ufs_bmap(uufsd_t *fs, struct ufs_vnode *vnode, blk_t fbn, ufs2_daddr_t *pbno)
 				/* Block lies in 2nd indirect block */
 				index = fbn / nindir;
 				*pbno = inode->i_din2.di_ib[1];
+				if (*pbno == 0) {
+					ufs_free_mem(&blockbuf);
+					return 0;
+				}
 				if (blkread(fs, fsbtodb(&fs->d_fs, *pbno), blockbuf, blksize) == -1) {
 					debugf("Unable to read block %d\n", *pbno);
 					ufs_free_mem(&blockbuf);
 					return -1;
 				}
 				*pbno = *((ufs2_daddr_t *)blockbuf + index);
+				if (*pbno == 0) {
+					ufs_free_mem(&blockbuf);
+					return 0;
+				}
 				/* Read the 2nd level buf */
 				if (blkread(fs, fsbtodb(&fs->d_fs, *pbno), blockbuf, blksize) == -1) {
 					debugf("Unable to read block %d\n", *pbno);
@@ -424,9 +412,13 @@ ufs_bmap(uufsd_t *fs, struct ufs_vnode *vnode, blk_t fbn, ufs2_daddr_t *pbno)
 				index = fbn % nindir;
 				*pbno = *((ufs2_daddr_t *)blockbuf + index);
 			} else {
-				/* Block lies in 3nd indirect block */
+				/* Block lies in 3rd indirect block */
 				fbn = fbn - nindir * nindir;
-				*pbno = inode->i_din2.di_ib[1];
+				*pbno = inode->i_din2.di_ib[2];
+				if (*pbno == 0) {
+					ufs_free_mem(&blockbuf);
+					return 0;
+				}
 				if (blkread(fs, fsbtodb(&fs->d_fs, *pbno), blockbuf, blksize) == -1) {
 					debugf("Unable to read block %d\n", *pbno);
 					ufs_free_mem(&blockbuf);
@@ -434,14 +426,22 @@ ufs_bmap(uufsd_t *fs, struct ufs_vnode *vnode, blk_t fbn, ufs2_daddr_t *pbno)
 				}
 				index = fbn / (nindir * nindir);
 				*pbno = *((ufs2_daddr_t *)blockbuf + index);
+				if (*pbno == 0) {
+					ufs_free_mem(&blockbuf);
+					return 0;
+				}
 				/* At 2nd level */
 				if (blkread(fs, fsbtodb(&fs->d_fs, *pbno), blockbuf, blksize) == -1) {
 					debugf("Unable to read block %d\n", *pbno);
 					ufs_free_mem(&blockbuf);
 					return -1;
 				}
-				index = fbn / nindir;
+				index = (fbn / nindir) % nindir;
 				*pbno = *((ufs2_daddr_t *)blockbuf + index);
+				if (*pbno == 0) {
+					ufs_free_mem(&blockbuf);
+					return 0;
+				}
 				/* At 3rd level */
 				if (blkread(fs, fsbtodb(&fs->d_fs, *pbno), blockbuf, blksize) == -1) {
 					debugf("Unable to read block %d\n", *pbno);
@@ -456,11 +456,7 @@ ufs_bmap(uufsd_t *fs, struct ufs_vnode *vnode, blk_t fbn, ufs2_daddr_t *pbno)
 
 	debugf("Leave");
 
-	free(blockbuf);
-
-	if (*pbno == 1852140901) {
-		exit(1);
-	}
+	ufs_free_mem(&blockbuf);
 	return 0;
 }
 
@@ -672,7 +668,7 @@ int ufs_file_set_size(ufs_file_t file, __u64 size)
 		retval = ufs_truncate(file->fs, file->inode, size);
 	}
 
-	inode->i_size = size & 0xffffffff;
+	inode->i_size = size;
 
 	return retval;
 }

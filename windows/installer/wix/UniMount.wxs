@@ -61,10 +61,6 @@
       <ComponentRef Id="VolIconHaikuComp" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
-      <ComponentRef Id="ScriptInstallDrivers" />
-      <ComponentRef Id="ScriptWhpxBridge" />
-      <ComponentRef Id="ScriptUninstallWin" />
-      <ComponentRef Id="PowerShellCompletion" />
     </Feature>
 
     <Feature Id="ExplorerContextMenu"
@@ -80,6 +76,9 @@
              Level="1">
       <ComponentRef Id="UniMountServiceBinary" />
       <ComponentRef Id="UniMountInstallRegKey" />
+      <ComponentRef Id="ScriptInstallDrivers" />
+      <ComponentRef Id="ScriptWhpxBridge" />
+      <ComponentRef Id="ScriptUninstallWin" />
       <?ifdef var.WhpxVmDir ?>
       <ComponentRef Id="WhpxVmKernel" />
       <ComponentRef Id="WhpxVmInitrd" />
@@ -93,6 +92,7 @@
              Level="1">
       <ComponentRef Id="UniMountCliBinary" />
       <ComponentRef Id="SystemPathEnv" />
+      <ComponentRef Id="PowerShellCompletion" />
     </Feature>
 
     <!-- Core Components -->
