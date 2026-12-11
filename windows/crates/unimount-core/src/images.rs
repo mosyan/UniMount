@@ -685,7 +685,7 @@ fn mount_image_internal(
             .output();
         match conv {
             Ok(o) if o.status.success() => {
-                let mut res = mount_image_internal(&vhdx_out.to_string_lossy(), "ro", false);
+                let mut res = mount_image_internal(&vhdx_out.to_string_lossy(), "ro", false, false);
                 if res["success"] == true {
                     let child_id = res["entry"]["id"].as_str().unwrap_or("").to_string();
                     let _g = MOUNTED_IMAGES_MUTEX.lock();
