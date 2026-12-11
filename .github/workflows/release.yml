@@ -294,6 +294,7 @@ jobs:
   # 5. Aggregate ALL Multi-OS Artifacts, Generate SHA256SUMS.txt & Luxury Release Page
   publish-release:
     name: Publish Unified Multi-OS GitHub Release
+    if: ${{ always() && needs.resolve-meta.result == 'success' && needs.linux-static-musl.result == 'success' && needs.linux-modern-desktop.result == 'success' && needs.windows-modern.result == 'success' && needs.windows-legacy.result == 'success' }}
     needs:
       - resolve-meta
       - linux-static-musl
@@ -329,12 +330,12 @@ jobs:
           if [ -f /tmp/raw-artifacts/release-windows-modern-x86/UniMount-Setup.exe ]; then
             cp -f /tmp/raw-artifacts/release-windows-modern-x86/UniMount-Setup.exe "/tmp/release-assets/UniMount-Setup-${VER}-win-x86.exe"
           fi
-          # Preserve existing macOS (.dmg/.pkg) and extra Windows zip bundles from the current tag if not rebuilt here
+          # Preserve existing macOS (.dmg/.pkg/cli) and extra Windows zip bundles from the current tag if not rebuilt here
           GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh release download "${TAG}" \
             --repo "${{ github.repository }}" \
             --dir /tmp/release-assets \
             --skip-existing \
-            -p '*.dmg' -p '*.pkg' -p '*WHPX*.zip' -p '*Modern*Portable*.zip' || true
+            -p '*.dmg' -p '*.pkg' -p 'unimount-cli-*-macos-*.tar.gz' -p 'SHA256SUMS-macos.txt' -p '*WHPX*.zip' -p '*Modern*Portable*.zip' || true
           (cd /tmp/release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
           python3 scripts/generate-release-notes.py \
             --repo "${{ github.repository }}" \
