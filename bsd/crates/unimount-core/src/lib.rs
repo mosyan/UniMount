@@ -5,7 +5,11 @@
 
 pub mod config;
 pub mod logging;
+pub mod magic;
 pub mod models;
+pub mod naming;
+pub mod security;
+pub mod superblock;
 pub mod ufs2;
 
 pub const VERSION: &str = "2.0.0";
