@@ -14,8 +14,10 @@ function getPlatform(data) {
   const st = data || currentState;
   if (st && st.platform === 'windows') return 'windows';
   if (st && st.platform === 'linux') return 'linux';
+  if (st && st.platform === 'bsd') return 'bsd';
   if (st && st.platform === 'macos') return 'macos';
   if ((IS_TAURI || IS_WEB_UI) && /Windows/i.test(navigator.userAgent || '')) return 'windows';
+  if ((IS_TAURI || IS_WEB_UI) && /(FreeBSD|NetBSD|OpenBSD|DragonFly)/i.test(navigator.userAgent || '')) return 'bsd';
   if ((IS_TAURI || IS_WEB_UI) && /Linux/i.test(navigator.userAgent || '')) return 'linux';
   return 'macos';
 }
@@ -28,10 +30,14 @@ function isLinuxPlatform(data) {
   return getPlatform(data) === 'linux';
 }
 
+function isBsdPlatform(data) {
+  return getPlatform(data) === 'bsd';
+}
+
 function fileManagerName(data) {
   const p = getPlatform(data);
   if (p === 'windows') return 'File Explorer';
-  if (p === 'linux') return 'File Manager';
+  if (p === 'linux' || p === 'bsd') return 'File Manager';
   return 'Finder';
 }
 
@@ -277,7 +283,7 @@ function renderHeaderStatus(data) {
   const eng = data.engines || {};
   const sys = eng.system_daemon || {};
   const caps = data.capabilities || null;
-  if (caps && !isWindowsPlatform(data) && !isLinuxPlatform(data)) {
+  if (caps && !isWindowsPlatform(data) && !isLinuxPlatform(data) && !isBsdPlatform(data)) {
     if (caps.gpu_tier) document.documentElement.setAttribute('data-gpu', caps.gpu_tier);
     if (caps.hardware_class) document.documentElement.setAttribute('data-hw-class', caps.hardware_class);
     if (caps.liquid_glass_ui) document.documentElement.setAttribute('data-macos-tier', 'liquid-glass');
