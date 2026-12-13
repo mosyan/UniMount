@@ -71,9 +71,11 @@ jobs:
         run: |
           cargo test --manifest-path linux/Cargo.toml -p unimount-core
 
-      - name: Gate 3 — Verify Linux & macOS ufs2.rs parity
+      - name: Gate 3 — Verify Linux, macOS, Windows & BSD ufs2.rs parity
         run: |
           diff -u linux/crates/unimount-core/src/ufs2.rs macos/crates/unimount-core/src/ufs2.rs
+          diff -u linux/crates/unimount-core/src/ufs2.rs windows/crates/unimount-core/src/ufs2.rs
+          diff -u linux/crates/unimount-core/src/ufs2.rs bsd/crates/unimount-core/src/ufs2.rs
 
       - name: Gate 4 — Ruby daemon syntax, CRC32C vector, bridge script & UI JS syntax
         run: |

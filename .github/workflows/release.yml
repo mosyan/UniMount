@@ -291,6 +291,32 @@ jobs:
             dist/unimount-cli-${{ needs.resolve-meta.outputs.version }}-macos-arm64.tar.gz
             dist/unimount-cli-${{ needs.resolve-meta.outputs.version }}-macos-x86_64.tar.gz
 
+  # 4c. BSD Family Native Rust & Portable/pkg Release (FreeBSD amd64 + Universal BSD)
+  freebsd-native:
+    name: BSD Family Native (FreeBSD .pkg + Portable .tar.xz)
+    needs: resolve-meta
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build FreeBSD Native & Portable Release Artifacts
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg install -y rust
+          run: |
+            set -eu
+            VER="${{ needs.resolve-meta.outputs.version }}"
+            cargo test --manifest-path bsd/Cargo.toml --workspace
+            make -C bsd-legacy test
+            sh bsd/packaging/build-bsd.sh "${VER}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bsd-freebsd
+          path: |
+            bsd/packaging/out/unimount-${{ needs.resolve-meta.outputs.version }}-freebsd-*.tar.xz
+            bsd/packaging/out/unimount-${{ needs.resolve-meta.outputs.version }}.pkg
+
   # 5. Aggregate ALL Multi-OS Artifacts, Generate SHA256SUMS.txt & Luxury Release Page
   publish-release:
     name: Publish Unified Multi-OS GitHub Release
@@ -306,6 +332,7 @@ jobs:
       - windows-modern
       - windows-legacy
       - macos-universal
+      - freebsd-native
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

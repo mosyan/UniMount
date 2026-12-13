@@ -30,6 +30,9 @@ jobs:
           run: |
             set -eu
             cargo test --manifest-path bsd/Cargo.toml --workspace
+            make -C bsd-legacy test
+            make -C bsd-legacy all
+            ./bsd-legacy/unimount-legacy version
             sh bsd/packaging/build-bsd.sh 2.0.0
             ls -lh bsd/packaging/out/
             ./bsd/target/release/unimount version
