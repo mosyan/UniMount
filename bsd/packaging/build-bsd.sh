@@ -14,6 +14,15 @@ OUT_DIR="${BSD_DIR}/packaging/out"
 WORK_DIR="${BSD_DIR}/packaging/work"
 
 OS_RAW="$(uname -s | tr '[:upper:]' '[:lower:]')"
+if [ "${OS_RAW}" = "linux" ]; then
+    HOST_TRIPLE="$(rustc -vV 2>/dev/null | awk '/^host:/{print $2}')"
+    case "${HOST_TRIPLE}" in
+        *freebsd*)   OS_RAW="freebsd" ;;
+        *netbsd*)    OS_RAW="netbsd" ;;
+        *openbsd*)   OS_RAW="openbsd" ;;
+        *dragonfly*) OS_RAW="dragonfly" ;;
+    esac
+fi
 ARCH_RAW="$(uname -m)"
 
 echo "[unimount-bsd] Building UniMount v${VER} for ${OS_RAW}/${ARCH_RAW}..."
