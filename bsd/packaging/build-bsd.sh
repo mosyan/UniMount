@@ -30,7 +30,23 @@ mkdir -p "${OUT_DIR}" "${WORK_DIR}"
 
 cargo build --release --manifest-path "${BSD_DIR}/Cargo.toml" --workspace
 
-if command -v pkg-config >/dev/null 2>&1 && pkg-config --cflags --libs gtk+-3.0 >/dev/null 2>&1; then
+if [ -f /usr/local/include/webkitgtk-4.1/webkit2/webkit2.h ]; then
+    echo "[unimount-bsd] Building Tier-1 Luxury Native WebView Window (unimount-gui via GTK3 + WebKit2GTK 4.1)..."
+    cc -std=c11 -O2 -Wall -Wextra \
+        "${BSD_DIR}/helpers/unimount-bsd-webview.c" \
+        -I/usr/local/include/webkitgtk-4.1 -I/usr/local/include/libsoup-3.0 \
+        -I/usr/local/include/gtk-3.0 -I/usr/local/include/glib-2.0 -I/usr/local/lib/glib-2.0/include \
+        -I/usr/local/include/pango-1.0 -I/usr/local/include/cairo -I/usr/local/include/gdk-pixbuf-2.0 \
+        -I/usr/local/include/atk-1.0 -I/usr/local/include/harfbuzz \
+        -L/usr/local/lib -Wl,-rpath,/usr/local/lib -lwebkit2gtk-4.1 -lgtk-3 -lgdk-3 -lgobject-2.0 -lglib-2.0 \
+        -o "${BSD_DIR}/target/release/unimount-gui"
+elif command -v pkg-config >/dev/null 2>&1 && pkg-config --cflags --libs webkit2gtk-4.1 >/dev/null 2>&1; then
+    echo "[unimount-bsd] Building Tier-1 Luxury Native WebView Window (unimount-gui via pkg-config)..."
+    cc -std=c11 -O2 -Wall -Wextra \
+        "${BSD_DIR}/helpers/unimount-bsd-webview.c" \
+        $(pkg-config --cflags --libs webkit2gtk-4.1) \
+        -o "${BSD_DIR}/target/release/unimount-gui"
+elif command -v pkg-config >/dev/null 2>&1 && pkg-config --cflags --libs gtk+-3.0 >/dev/null 2>&1; then
     echo "[unimount-bsd] Building native GTK3 Desktop Window (unimount-gui via pkg-config)..."
     cc -std=c11 -O2 -Wall -Wextra \
         "${BSD_DIR}/helpers/unimount-bsd-gtk.c" \
