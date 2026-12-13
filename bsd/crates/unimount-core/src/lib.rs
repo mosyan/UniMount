@@ -5,9 +5,12 @@
 
 pub mod bsd_disk;
 pub mod config;
+pub mod engines;
+pub mod locks;
 pub mod logging;
 pub mod magic;
 pub mod models;
+pub mod mount;
 pub mod naming;
 pub mod security;
 pub mod superblock;

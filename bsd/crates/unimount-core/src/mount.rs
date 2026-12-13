@@ -1,0 +1,338 @@
+//! Multi-BSD Mount / Unmount Engine with Forensic 0-Bit Write-Blocker & Safety Guards
+
+use crate::bsd_disk::scan_partitions;
+use crate::config::load_config;
+use crate::engines::find_trusted_binary;
+use crate::locks::{list_locks, terminate_non_critical_locks};
+use crate::logging::log;
+use crate::models::PartitionInfo;
+use crate::security::{validate_device_node, validate_mount_point};
+use crate::ufs2::detect_sibling_os_root;
+use serde_json::{json, Value};
+use std::fs;
+use std::process::Command;
+
+pub fn find_partition(query: &str) -> Option<PartitionInfo> {
+    let q = query.trim();
+    scan_partitions().into_iter().find(|p| {
+        p.gpt_uuid.eq_ignore_ascii_case(q)
+            || p.bsd_name.eq_ignore_ascii_case(q)
+            || p.device_node == q
+            || (!p.mount_point.is_empty() && p.mount_point == q)
+            || p.resolved_name.eq_ignore_ascii_case(q)
+    })
+}
+
+pub fn mount_partition(query: &str, mode_override: Option<&str>) -> Value {
+    let Some(part) = find_partition(query) else {
+        return json!({
+            "success": false,
+            "message": format!("Partition '{}' not found.", query)
+        });
+    };
+
+    if part.mounted {
+        return json!({
+            "success": true,
+            "already_mounted": true,
+            "mount_point": part.mount_point,
+            "mode": if part.read_only { "ro" } else { "rw" },
+            "message": format!("{} is already mounted at {}.", part.bsd_name, part.mount_point)
+        });
+    }
+
+    if let Err(e) = validate_device_node(&part.device_node) {
+        return json!({ "success": false, "message": e });
+    }
+    if let Err(e) = validate_mount_point(&part.target_mount_point) {
+        return json!({ "success": false, "message": e });
+    }
+
+    let cfg = load_config();
+    let req_mode = mode_override.unwrap_or(&part.rule.mount_mode);
+    let mut read_only = req_mode.eq_ignore_ascii_case("ro")
+        || cfg.global_settings.mount_profile == "forensic"
+        || part.rule.write_blocker;
+
+    // Safe R/O fallback on dirty or corrupted superblock
+    let mut downgrade_reason: Option<&str> = None;
+    if !read_only
+        && (part.superblock_state == "dirty"
+            || part.superblock_state == "corrupted"
+            || part.superblock_state == "needs_journal_replay")
+        && (part.rule.safe_ro_fallback || cfg.global_settings.safe_ro_fallback_on_dirty)
+    {
+        read_only = true;
+        downgrade_reason = Some("Superblock dirty/corrupted — enforced safe Read-Only mount");
+    }
+
+    if let Err(e) = fs::create_dir_all(&part.target_mount_point) {
+        return json!({
+            "success": false,
+            "message": format!("Failed creating mount point {}: {}", part.target_mount_point, e)
+        });
+    }
+
+    let (ok, driver_used, stderr_msg) =
+        exec_bsd_mount(&part.device_node, &part.filesystem, &part.target_mount_point, read_only);
+
+    if ok {
+        let sibling = detect_sibling_os_root(&part.target_mount_point);
+        log(
+            "INFO",
+            &format!(
+                "Mounted {} ({}) at {} via {} (ro={})",
+                part.device_node, part.filesystem, part.target_mount_point, driver_used, read_only
+            ),
+        );
+        return json!({
+            "success": true,
+            "bsd_name": part.bsd_name,
+            "mount_point": part.target_mount_point,
+            "driver": driver_used,
+            "mode": if read_only { "ro" } else { "rw" },
+            "sibling_os_root": sibling,
+            "downgrade_reason": downgrade_reason,
+            "message": format!(
+                "Mounted {} at {} ({}, {}).",
+                part.resolved_name,
+                part.target_mount_point,
+                driver_used,
+                if read_only { "R/O" } else { "R/W" }
+            )
+        });
+    }
+
+    let _ = fs::remove_dir(&part.target_mount_point);
+    json!({
+        "success": false,
+        "message": format!(
+            "Failed mounting {} ({}): {}",
+            part.device_node, part.filesystem, stderr_msg
+        )
+    })
+}
+
+fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String, String) {
+    let ro_opt = if ro { "ro" } else { "rw" };
+    let run = |bin: &str, args: &[&str]| -> (bool, String) {
+        match Command::new(bin).args(args).output() {
+            Ok(o) if o.status.success() => (true, String::new()),
+            Ok(o) => (false, String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => (false, e.to_string()),
+        }
+    };
+
+    match fs_type {
+        "ufs" | "ffs" => {
+            let t = if cfg!(target_os = "freebsd") || cfg!(target_os = "dragonfly") {
+                "ufs"
+            } else {
+                "ffs"
+            };
+            let (ok, err) = run("/sbin/mount", &["-t", t, "-o", ro_opt, dev, mp]);
+            (ok, format!("bsd_{}", t), err)
+        }
+        "fat32" | "fat16" | "fat12" => {
+            let t = if cfg!(target_os = "freebsd") || cfg!(target_os = "dragonfly") {
+                "msdosfs"
+            } else {
+                "msdos"
+            };
+            let (ok, err) = run("/sbin/mount", &["-t", t, "-o", ro_opt, dev, mp]);
+            (ok, format!("bsd_{}", t), err)
+        }
+        "ext2" | "ext3" | "ext4" => {
+            // Try BSD native ext2fs first (supports ext2/3/4 on FreeBSD), then FUSE ext2
+            let (ok, err1) = run("/sbin/mount", &["-t", "ext2fs", "-o", ro_opt, dev, mp]);
+            if ok {
+                return (true, "bsd_ext2fs".to_string(), String::new());
+            }
+            if let Some(fext) =
+                find_trusted_binary("fuse-ext2").or_else(|| find_trusted_binary("fuse2fs"))
+            {
+                let mut opts = if ro { "ro" } else { "rw+" }.to_string();
+                if fext.file_name().and_then(|n| n.to_str()) == Some("fuse2fs") {
+                    opts = ro_opt.to_string();
+                }
+                let (ok2, err2) = run(&fext.to_string_lossy(), &["-o", &opts, dev, mp]);
+                return (ok2, "fuse_ext2".to_string(), err2);
+            }
+            (false, "bsd_ext2fs".to_string(), err1)
+        }
+        "ntfs" => {
+            if let Some(ntfs3g) = find_trusted_binary("ntfs-3g") {
+                let (ok, err) = run(&ntfs3g.to_string_lossy(), &["-o", ro_opt, dev, mp]);
+                return (ok, "fuse_ntfs3g".to_string(), err);
+            }
+            (
+                false,
+                "fuse_ntfs3g".to_string(),
+                "ntfs-3g not installed (install fusefs-ntfs / ntfs_3g).".to_string(),
+            )
+        }
+        "exfat" => {
+            if let Some(ex) = find_trusted_binary("mount.exfat-fuse")
+                .or_else(|| find_trusted_binary("mount.exfat"))
+            {
+                let (ok, err) = run(&ex.to_string_lossy(), &["-o", ro_opt, dev, mp]);
+                return (ok, "fuse_exfat".to_string(), err);
+            }
+            (
+                false,
+                "fuse_exfat".to_string(),
+                "mount.exfat-fuse not installed (install fusefs-exfat).".to_string(),
+            )
+        }
+        "hfs+" => {
+            if let Some(hf) = find_trusted_binary("hfsfuse") {
+                let (ok, err) = run(&hf.to_string_lossy(), &[dev, mp]);
+                return (ok, "fuse_hfs".to_string(), err);
+            }
+            (
+                false,
+                "fuse_hfs".to_string(),
+                "hfsfuse not installed (install fusefs-hfsfuse).".to_string(),
+            )
+        }
+        "apfs" => {
+            if let Some(af) = find_trusted_binary("apfs-fuse") {
+                let (ok, err) = run(&af.to_string_lossy(), &[dev, mp]);
+                return (ok, "fuse_apfs".to_string(), err);
+            }
+            (
+                false,
+                "fuse_apfs".to_string(),
+                "apfs-fuse not installed.".to_string(),
+            )
+        }
+        "hammer" | "hammer2" => {
+            let (ok, err) = run("/sbin/mount", &["-t", fs_type, "-o", ro_opt, dev, mp]);
+            (ok, format!("bsd_{}", fs_type), err)
+        }
+        _ => {
+            let (ok, err) = run("/sbin/mount", &["-o", ro_opt, dev, mp]);
+            (ok, "bsd_generic".to_string(), err)
+        }
+    }
+}
+
+pub fn unmount_partition(query: &str, force: bool) -> Value {
+    let Some(part) = find_partition(query) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", query) });
+    };
+    if part.is_host_os_drive {
+        return json!({
+            "success": false,
+            "message": format!("Refusing to unmount host OS drive {} ({}).", part.bsd_name, part.mount_point)
+        });
+    }
+    if !part.mounted {
+        return json!({ "success": true, "message": format!("{} is already unmounted.", part.bsd_name) });
+    }
+
+    unsafe {
+        libc::sync();
+    }
+
+    let mut args = Vec::new();
+    if force {
+        args.push("-f");
+    }
+    args.push(&part.mount_point);
+
+    match Command::new("/sbin/umount").args(&args).output() {
+        Ok(o) if o.status.success() => {
+            let _ = fs::remove_dir(&part.mount_point);
+            log("INFO", &format!("Unmounted {} ({})", part.bsd_name, part.mount_point));
+            json!({
+                "success": true,
+                "bsd_name": part.bsd_name,
+                "message": format!("Unmounted {} cleanly.", part.resolved_name)
+            })
+        }
+        Ok(o) => {
+            let locks = list_locks(&part.mount_point);
+            json!({
+                "success": false,
+                "locked": !locks.is_empty(),
+                "locks": locks,
+                "message": format!("Unmount failed: {}", String::from_utf8_lossy(&o.stderr).trim())
+            })
+        }
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}
+
+pub fn kill_locks_and_eject(query: &str) -> Value {
+    let Some(part) = find_partition(query) else {
+        return json!({ "success": false, "message": format!("Partition '{}' not found.", query) });
+    };
+    if part.is_host_os_drive {
+        return json!({ "success": false, "message": "Refusing kill_locks_and_eject on host OS drive." });
+    }
+    if !part.mounted {
+        return json!({ "success": true, "message": "Partition is not mounted." });
+    }
+    let locks = list_locks(&part.mount_point);
+    let term_pids = terminate_non_critical_locks(&locks, false);
+    if !term_pids.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let remaining = list_locks(&part.mount_point);
+        if !remaining.is_empty() {
+            let _ = terminate_non_critical_locks(&remaining, true);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    }
+    unmount_partition(&part.bsd_name, false)
+}
+
+pub fn mount_all_enabled() -> Value {
+    let cfg = load_config();
+    let mut mounted = Vec::new();
+    let mut errors = Vec::new();
+    for p in scan_partitions() {
+        if p.mounted || p.is_host_os_drive || p.rule.ignored || !p.rule.enabled || !p.rule.auto_mount_boot {
+            continue;
+        }
+        let mode = if cfg.global_settings.mount_profile == "forensic" {
+            Some("ro")
+        } else {
+            None
+        };
+        let res = mount_partition(&p.gpt_uuid, mode);
+        if res["success"] == true {
+            mounted.push(p.bsd_name);
+        } else {
+            errors.push(format!("{}: {}", p.bsd_name, res["message"].as_str().unwrap_or("")));
+        }
+    }
+    json!({
+        "success": errors.is_empty(),
+        "mounted": mounted,
+        "errors": errors,
+        "message": format!("Auto-mounted {} volume(s).", mounted.len())
+    })
+}
+
+pub fn unmount_all_managed() -> Value {
+    let mut unmounted = Vec::new();
+    let mut errors = Vec::new();
+    for p in scan_partitions() {
+        if !p.mounted || p.is_host_os_drive {
+            continue;
+        }
+        let res = unmount_partition(&p.bsd_name, false);
+        if res["success"] == true {
+            unmounted.push(p.bsd_name);
+        } else {
+            errors.push(format!("{}: {}", p.bsd_name, res["message"].as_str().unwrap_or("")));
+        }
+    }
+    json!({
+        "success": errors.is_empty(),
+        "unmounted": unmounted,
+        "errors": errors,
+        "message": format!("Unmounted {} managed volume(s).", unmounted.len())
+    })
+}
