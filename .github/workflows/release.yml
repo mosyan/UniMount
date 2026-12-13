@@ -265,7 +265,7 @@ jobs:
   macos-universal:
     name: macOS Native Rust (Universal2 + arm64 + x86_64)
     needs: resolve-meta
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
