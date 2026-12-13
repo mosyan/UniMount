@@ -3,6 +3,7 @@
 //! Supports FreeBSD (including GhostBSD, NomadBSD, HardenedBSD, MidnightBSD),
 //! NetBSD, OpenBSD, and DragonFly BSD — from modern releases back to legacy/EOL versions.
 
+pub mod bsd_disk;
 pub mod config;
 pub mod logging;
 pub mod magic;
