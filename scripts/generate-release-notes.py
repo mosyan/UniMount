@@ -89,6 +89,20 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
         L(f"unimount-openrc-{ver}-r0.apk", "Alpine OpenRC"),
     ])
 
+    bsd_freebsd_pkg = join_links([
+        L(f"unimount-{ver}-freebsd-x86_64.pkg", "**FreeBSD .pkg**"),
+        L(f"unimount-{ver}.pkg", "**FreeBSD .pkg**"),
+    ])
+    bsd_freebsd_port = join_links([
+        L(f"unimount-{ver}-freebsd-x86_64.tar.xz", "**Portable `.tar.xz`**"),
+        L("install-unimount-bsd.sh", "**`install-unimount-bsd.sh`**"),
+    ])
+    bsd_legacy_pkg = join_links([
+        L(f"unimount-legacy-{ver}-freebsd-x86_64.tar.xz", "**C++11 Legacy `.tar.xz`**"),
+    ])
+    bsd_installer = L("install-unimount-bsd.sh", "**`install-unimount-bsd.sh`**")
+    sha_bsd_link = L("SHA256SUMS-bsd.txt", "**`SHA256SUMS-bsd.txt`**")
+
     # Static musl 4-arch rows
     musl_rows = []
     specs = [
@@ -126,6 +140,7 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 [![macOS](https://img.shields.io/badge/macOS-Big%20Sur%2011%20%E2%86%92%2027-111827?style=for-the-badge&logo=apple&logoColor=white)](#-desktop--workstation-downloads)
 [![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%86%92%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#-desktop--workstation-downloads)
 [![Linux](https://img.shields.io/badge/Linux-Kernel%203.10%20%E2%86%92%207.x-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#-linux-universal-3264-bit-static-musl-core--embedded-web-ui)
+[![BSD Family](https://img.shields.io/badge/BSD%20Family-FreeBSD%20%C2%B7%20NetBSD%20%C2%B7%20OpenBSD%20%C2%B7%20DragonFly-AB2B28?style=for-the-badge&logo=freebsd&logoColor=white)](#-bsd-family--native-rust--pure-c11-ultra-legacy-edition)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](https://github.com/{repo}/blob/main/LICENSE)
 
 <br/>
@@ -150,6 +165,8 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 | **🐧 Linux Desktop** | `x86_64` (Debian / Ubuntu / Kali / Mint) | {lin_x64_deb} | {lin_x64_univ} | Tier 1: Static `musl` Core + Tauri v2 GUI + Setup Wizard + Embedded Web UI |
 | **🐧 Linux Desktop** | `x86_64` (Fedora / RHEL / openSUSE) | {lin_x64_rpm} | {installer_link or '—'} | Includes systemd + SysVinit + Polkit + udev + shell completions |
 | **🐧 Linux Distros** | `x86_64` (Arch / Void / Alpine) | {lin_x64_distros} | — | Native `.pkg.tar.zst`, `.xbps` (runit), and `.apk` (musl + OpenRC) |
+| **😈 FreeBSD** | `x86_64` (FreeBSD 12 → 15.x) | {bsd_freebsd_pkg} | {bsd_freebsd_port} | Tier 1 Native Rust Core (`unimountd` + `unimount` CLI/TUI) + WebKit2GTK 4.1 Native Desktop GUI + `rc.d`/`devd` + 1-Click `apfs-fuse` + Thunar 4.20 RW/RO Emblems |
+| **😈 BSD Family Legacy** | FreeBSD · NetBSD · OpenBSD · DragonFly | {bsd_legacy_pkg} | {bsd_installer or '—'} | Tier 3 Pure C++11 POSIX Core (`unimount-legacy`) for ultra-legacy & non-Rust BSD hosts + Universal POSIX Installer |
 
 ---
 
@@ -160,6 +177,18 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 | Architecture | Debian / Ubuntu / Devuan | Fedora / RHEL / CentOS 7 | Universal Self-Extractor | Portable Archive |
 | :--- | :--- | :--- | :--- | :--- |
 {musl_table}
+
+---
+
+## 😈 BSD Family — Native Rust + Pure C++11 Ultra-Legacy Edition
+
+> **First-class native BSD support** across **FreeBSD (12 → 15.x)**, **NetBSD**, **OpenBSD**, and **DragonFly BSD** — featuring a 3-Tier architecture: Tier 1 Native Desktop (`unimount-gui` via GTK3 + WebKit2GTK 4.1 or pure GTK3), Tier 2 Headless/SSH Rust Core (`unimountd` + 4-tab `ratatui` TUI + Embedded Web Control Center), and Tier 3 Pure C++11 `unimount-legacy` for ultra-legacy & non-Rust BSD platforms!
+
+| BSD Tier / Target | Supported OS Family | Package / Bundle | Service & Desktop Integration |
+| :--- | :--- | :--- | :--- |
+| **Tier 1 · Native Desktop & Workstation** | FreeBSD 12 → 15.x (`x86_64`) | {bsd_freebsd_pkg} &nbsp;·&nbsp; {bsd_freebsd_port} | `unimount-gui` (WebKit2GTK 4.1 native window), `rc.d/unimountd`, `devd/unimount.conf`, Thunar 4.20 native RW/RO emblems + Places sync |
+| **Tier 2 · Multi-BSD Rust Core (CLI / TUI / Web)** | FreeBSD · NetBSD · OpenBSD · DragonFly BSD | {bsd_installer or '—'} | `getpeereid` UDS daemon, `rc.d` / `rcctl` services, 4-tab `ratatui` TUI (`unimount tui`), Embedded Web UI (`unimount web`) |
+| **Tier 3 · Ultra-Legacy Pure C++11** | Legacy & Non-Rust BSDs (32/64-bit POSIX) | {bsd_legacy_pkg} | Zero-Rust, zero-WebKit standalone `unimount-legacy` POSIX CLI (`clang++`/`g++` C++11) |
 
 ---
 
@@ -192,6 +221,34 @@ flatpak install --user ./UniMount-{ver}-linux-x86_64.flatpak
 
 # Universal POSIX Self-Extracting Installer (any distro, zero bash/glibc needed)
 chmod +x UniMount-{ver}-linux-x86_64.run && sudo ./UniMount-{ver}-linux-x86_64.run
+```
+
+</details>
+
+<details>
+<summary><b>😈 BSD Family (FreeBSD · NetBSD · OpenBSD · DragonFly BSD)</b></summary>
+
+```sh
+# FreeBSD Native Package (12 → 15.x, includes unimountd, unimount CLI/TUI, unimount-gui, rc.d & devd)
+sudo pkg add ./unimount-{ver}-freebsd-x86_64.pkg
+sudo sysrc unimountd_enable="YES"
+sudo service unimountd start
+
+# Portable FreeBSD Bundle (.tar.xz)
+sudo tar -xJf unimount-{ver}-freebsd-x86_64.tar.xz -C /
+sudo service unimountd onestart
+
+# Universal POSIX BSD Installer (FreeBSD / NetBSD / OpenBSD / DragonFly BSD)
+chmod +x install-unimount-bsd.sh && sudo ./install-unimount-bsd.sh
+
+# Launch Native Desktop GUI, 4-Tab Keyboard TUI, or Embedded Web Control Center
+unimount-gui          # Native GTK3 + WebKit2GTK 4.1 desktop window
+unimount tui          # 4-Tab interactive terminal UI
+unimount status       # CLI partition & engine overview
+
+# Tier-3 Ultra-Legacy Pure C++11 (non-Rust BSDs)
+tar -xJf unimount-legacy-{ver}-freebsd-x86_64.tar.xz
+./unimount-legacy status
 ```
 
 </details>
@@ -234,6 +291,12 @@ brew install mosyan/unimount/unimount-rust
 - **Digital Forensics & Disaster Recovery:** Pure-Rust streaming **Chain-of-Custody Dual Hasher (`BLAKE3` + `SHA-256`)** enforcing `BLKROGET == 1`, **Forensic `mdadm` Software RAID R/O Reassembler** (zero resync), **GNU `ddrescue` Bad-Sector Cloning** + live `BLKROSET` mount, and real-time **`/dev/kmsg` Kernel Storage Panic Watcher**.
 - **Homelab, Virtualization & Power-User UX:** Unified **SSHFS / NBD / iSCSI / Ceph RBD** remote storage, **1-Click QEMU/KVM `virtiofsd` Bridge**, built-in **4-tab `ratatui` Keyboard TUI** (`unimount tui`), **Waybar / Hyprland JSON** (`unimount status --waybar`), **sub-2ms Starship / Powerlevel10k / tmux Prompt** (`unimount prompt`), and **Interactive Hotplug Desktop Notifier** (`unimount notify-watch`: Mount R/W, Forensic R/O, CoW Sandbox).
 
+### 😈 BSD Family Native 3-Tier Edition (FreeBSD · NetBSD · OpenBSD · DragonFly BSD)
+- **3-Crate Native BSD Rust Workspace (`bsd/`) + Tier-3 Pure C++11 (`bsd-legacy/`):** `unimount-core` (multi-BSD block discovery for FreeBSD GEOM/`gpart`/`fstyp -l`, NetBSD `dkctl` wedges, OpenBSD `disklabel`/DUID, DragonFly BSD), `unimount-daemon` (privileged `getpeereid` Unix Domain Socket + Embedded Web Control Center with persistent `/var/run/unimount/web.session`), `unimount-cli` (with 4-tab `ratatui` TUI), plus standalone pure-C++11 `unimount-legacy` for ultra-legacy and non-Rust BSDs.
+- **Native FreeBSD Desktop Window & Thunar 4.20 Integration:** Tier-1 Luxury Native Desktop Window (`unimount-bsd-webview.c` via GTK3 + WebKit2GTK 4.1) and zero-WebKit native GTK3 fallback (`unimount-bsd-gtk.c`), real GPT partition labels (`MACINTOSH`, `WINDOWS 11`, `HAIKU OS`, `KALI LINUX`, `FREEBSD`), automatic `~/.config/gtk-3.0/bookmarks` Places sync, custom UniMount RW/RO disk icons, and native **Thunar 4.20 `metadata::emblems`** (`emblem-unimount-rw` emerald / `emblem-unimount-ro` amber) + folder highlight colors.
+- **FreeBSD 1-Click `apfs-fuse` Source Port & Raw-GEOM Safety:** Built-in 1-Click `apfs-fuse` installer in **Engines & Drivers** that automatically patches upstream `sgan81/apfs-fuse` for FreeBSD (`<sys/endian.h>`, `DIOCGMEDIASIZE`/`DIOCGSECTORSIZE`, FUSE3, and automatic sector-aligned `pread()` so raw `/dev/ada*` APFS partitions mount cleanly without `EINVAL`).
+- **4-Way UFS2 CRC32C Parity & Zero-`lsof` Lock Inspector:** Identical UFS2 superblock CRC32C verifier (`ufs2.rs` 4-way parity gate across macOS, Linux, Windows, and BSD), native BSD `fstat` open-file lock inspector (zero `lsof` dependency), `rc.d`/`rcctl`/`devd` service integration, dual forensic hasher (`BLAKE3` + `SHA-256`), and host-OS root partition guard.
+
 ### 🍎 macOS & 🪟 Windows Full Cross-OS Parity
 - **Multi-Engine Cross-OS Filesystems:** NTFS, EXT2/3/4, Btrfs, XFS, F2FS, Apple APFS & HFS+, FreeBSD UFS2, Haiku BeFS, OpenZFS, exFAT, FAT32.
 - **Unified Crypto & Virtual Disks:** BitLocker, LUKS/LUKS2, VeraCrypt, Apple FileVault; zero-copy `.iso`/`.img`/`.qcow2`/`.vmdk`/`.vdi`/`.vhdx`/`.dmg` + Copy-on-Write Overlays.
@@ -243,11 +306,14 @@ brew install mosyan/unimount/unimount-rust
 
 ## 🔐 Checksum Verification
 
-Verify your download integrity against {sha_link}:
+Verify your download integrity against {sha_link}{f" and {sha_bsd_link}" if sha_bsd_link else ""}:
 
 ```bash
 # Linux / macOS
 sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# FreeBSD / BSD Family
+sha256 -c SHA256SUMS-bsd.txt
 
 # Windows PowerShell
 Get-FileHash .\\UniMount-{ver}-win-x64.msi -Algorithm SHA256

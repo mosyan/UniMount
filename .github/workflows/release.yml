@@ -348,7 +348,7 @@ jobs:
             -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.flatpak' \
             -o -name '*.pkg.tar.zst' -o -name '*.xbps' -o -name '*.apk' -o -name '*.run' \
             -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.msi' -o -name '*.zip' \
-            -o -name '*.dmg' -o -name '*.pkg' -o -name 'install-unimount.sh' \
+            -o -name '*.dmg' -o -name '*.pkg' -o -name 'install-unimount.sh' -o -name 'install-unimount-bsd.sh' \
           \) -exec cp -f {} /tmp/release-assets/ \;
           # Rename generic UniMount-Setup.exe if present (both x64 and x86)
           if [ -f /tmp/raw-artifacts/release-windows-modern-x64/UniMount-Setup.exe ]; then
@@ -374,7 +374,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve-meta.outputs.tag }}
-          name: "UniMount ${{ needs.resolve-meta.outputs.tag }} — Universal Multi-OS Release (macOS · Windows · Linux 32/64-Bit)"
+          name: "UniMount ${{ needs.resolve-meta.outputs.tag }} — Universal Multi-OS Release (macOS · Windows · Linux · BSD Family)"
           body_path: /tmp/release-notes.md
           make_latest: true
           files: /tmp/release-assets/*
