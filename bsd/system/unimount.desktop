@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=UniMount Control Center
+Comment=Cross-Filesystem Disk & Image Manager for BSD Family
+Exec=/usr/local/bin/unimount-gui
+Icon=drive-harddisk
+Terminal=false
+Categories=System;Utility;
+Keywords=mount;ufs;zfs;ntfs;ext4;freebsd;netbsd;openbsd;

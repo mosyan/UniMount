@@ -1,0 +1,21 @@
+#!/bin/sh
+#
+# PROVIDE: unimountd
+# REQUIRE: mountcritlocal
+# KEYWORD: shutdown
+
+$_rc_subr_loaded . /etc/rc.subr
+
+name="unimountd"
+rcvar="$name"
+command="/usr/pkg/sbin/unimountd"
+pidfile="/var/run/unimount/unimountd.pid"
+command_args="&"
+
+start_precmd="unimountd_prestart"
+unimountd_prestart() {
+    mkdir -p /var/run/unimount /var/db/unimount /usr/pkg/etc/unimount
+}
+
+load_rc_config "$name"
+run_rc_command "$1"

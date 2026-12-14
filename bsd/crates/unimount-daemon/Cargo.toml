@@ -1,0 +1,18 @@
+[package]
+name = "unimount-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "unimountd"
+path = "src/main.rs"
+
+[dependencies]
+unimount-core = { path = "../unimount-core" }
+serde.workspace = true
+serde_json.workspace = true
+tiny_http.workspace = true
+libc.workspace = true
+once_cell.workspace = true

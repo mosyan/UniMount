@@ -1,0 +1,75 @@
+name: UniMount BSD Family CI (FreeBSD · NetBSD · OpenBSD)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'bsd/**'
+      - 'app/ui/**'
+      - '.github/workflows/bsd.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'bsd/**'
+      - 'app/ui/**'
+      - '.github/workflows/bsd.yml'
+  workflow_dispatch:
+
+jobs:
+  freebsd-ci:
+    name: FreeBSD Native Rust & Package Build (amd64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, Test & Package on FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg install -y rust
+          run: |
+            set -eu
+            cargo test --manifest-path bsd/Cargo.toml --workspace
+            make -C bsd-legacy test
+            make -C bsd-legacy all
+            ./bsd-legacy/unimount-legacy version
+            sh bsd/packaging/build-bsd.sh 2.0.0
+            ls -lh bsd/packaging/out/
+            ./bsd/target/release/unimount version
+            ./bsd/target/release/unimount doctor
+            ./bsd/target/release/unimount-gui --version
+            ./bsd/target/release/unimount-gui --check
+
+  netbsd-ci:
+    name: NetBSD Native Rust Build & Test (amd64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & Test on NetBSD VM
+        uses: vmactions/netbsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkgin -y install rust
+          run: |
+            set -eu
+            cargo test --manifest-path bsd/Cargo.toml --workspace
+            cc -std=c11 -Wall -Wextra -Werror bsd/helpers/unimount-bsd-gui.c -o /tmp/unimount-gui
+            /tmp/unimount-gui --check
+
+  openbsd-ci:
+    name: OpenBSD Native Rust Build & Test (amd64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & Test on OpenBSD VM
+        uses: vmactions/openbsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg_add -I rust
+          run: |
+            set -eu
+            cargo test --manifest-path bsd/Cargo.toml --workspace
+            cc -std=c11 -Wall -Wextra -Werror bsd/helpers/unimount-bsd-gui.c -o /tmp/unimount-gui
+            /tmp/unimount-gui --check

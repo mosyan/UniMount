@@ -1,0 +1,29 @@
+#!/bin/sh
+#
+# PROVIDE: unimountd
+# REQUIRE: FILESYSTEMS devd
+# BEFORE: LOGIN
+# KEYWORD: shutdown
+#
+# Add the following line to /etc/rc.conf to enable unimountd:
+#   unimountd_enable="YES"
+
+. /etc/rc.subr
+
+name="unimountd"
+rcvar="unimountd_enable"
+
+command="/usr/sbin/daemon"
+procname="/usr/local/sbin/unimountd"
+pidfile="/var/run/unimount/unimountd.pid"
+command_args="-f -P ${pidfile} ${procname}"
+
+load_rc_config "$name"
+: ${unimountd_enable:="NO"}
+
+start_precmd="unimountd_prestart"
+unimountd_prestart() {
+    mkdir -p /var/run/unimount /var/db/unimount /usr/local/etc/unimount
+}
+
+run_rc_command "$1"
