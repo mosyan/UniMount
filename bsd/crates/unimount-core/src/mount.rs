@@ -356,6 +356,28 @@ fn percent_encode_path(path: &str) -> String {
     out
 }
 
+fn resolve_user_dbus_addr(desktop_user: &str) -> Option<String> {
+    let xdg_bus = format!("/var/run/xdg/{}/bus", desktop_user);
+    if Path::new(&xdg_bus).exists() {
+        return Some(format!("unix:path={}", xdg_bus));
+    }
+    if let Ok(pg) = Command::new("pgrep").args(["-u", desktop_user, "gvfsd"]).output() {
+        if let Some(pid) = String::from_utf8_lossy(&pg.stdout).lines().next() {
+            if let Ok(ps) = Command::new("procstat").args(["-e", pid.trim()]).output() {
+                let txt = String::from_utf8_lossy(&ps.stdout);
+                for tok in txt.split_whitespace() {
+                    if let Some(val) = tok.strip_prefix("DBUS_SESSION_BUS_ADDRESS=") {
+                        if !val.is_empty() {
+                            return Some(val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str) {
     let icon_uri = if read_only {
         "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-ro.svg"
@@ -364,20 +386,26 @@ fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str)
     };
     let gio_bin = if Path::new("/usr/local/bin/gio").is_file() {
         "/usr/local/bin/gio"
-    } else if Path::new("/bin/gio").is_file() {
-        "/bin/gio"
+    } else if Path::new("/usr/pkg/bin/gio").is_file() {
+        "/usr/pkg/bin/gio"
     } else {
         "gio"
     };
+    let dbus_addr = resolve_user_dbus_addr(desktop_user);
 
     if crate::is_root() && !desktop_user.is_empty() && desktop_user != "root" {
+        let env_prefix = dbus_addr
+            .as_deref()
+            .map(|a| format!("DBUS_SESSION_BUS_ADDRESS='{}' ", a.replace('\'', "'\\''")))
+            .unwrap_or_default();
         let _ = Command::new("su")
             .args([
                 "-m",
                 desktop_user,
                 "-c",
                 &format!(
-                    "{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
+                    "{}{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
+                    env_prefix,
                     gio_bin,
                     mount_point.replace('\'', "'\\''"),
                     icon_uri
@@ -385,7 +413,11 @@ fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str)
             ])
             .output();
     } else {
-        let _ = Command::new(gio_bin)
+        let mut cmd = Command::new(gio_bin);
+        if let Some(ref a) = dbus_addr {
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", a);
+        }
+        let _ = cmd
             .args(["set", "-t", "string", mount_point, "metadata::custom-icon", icon_uri])
             .output();
     }
@@ -411,7 +443,7 @@ pub fn sync_desktop_bookmarks() {
             if l.is_empty() {
                 return false;
             }
-            if l.contains("[UniMount]") || l.contains("⏏ ") {
+            if l.contains("[UniMount]") || l.contains("⏏ ") || l.contains("🔒 [RO]") || l.contains("💿 [") {
                 return false;
             }
             if let Some(uri) = l.split_whitespace().next() {
@@ -438,9 +470,11 @@ pub fn sync_desktop_bookmarks() {
         }
         apply_gio_custom_icon(&p.mount_point, p.read_only, &username);
         let uri = format!("file://{}", percent_encode_path(&p.mount_point));
-        let fs_tag = p.filesystem.to_uppercase();
-        let mode_badge = if p.read_only { "🔒 RO" } else { "🟢 RW" };
-        let entry = format!("{} {} ({} • {}) [UniMount]", uri, p.resolved_name, fs_tag, mode_badge);
+        let entry = if p.read_only {
+            format!("{} 🔒 [RO] {}", uri, p.resolved_name)
+        } else {
+            format!("{} ⏏ [RW] {}", uri, p.resolved_name)
+        };
         if !kept.iter().any(|k| k.starts_with(&uri)) {
             kept.push(entry);
         }
@@ -453,8 +487,8 @@ pub fn sync_desktop_bookmarks() {
         let ro = img.mode.eq_ignore_ascii_case("ro");
         apply_gio_custom_icon(&img.mount_point, ro, &username);
         let uri = format!("file://{}", percent_encode_path(&img.mount_point));
-        let mode_badge = if ro { "🔒 RO" } else { "🟢 RW" };
-        let entry = format!("{} 💿 {} ({} • {}) [UniMount]", uri, img.file_name, img.format, mode_badge);
+        let mode_tag = if ro { "RO" } else { "RW" };
+        let entry = format!("{} 💿 [{}] {}", uri, mode_tag, img.file_name);
         if !kept.iter().any(|k| k.starts_with(&uri)) {
             kept.push(entry);
         }
