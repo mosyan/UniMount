@@ -1,0 +1,13 @@
+UniMount is a native Rust cross-OS partition mounter, hardware-level 0-bit
+write-blocker (GEOM gnop), forensic storage inspector, and multi-boot control
+center engineered natively for FreeBSD and the BSD family.
+
+Features include:
+- Atomic kern.geom.confxml topology inspection & gpart backup Time-Machine
+- OpenZFS altroot (-R -N) anti-collision import, zpool checkpoint & bectl
+- Capsicum (cap_enter) sandboxed disk image magic-bytes inspection
+- Zero-lsof fstat lock inspection & real-time devd.seqpacket.pipe hotplug
+- Cross-OS NTFS, exFAT, Linux EXT2/3/4 (with automatic bindfs UID 1000<->BSD
+  mapping), Apple APFS (1-click FreeBSD apfs-fuse), and HFS+ support
+- Native FreeBSD desktop GUI (GTK3 + WebKit2GTK 4.1), 4-tab ratatui TUI,
+  and embedded Web Control Center

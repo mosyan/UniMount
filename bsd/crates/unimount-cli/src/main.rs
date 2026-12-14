@@ -88,6 +88,15 @@ fn print_usage() {
            unmount-image <id|mount_point>\n\
            hash <path>                    Streaming dual SHA-256 + BLAKE3 forensic hash\n\
            profile <normal|forensic|minimalist>\n\
+           geom                           Atomic FreeBSD kern.geom.confxml topology\n\
+           gnop <create|destroy> <dev>    GEOM 0-Bit Write-Blocker provider (.nop)\n\
+           gpart-backup <disk>            Partition Table Time-Machine backup\n\
+           efi [next <bootnum>]           UEFI Multi-Boot list / 1-Click Next-Boot\n\
+           telemetry <disk>               Base-system nvmecontrol/camcontrol telemetry\n\
+           capsicum-inspect <file>        Capsicum cap_enter(2) sandboxed magic inspect\n\
+           zfs <datasets|bectl>           OpenZFS datasets & Boot Environments (bectl)\n\
+           jails                          List running FreeBSD Jails (jls)\n\
+           tarfs <archive> <mp>           Kernel tarfs(5) archive mount (FreeBSD 14+)\n\
            logs [limit]                   Show recent daemon logs\n\
            web                            Mint authenticated URL for Embedded Web Control Center\n\
            tui                            Launch interactive 4-tab terminal UI\n\
@@ -342,6 +351,81 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_INVALID_ARGS);
             }
             let res = call_daemon_or_local("set_mount_profile", json!({ "profile": args[1] }));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "geom" => {
+            let res = call_daemon_or_local("geom_topology", json!({}));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "gnop" => {
+            if args.len() < 3 {
+                eprintln!("Usage: unimount gnop <create|destroy> <dev>");
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+            let action = if args[1] == "destroy" { "gnop_destroy" } else { "gnop_create" };
+            let res = call_daemon_or_local(action, json!({ "target": args[2] }));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "gpart-backup" => {
+            if args.len() < 2 {
+                eprintln!("Usage: unimount gpart-backup <disk>");
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+            let res = call_daemon_or_local("gpart_backup", json!({ "disk": args[1] }));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "efi" => {
+            let res = if args.len() >= 3 && args[1] == "next" {
+                call_daemon_or_local("efi_next_boot", json!({ "boot_num": args[2] }))
+            } else {
+                call_daemon_or_local("efi_boot_list", json!({}))
+            };
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "telemetry" => {
+            if args.len() < 2 {
+                eprintln!("Usage: unimount telemetry <disk>");
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+            let res = call_daemon_or_local("drive_telemetry", json!({ "disk": args[1] }));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "capsicum-inspect" => {
+            if args.len() < 2 {
+                eprintln!("Usage: unimount capsicum-inspect <file>");
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+            let res = call_daemon_or_local("capsicum_inspect", json!({ "path": args[1] }));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "zfs" => {
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or("datasets");
+            let action = if sub == "bectl" { "bectl_list" } else { "zfs_datasets" };
+            let res = call_daemon_or_local(action, json!({}));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "jails" => {
+            let res = call_daemon_or_local("jail_list", json!({}));
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "tarfs" => {
+            if args.len() < 3 {
+                eprintln!("Usage: unimount tarfs <archive> <mount_point>");
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+            let res = call_daemon_or_local(
+                "tarfs_mount",
+                json!({ "path": args[1], "mount_point": args[2] }),
+            );
             output_result(&res, json_mode);
             ExitCode::from(exit_code_for_result(&res))
         }

@@ -247,6 +247,63 @@ pub fn detect_image_format(path: &Path) -> String {
     detect_image_magic(path).format
 }
 
+/// Pure in-memory magic-bytes classifier for Capsicum (`cap_enter(2)`) capability-mode workers
+/// that have zero ambient filesystem access and operate solely on a pre-opened file descriptor.
+pub fn detect_magic_bytes(head: &[u8]) -> String {
+    if slice_eq(head, 0, b"QFI\xfb") {
+        return "qcow2".to_string();
+    }
+    if slice_eq(head, 0, b"KDMV") {
+        return "vmdk".to_string();
+    }
+    if slice_eq(head, 64, b"\x7f\x10\xda\xbe") {
+        return "vdi".to_string();
+    }
+    if slice_eq(head, 0, b"vhdxfile") {
+        return "vhdx".to_string();
+    }
+    if slice_eq(head, 0, b"EVF\x09\x0d\x0a\xff\x00") {
+        return "e01".to_string();
+    }
+    if slice_eq(head, 32769, b"CD001") {
+        return "iso".to_string();
+    }
+    if slice_eq(head, 0, b"\x28\xb5\x2f\xfd") {
+        return "zst".to_string();
+    }
+    if slice_eq(head, 0, b"\x1f\x8b") {
+        return "gz".to_string();
+    }
+    if slice_eq(head, 0, b"\xfd7zXZ\x00") {
+        return "xz".to_string();
+    }
+    if slice_eq(head, 0, b"BZh") {
+        return "bz2".to_string();
+    }
+    if slice_eq(head, 0, b"PK\x03\x04") {
+        return "zip".to_string();
+    }
+    if slice_eq(head, 0, b"7z\xbc\xaf\x27\x1c") {
+        return "7z".to_string();
+    }
+    if slice_eq(head, 0, b"Rar!\x1a\x07") {
+        return "rar".to_string();
+    }
+    if slice_eq(head, 257, b"ustar") {
+        return "tar".to_string();
+    }
+    if slice_eq(head, 0, b"LUKS\xba\xbe") {
+        return "luks".to_string();
+    }
+    if slice_eq(head, 0, b"hsqs") {
+        return "squashfs".to_string();
+    }
+    if slice_eq(head, 0, b"\x7fELF") && slice_eq(head, 8, b"AI\x02") {
+        return "appimage".to_string();
+    }
+    "raw".to_string()
+}
+
 fn read_full_or_eof(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut total = 0;
     while total < buf.len() {

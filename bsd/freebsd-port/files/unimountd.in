@@ -1,0 +1,27 @@
+#!/bin/sh
+# PROVIDE: unimountd
+# REQUIRE: DAEMON FILESYSTEMS devd
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="unimountd"
+rcvar="unimountd_enable"
+desc="UniMount BSD Privileged Storage & Multi-Boot Safety Daemon"
+
+command="/usr/sbin/daemon"
+procname="%%PREFIX%%/sbin/unimountd"
+pidfile="/var/run/unimount/unimountd.pid"
+command_args="-P ${pidfile} -f -t unimountd ${procname}"
+
+start_precmd="unimountd_prestart"
+
+unimountd_prestart()
+{
+    /bin/mkdir -p /var/run/unimount /var/log/unimount /var/db/unimount
+    /sbin/kldstat -q -n fusefs || /sbin/kldload fusefs >/dev/null 2>&1 || true
+}
+
+load_rc_config $name
+: ${unimountd_enable:="NO"}
+run_rc_command "$1"

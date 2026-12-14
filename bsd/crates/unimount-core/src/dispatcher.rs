@@ -450,6 +450,126 @@ echo "INSTALLED: /usr/local/bin/apfs-fuse and /usr/local/bin/apfsutil"
             let limit = payload["limit"].as_u64().unwrap_or(150).min(1000) as usize;
             json!({ "success": true, "logs": read_recent_logs(limit) })
         }
+        // --- Phase 6: FreeBSD Kernel-Grade Storage Hypervisor Actions ---
+        "geom_topology" => crate::geom_kernel::query_live_geom_topology(),
+        "gnop_create" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for gnop." });
+            }
+            let dev = extract_target(payload);
+            let ss = payload["sectorsize"].as_u64().map(|v| v as u32);
+            let delay = payload["delay_ms"].as_u64().map(|v| v as u32);
+            let rerr = payload["read_err_pct"].as_u64().map(|v| v as u32);
+            crate::geom_kernel::gnop_create_ro(&dev, ss, delay, rerr)
+        }
+        "gnop_destroy" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for gnop." });
+            }
+            let dev = extract_target(payload);
+            let force = payload["force"].as_bool().unwrap_or(false);
+            crate::geom_kernel::gnop_destroy(&dev, force)
+        }
+        "gpart_backup" => {
+            let disk = payload["disk"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| extract_target(payload).to_string());
+            crate::geom_kernel::gpart_backup(&disk)
+        }
+        "kld_load" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for kldload." });
+            }
+            let module = payload["module"].as_str().unwrap_or("");
+            crate::geom_kernel::ensure_kld_module(module)
+        }
+        "tarfs_mount" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for tarfs." });
+            }
+            let archive = payload["file_path"]
+                .as_str()
+                .or_else(|| payload["path"].as_str())
+                .unwrap_or("");
+            let mp = payload["mount_point"].as_str().unwrap_or("");
+            crate::geom_kernel::mount_tarfs_archive(archive, mp)
+        }
+        "zfs_datasets" => crate::zfs_freebsd::list_zfs_datasets(),
+        "zfs_import_altroot" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for zpool import." });
+            }
+            let pool = payload["pool"].as_str().unwrap_or("");
+            let ro = payload["read_only"].as_bool().unwrap_or(true);
+            let rescue = payload["rescue"].as_bool().unwrap_or(false);
+            let cp = payload["checkpoint"].as_bool().unwrap_or(true);
+            crate::zfs_freebsd::import_pool_altroot(pool, ro, rescue, cp)
+        }
+        "zfs_checkpoint" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for zpool checkpoint." });
+            }
+            let pool = payload["pool"].as_str().unwrap_or("");
+            let mode = payload["mode"].as_str().unwrap_or("create");
+            crate::zfs_freebsd::zpool_checkpoint_action(pool, mode)
+        }
+        "bectl_list" => crate::zfs_freebsd::bectl_list(),
+        "bectl_mount" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for bectl." });
+            }
+            let be = payload["name"].as_str().unwrap_or("");
+            let unmount = payload["unmount"].as_bool().unwrap_or(false);
+            crate::zfs_freebsd::bectl_mount_action(be, unmount)
+        }
+        "zfs_allow" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for zfs allow." });
+            }
+            let ds = payload["dataset"].as_str().unwrap_or("");
+            let user = payload["user"].as_str().unwrap_or("");
+            crate::zfs_freebsd::zfs_allow_user(ds, user)
+        }
+        "capsicum_inspect" => {
+            let path = payload["file_path"]
+                .as_str()
+                .or_else(|| payload["path"].as_str())
+                .unwrap_or("");
+            crate::capsicum::inspect_magic_sandboxed(path)
+        }
+        "efi_boot_list" => crate::hardware_bsd::efi_list_boot_entries(),
+        "efi_next_boot" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for efibootmgr." });
+            }
+            let bn = payload["boot_num"].as_str().unwrap_or("");
+            crate::hardware_bsd::efi_set_next_boot(bn)
+        }
+        "drive_telemetry" => {
+            let disk = payload["disk"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| extract_target(payload).to_string());
+            crate::hardware_bsd::drive_telemetry(&disk)
+        }
+        "cam_rescan" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for camcontrol." });
+            }
+            crate::hardware_bsd::cam_rescan_all()
+        }
+        "jail_list" => crate::hardware_bsd::jail_list(),
+        "jail_mount_nullfs" => {
+            if !is_root() {
+                return json!({ "success": false, "message": "Root privileges required for mount_nullfs." });
+            }
+            let src = payload["source_mp"].as_str().unwrap_or("");
+            let jroot = payload["jail_root"].as_str().unwrap_or("");
+            let rel = payload["rel_target"].as_str().unwrap_or("mnt/unimount");
+            let ro = payload["read_only"].as_bool().unwrap_or(true);
+            crate::hardware_bsd::jail_mount_nullfs(src, jroot, rel, ro)
+        }
         other => json!({
             "success": false,
             "message": format!("Unsupported action '{}' on BSD daemon.", other)

@@ -5,12 +5,15 @@
 
 pub mod benchmark;
 pub mod bsd_disk;
+pub mod capsicum;
 pub mod config;
 pub mod crypto;
 pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
 pub mod forensics;
+pub mod geom_kernel;
+pub mod hardware_bsd;
 pub mod images;
 pub mod locks;
 pub mod logging;
@@ -21,6 +24,7 @@ pub mod naming;
 pub mod security;
 pub mod superblock;
 pub mod ufs2;
+pub mod zfs_freebsd;
 
 pub const VERSION: &str = "2.0.0";
 pub const API_PORT: u16 = 19_845;

@@ -1,0 +1,10 @@
+bin/unimount
+%%GUI%%bin/unimount-gui
+sbin/unimountd
+etc/devd/unimount.conf
+%%GUI%%share/applications/unimount.desktop
+%%GUI%%share/icons/hicolor/scalable/places/unimount-disk-rw.svg
+%%GUI%%share/icons/hicolor/scalable/places/unimount-disk-ro.svg
+%%GUI%%share/icons/hicolor/scalable/emblems/emblem-unimount-rw.svg
+%%GUI%%share/icons/hicolor/scalable/emblems/emblem-unimount-ro.svg
+%%GUI%%share/icons/hicolor/256x256/apps/unimount.png
