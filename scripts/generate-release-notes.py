@@ -128,6 +128,15 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
     sha_link = L("SHA256SUMS.txt", "**`SHA256SUMS.txt`**") or "`SHA256SUMS.txt`"
     installer_link = L("install-unimount.sh", "**`install-unimount.sh`**")
 
+    ico_mac = f'<img src="{raw_base}/docs/icons/macos.svg" width="16" height="16" align="absmiddle" alt="macOS" />'
+    ico_win = f'<img src="{raw_base}/docs/icons/windows.svg" width="16" height="16" align="absmiddle" alt="Windows" />'
+    ico_lin = f'<img src="{raw_base}/docs/icons/linux.svg" width="16" height="16" align="absmiddle" alt="Linux" />'
+    ico_bsd = f'<img src="{raw_base}/docs/icons/bsd.svg" width="16" height="16" align="absmiddle" alt="BSD" />'
+    ico_mac_lg = f'<img src="{raw_base}/docs/icons/macos.svg" width="20" height="20" align="absmiddle" alt="macOS" />'
+    ico_win_lg = f'<img src="{raw_base}/docs/icons/windows.svg" width="20" height="20" align="absmiddle" alt="Windows" />'
+    ico_lin_lg = f'<img src="{raw_base}/docs/icons/linux.svg" width="20" height="20" align="absmiddle" alt="Linux" />'
+    ico_bsd_lg = f'<img src="{raw_base}/docs/icons/bsd.svg" width="20" height="20" align="absmiddle" alt="BSD" />'
+
     return f"""<div align="center">
 
 <img src="{raw_base}/app/ui/logo_dark.png" alt="UniMount Logo" width="116" />
@@ -137,10 +146,10 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 **Universal Partition Mounter · Kernel 0-Bit Write-Blocker · Unified Crypto Unlocker · Zero-Copy Disk Images & CoW Overlays · 60s Multi-Boot Safety Guard**
 
 [![Version](https://img.shields.io/badge/Release-{tag}-0ea5e9?style=for-the-badge&logo=github)](https://github.com/{repo}/releases/tag/{tag})
-[![macOS](https://img.shields.io/badge/macOS-Big%20Sur%2011%20%E2%86%92%2027-111827?style=for-the-badge&logo=apple&logoColor=white)](#-desktop--workstation-downloads)
-[![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%86%92%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#-desktop--workstation-downloads)
-[![Linux](https://img.shields.io/badge/Linux-Kernel%203.10%20%E2%86%92%207.x-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#-linux-universal-3264-bit-static-musl-core--embedded-web-ui)
-[![BSD Family](https://img.shields.io/badge/BSD%20Family-FreeBSD%20%C2%B7%20NetBSD%20%C2%B7%20OpenBSD%20%C2%B7%20DragonFly-AB2B28?style=for-the-badge&logo=freebsd&logoColor=white)](#-bsd-family--native-rust--pure-c11-ultra-legacy-edition)
+[![macOS](https://img.shields.io/badge/macOS-Big%20Sur%2011%20%E2%86%92%2027-111827?style=for-the-badge&logo=apple&logoColor=white)](#desktop--workstation-downloads)
+[![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%86%92%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#desktop--workstation-downloads)
+[![Linux](https://img.shields.io/badge/Linux-Kernel%203.10%20%E2%86%92%207.x-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#linux-universal-3264-bit-static-musl-core--embedded-web-ui)
+[![BSD Family](https://img.shields.io/badge/BSD%20Family-FreeBSD%20%C2%B7%20NetBSD%20%C2%B7%20OpenBSD%20%C2%B7%20DragonFly-AB2B28?style=for-the-badge&logo=freebsd&logoColor=white)](#bsd-family--native-rust--pure-c11-ultra-legacy-edition)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](https://github.com/{repo}/blob/main/LICENSE)
 
 <br/>
@@ -151,26 +160,26 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 
 ---
 
-## 🚀 Desktop & Workstation Downloads
+## Desktop & Workstation Downloads
 
 > **Pick your operating system and architecture below** — direct links to verified CI binaries & native installers.
 
 | Platform | Architecture / Edition | Primary Installer | Portable / Universal Packages | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **🍎 macOS** | Apple Silicon (`arm64`) & Intel/AMD (`x86_64`) | {mac_primary} | {mac_cli} | Big Sur 11 → macOS 27 · Native Rust Universal2, Tauri v2 GUI, CLI/TUI, Web UI, LaunchDaemon, macFUSE + `ntfs-3g` + `fuse2fs` + `fuse-ufs` |
-| **🪟 Windows 10 / 11** | `x86_64` (64-bit Modern) | {win_x64_modern} | {win_whpx or '—'} | Strict Non-WSL · Native Rust Tauri v2 + SYSTEM Service + WinFsp/WinBtrfs |
-| **🪟 Windows 10 / 11** | `x86` (32-bit Modern) | {win_x86_modern} | — | Enterprise WiX MSI + CLI + PowerShell Completions |
-| **🪟 Windows Classic** | `x64` (XP SP3 → Win 11) | {win_x64_classic} | — | Zero WebView2 / Zero `.NET` native Win32 C++ Classic Edition |
-| **🪟 Windows Classic** | `x86` (XP SP3 → Win 11, 32-bit) | {win_x86_classic} | — | Runs on legacy 32-bit Windows XP / Vista / 7 / 8 / 10 / 11 |
-| **🐧 Linux Desktop** | `x86_64` (Debian / Ubuntu / Kali / Mint) | {lin_x64_deb} | {lin_x64_univ} | Tier 1: Static `musl` Core + Tauri v2 GUI + Setup Wizard + Embedded Web UI |
-| **🐧 Linux Desktop** | `x86_64` (Fedora / RHEL / openSUSE) | {lin_x64_rpm} | {installer_link or '—'} | Includes systemd + SysVinit + Polkit + udev + shell completions |
-| **🐧 Linux Distros** | `x86_64` (Arch / Void / Alpine) | {lin_x64_distros} | — | Native `.pkg.tar.zst`, `.xbps` (runit), and `.apk` (musl + OpenRC) |
-| **😈 FreeBSD** | `x86_64` (FreeBSD 12 → 15.x) | {bsd_freebsd_pkg} | {bsd_freebsd_port} | Tier 1 Native Rust Core (`unimountd` + `unimount` CLI/TUI) + WebKit2GTK 4.1 Native Desktop GUI + `rc.d`/`devd` + 1-Click `apfs-fuse` + Thunar 4.20 RW/RO Emblems |
-| **😈 BSD Family Legacy** | FreeBSD · NetBSD · OpenBSD · DragonFly | {bsd_legacy_pkg} | {bsd_installer or '—'} | Tier 3 Pure C++11 POSIX Core (`unimount-legacy`) for ultra-legacy & non-Rust BSD hosts + Universal POSIX Installer |
+| {ico_mac} **macOS** | Apple Silicon (`arm64`) & Intel/AMD (`x86_64`) | {mac_primary} | {mac_cli} | Big Sur 11 → macOS 27 · Native Rust Universal2, Tauri v2 GUI, CLI/TUI, Web UI, LaunchDaemon, macFUSE + `ntfs-3g` + `fuse2fs` + `fuse-ufs` |
+| {ico_win} **Windows 10 / 11** | `x86_64` (64-bit Modern) | {win_x64_modern} | {win_whpx or '—'} | Strict Non-WSL · Native Rust Tauri v2 + SYSTEM Service + WinFsp/WinBtrfs |
+| {ico_win} **Windows 10 / 11** | `x86` (32-bit Modern) | {win_x86_modern} | — | Enterprise WiX MSI + CLI + PowerShell Completions |
+| {ico_win} **Windows Classic** | `x64` (XP SP3 → Win 11) | {win_x64_classic} | — | Zero WebView2 / Zero `.NET` native Win32 C++ Classic Edition |
+| {ico_win} **Windows Classic** | `x86` (XP SP3 → Win 11, 32-bit) | {win_x86_classic} | — | Runs on legacy 32-bit Windows XP / Vista / 7 / 8 / 10 / 11 |
+| {ico_lin} **Linux Desktop** | `x86_64` (Debian / Ubuntu / Kali / Mint) | {lin_x64_deb} | {lin_x64_univ} | Tier 1: Static `musl` Core + Tauri v2 GUI + Setup Wizard + Embedded Web UI |
+| {ico_lin} **Linux Desktop** | `x86_64` (Fedora / RHEL / openSUSE) | {lin_x64_rpm} | {installer_link or '—'} | Includes systemd + SysVinit + Polkit + udev + shell completions |
+| {ico_lin} **Linux Distros** | `x86_64` (Arch / Void / Alpine) | {lin_x64_distros} | — | Native `.pkg.tar.zst`, `.xbps` (runit), and `.apk` (musl + OpenRC) |
+| {ico_bsd} **FreeBSD** | `x86_64` (FreeBSD 12 → 15.x) | {bsd_freebsd_pkg} | {bsd_freebsd_port} | Tier 1 Native Rust Core (`unimountd` + `unimount` CLI/TUI) + WebKit2GTK 4.1 Native Desktop GUI + `rc.d`/`devd` + 1-Click `apfs-fuse` + Thunar 4.20 RW/RO Emblems |
+| {ico_bsd} **BSD Family Legacy** | FreeBSD · NetBSD · OpenBSD · DragonFly | {bsd_legacy_pkg} | {bsd_installer or '—'} | Tier 3 Pure C++11 POSIX Core (`unimount-legacy`) for ultra-legacy & non-Rust BSD hosts + Universal POSIX Installer |
 
 ---
 
-## ⚙️ Linux Universal 32/64-Bit Static `musl` Core + Embedded Web UI
+## {ico_lin_lg} Linux Universal 32/64-Bit Static `musl` Core + Embedded Web UI
 
 > **Zero `glibc` · Zero WebKit2GTK · Zero GTK3** — statically linked Rust `musl` binaries (`unimount` + `unimountd`) with a built-in **4-tab `ratatui` TUI** (`unimount tui`) and **Embedded Modern Web Control Center** (`unimount web` on `http://127.0.0.1:19845/ui/`). Runs on **Kernel 3.10 / 4.x → 7.x**, legacy 32-bit distros (Debian 9+, Ubuntu 16.04+, CentOS 7, Devuan, antiX, Alpine, Raspberry Pi), and headless SSH servers!
 
@@ -180,7 +189,7 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 
 ---
 
-## 😈 BSD Family — Native Rust + Pure C++11 Ultra-Legacy Edition
+## {ico_bsd_lg} BSD Family — Native Rust + Pure C++11 Ultra-Legacy Edition
 
 > **First-class native BSD support** across **FreeBSD (12 → 15.x)**, **NetBSD**, **OpenBSD**, and **DragonFly BSD** — featuring a 3-Tier architecture: Tier 1 Native Desktop (`unimount-gui` via GTK3 + WebKit2GTK 4.1 or pure GTK3), Tier 2 Headless/SSH Rust Core (`unimountd` + 4-tab `ratatui` TUI + Embedded Web Control Center), and Tier 3 Pure C++11 `unimount-legacy` for ultra-legacy & non-Rust BSD platforms!
 
@@ -192,10 +201,10 @@ def generate_markdown(repo: str, tag: str, ver: str, available: set[str]) -> str
 
 ---
 
-## ⚡ Quick Install Commands
+## Quick Install Commands
 
 <details open>
-<summary><b>🐧 Linux (Debian/Ubuntu/Kali · Fedora/RHEL · Arch · Alpine · Void · Flatpak · Universal .run)</b></summary>
+<summary>{ico_lin} <b>Linux (Debian/Ubuntu/Kali · Fedora/RHEL · Arch · Alpine · Void · Flatpak · Universal .run)</b></summary>
 
 ```bash
 # Debian / Ubuntu / Kali / Mint (Modern 64-Bit Desktop)
@@ -226,7 +235,7 @@ chmod +x UniMount-{ver}-linux-x86_64.run && sudo ./UniMount-{ver}-linux-x86_64.r
 </details>
 
 <details>
-<summary><b>😈 BSD Family (FreeBSD · NetBSD · OpenBSD · DragonFly BSD)</b></summary>
+<summary>{ico_bsd} <b>BSD Family (FreeBSD · NetBSD · OpenBSD · DragonFly BSD)</b></summary>
 
 ```sh
 # FreeBSD Native Package (12 → 15.x, includes unimountd, unimount CLI/TUI, unimount-gui, rc.d & devd)
@@ -254,7 +263,7 @@ tar -xJf unimount-legacy-{ver}-freebsd-x86_64.tar.xz
 </details>
 
 <details>
-<summary><b>🪟 Windows & 🍎 macOS</b></summary>
+<summary>{ico_win} <b>Windows</b> &nbsp;&amp;&nbsp; {ico_mac} <b>macOS</b></summary>
 
 ```powershell
 # Windows 10/11 Silent Enterprise MSI Install
@@ -276,14 +285,14 @@ brew install mosyan/unimount/unimount-rust
 
 ---
 
-## ✨ What's Included in {tag}
+## What's Included in {tag}
 
-### 🍎 macOS Native Rust Edition v2.0 (Universal2 `arm64` + `x86_64`, Big Sur 11 → macOS 27)
+### {ico_mac_lg} macOS Native Rust Edition v2.0 (Universal2 `arm64` + `x86_64`, Big Sur 11 → macOS 27)
 - **5-Crate Native Rust Workspace & Split-Entitlement Darwin Helpers:** `unimount-core` (26 modules), `unimount-daemon` (Root LaunchDaemon + UDS + HTTP/Web Control Center), `unimount-cli` (with 4-tab `ratatui` TUI & shell completions), `unimount-app` (Tauri v2 Native GUI `unimount-gui`), `unimount-setup` (4-step Wizard), plus `unimount-da-guard` (DiskArbitration) & `unimount-vm-helper` (Virtualization.framework).
 - **Universal Disk Image & Archive Mounting + Genuine Volatile RAM-Overlay:** Full support for `.zip`, `.rar`, `.7z`, `.tar*`, `.gz`, `.xz`, `.bz2`, `.zst`, `.cpio`, `.cab`, `.deb`, `.xar`, `.ova`, `.ipsw`, `.aar`/`.yaa`, `.iso`, `.dmg`, `.img`, `.qcow2`, `.vmdk`, `.vdi`, `.vhdx`, `.e01`, `.aff`, `.erofs`, `.wim`, `.chd`, `.simg`, with non-root Finder readability (`chown` to desktop user) and genuine 256 MiB volatile `ram://` RAM-Overlay + APFS Copy-on-Write (`clonefile`) 0-bit SHA-256 overlays.
 - **macOS-Exclusive Forensic, Multi-Boot & Hardware Capabilities:** `libproc` open-file lock inspector, APFS Snapshot & Time Machine Time-Travel, Boot Camp / Hackintosh OpenCore EFI Guard, macOS Virtualization.framework Linux Micro-VM Bridge, Mach-O/SIP/macFUSE/FSKit probe, Keychain-backed BitLocker/LUKS/VeraCrypt/FileVault unlock, and bundled offline `vendor/` FUSE drivers (`ntfs-3g`, `ext4fuse`, `fuse-ufs`).
 
-### 🐧 Linux Native 2-Tier Architecture & 27 Linux-Exclusive Capabilities
+### {ico_lin_lg} Linux Native 2-Tier Architecture & 27 Linux-Exclusive Capabilities
 - **2-Tier, 1-Codebase Rust Architecture:** Tier 1 Modern 64-bit Tauri v2 Desktop + Tier 2 Universal 32/64-bit Zero-GLIBC Static `musl` Core (`x86_64`, `aarch64`, `i686`, `armv7`) with Embedded Modern Web UI (`unimount web`) and init-agnostic services (**systemd**, **OpenRC**, **runit**, **SysVinit**).
 - **Multi-Boot OS Rescue & Safe Storage:** 1-Click **OS Rescue & Chroot** (`unimount rescue` + GUI `Launch Root Chroot Terminal`), **LVM2** auto-discovery/activation (`vgchange -ay`), **Btrfs Subvolumes + Snapper/Timeshift Time-Travel** (Mount R/O & Clone), Cross-Distro **`swsusp` Hibernate Guard**, and **Safe `/etc/fstab` Generator** (`nofail,x-systemd.device-timeout=5s`, optional `x-systemd.automount` for external drives & SSHFS NAS, verified via `findmnt --verify`).
 - **Desktop, Gaming & Hardware Power:** Kernel 5.12+ non-destructive **`idmap`** cross-distro ownership (UID 1000 ↔ 1001 without `chown`), **SELinux `container_file_t`** auto-labeling, **Steam & Proton NTFS Game Library Guard** (`compatdata` symlink), **Flatpak Permission Bridge**, safe SSD **`fstrim`**, **USB 2.0 480 Mbps Bottleneck Detector**, and **LUKS2 TPM2 / FIDO2 (YubiKey)** hardware-token unlock.
@@ -291,20 +300,20 @@ brew install mosyan/unimount/unimount-rust
 - **Digital Forensics & Disaster Recovery:** Pure-Rust streaming **Chain-of-Custody Dual Hasher (`BLAKE3` + `SHA-256`)** enforcing `BLKROGET == 1`, **Forensic `mdadm` Software RAID R/O Reassembler** (zero resync), **GNU `ddrescue` Bad-Sector Cloning** + live `BLKROSET` mount, and real-time **`/dev/kmsg` Kernel Storage Panic Watcher**.
 - **Homelab, Virtualization & Power-User UX:** Unified **SSHFS / NBD / iSCSI / Ceph RBD** remote storage, **1-Click QEMU/KVM `virtiofsd` Bridge**, built-in **4-tab `ratatui` Keyboard TUI** (`unimount tui`), **Waybar / Hyprland JSON** (`unimount status --waybar`), **sub-2ms Starship / Powerlevel10k / tmux Prompt** (`unimount prompt`), and **Interactive Hotplug Desktop Notifier** (`unimount notify-watch`: Mount R/W, Forensic R/O, CoW Sandbox).
 
-### 😈 BSD Family Native 3-Tier Edition (FreeBSD · NetBSD · OpenBSD · DragonFly BSD)
+### {ico_bsd_lg} BSD Family Native 3-Tier Edition (FreeBSD · NetBSD · OpenBSD · DragonFly BSD)
 - **3-Crate Native BSD Rust Workspace (`bsd/`) + Tier-3 Pure C++11 (`bsd-legacy/`):** `unimount-core` (multi-BSD block discovery for FreeBSD GEOM/`gpart`/`fstyp -l`, NetBSD `dkctl` wedges, OpenBSD `disklabel`/DUID, DragonFly BSD), `unimount-daemon` (privileged `getpeereid` Unix Domain Socket + Embedded Web Control Center with persistent `/var/run/unimount/web.session`), `unimount-cli` (with 4-tab `ratatui` TUI), plus standalone pure-C++11 `unimount-legacy` for ultra-legacy and non-Rust BSDs.
 - **Native FreeBSD Desktop Window & Thunar 4.20 Integration:** Tier-1 Luxury Native Desktop Window (`unimount-bsd-webview.c` via GTK3 + WebKit2GTK 4.1) and zero-WebKit native GTK3 fallback (`unimount-bsd-gtk.c`), real GPT partition labels (`MACINTOSH`, `WINDOWS 11`, `HAIKU OS`, `KALI LINUX`, `FREEBSD`), automatic `~/.config/gtk-3.0/bookmarks` Places sync, custom UniMount RW/RO disk icons, and native **Thunar 4.20 `metadata::emblems`** (`emblem-unimount-rw` emerald / `emblem-unimount-ro` amber) + folder highlight colors.
 - **FreeBSD 1-Click `apfs-fuse` Source Port & Raw-GEOM Safety:** Built-in 1-Click `apfs-fuse` installer in **Engines & Drivers** that automatically patches upstream `sgan81/apfs-fuse` for FreeBSD (`<sys/endian.h>`, `DIOCGMEDIASIZE`/`DIOCGSECTORSIZE`, FUSE3, and automatic sector-aligned `pread()` so raw `/dev/ada*` APFS partitions mount cleanly without `EINVAL`).
 - **4-Way UFS2 CRC32C Parity & Zero-`lsof` Lock Inspector:** Identical UFS2 superblock CRC32C verifier (`ufs2.rs` 4-way parity gate across macOS, Linux, Windows, and BSD), native BSD `fstat` open-file lock inspector (zero `lsof` dependency), `rc.d`/`rcctl`/`devd` service integration, dual forensic hasher (`BLAKE3` + `SHA-256`), and host-OS root partition guard.
 
-### 🍎 macOS & 🪟 Windows Full Cross-OS Parity
+### {ico_mac_lg} macOS & {ico_win_lg} Windows Full Cross-OS Parity
 - **Multi-Engine Cross-OS Filesystems:** NTFS, EXT2/3/4, Btrfs, XFS, F2FS, Apple APFS & HFS+, FreeBSD UFS2, Haiku BeFS, OpenZFS, exFAT, FAT32.
 - **Unified Crypto & Virtual Disks:** BitLocker, LUKS/LUKS2, VeraCrypt, Apple FileVault; zero-copy `.iso`/`.img`/`.qcow2`/`.vmdk`/`.vdi`/`.vhdx`/`.dmg` + Copy-on-Write Overlays.
 - **Hardened Multi-Boot Safety:** 60s Pre-Shutdown & Sleep Guard, Write-Ahead Crash Sentinel, 15s RW `syncfs` Watchdog, Strict 0-Bit Write-Blocker, and Host-OS Partition Protection.
 
 ---
 
-## 🔐 Checksum Verification
+## Checksum Verification
 
 Verify your download integrity against {sha_link}{f" and {sha_bsd_link}" if sha_bsd_link else ""}:
 
