@@ -51,6 +51,7 @@ fn main() {
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let res = mount_all_enabled();
+            unimount_core::mount::sync_desktop_bookmarks();
             log("INFO", &format!("Boot auto-mount result: {}", res["message"].as_str().unwrap_or("")));
         });
     }

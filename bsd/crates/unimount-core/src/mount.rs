@@ -78,6 +78,7 @@ pub fn mount_partition(query: &str, mode_override: Option<&str>) -> Value {
 
     if ok {
         let sibling = detect_sibling_os_root(&part.target_mount_point);
+        sync_desktop_bookmarks();
         log(
             "INFO",
             &format!(
@@ -162,7 +163,9 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
         }
         "ntfs" => {
             if let Some(ntfs3g) = find_trusted_binary("ntfs-3g") {
-                let (ok, err) = run(&ntfs3g.to_string_lossy(), &["-o", ro_opt, dev, mp]);
+                let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+                let opts = format!("{},allow_other,uid={},gid={}", ro_opt, uid, gid);
+                let (ok, err) = run(&ntfs3g.to_string_lossy(), &["-o", &opts, dev, mp]);
                 return (ok, "fuse_ntfs3g".to_string(), err);
             }
             (
@@ -175,7 +178,9 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
             if let Some(ex) = find_trusted_binary("mount.exfat-fuse")
                 .or_else(|| find_trusted_binary("mount.exfat"))
             {
-                let (ok, err) = run(&ex.to_string_lossy(), &["-o", ro_opt, dev, mp]);
+                let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+                let opts = format!("{},allow_other,uid={},gid={}", ro_opt, uid, gid);
+                let (ok, err) = run(&ex.to_string_lossy(), &["-o", &opts, dev, mp]);
                 return (ok, "fuse_exfat".to_string(), err);
             }
             (
@@ -186,7 +191,7 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
         }
         "hfs+" => {
             if let Some(hf) = find_trusted_binary("hfsfuse") {
-                let (ok, err) = run(&hf.to_string_lossy(), &[dev, mp]);
+                let (ok, err) = run(&hf.to_string_lossy(), &["-o", "allow_other", dev, mp]);
                 return (ok, "fuse_hfs".to_string(), err);
             }
             (
@@ -197,7 +202,7 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
         }
         "apfs" => {
             if let Some(af) = find_trusted_binary("apfs-fuse") {
-                let (ok, err) = run(&af.to_string_lossy(), &[dev, mp]);
+                let (ok, err) = run(&af.to_string_lossy(), &["-o", "allow_other", dev, mp]);
                 return (ok, "fuse_apfs".to_string(), err);
             }
             (
@@ -244,6 +249,7 @@ pub fn unmount_partition(query: &str, force: bool) -> Value {
     match Command::new("/sbin/umount").args(&args).output() {
         Ok(o) if o.status.success() => {
             let _ = fs::remove_dir(&part.mount_point);
+            sync_desktop_bookmarks();
             log("INFO", &format!("Unmounted {} ({})", part.bsd_name, part.mount_point));
             json!({
                 "success": true,
@@ -335,4 +341,86 @@ pub fn unmount_all_managed() -> Value {
         "errors": errors,
         "message": format!("Unmounted {} managed volume(s).", unmounted.len())
     })
+}
+
+fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 8);
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Synchronize `~/.config/gtk-3.0/bookmarks` (Thunar, PCManFM, Nemo, Nautilus) so the
+/// sidebar Places panel always shows clean, clickable entries ONLY for currently mounted
+/// UniMount drives with their real volume names (and removes them cleanly on unmount).
+pub fn sync_desktop_bookmarks() {
+    let (uid, gid, _, home) = crate::security::resolve_desktop_user();
+    if uid == 0 || !home.exists() {
+        return;
+    }
+    let cfg_dir = home.join(".config").join("gtk-3.0");
+    let bm_path = cfg_dir.join("bookmarks");
+    let _ = fs::create_dir_all(&cfg_dir);
+
+    let existing = fs::read_to_string(&bm_path).unwrap_or_default();
+    let mut kept: Vec<String> = existing
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| {
+            if l.is_empty() {
+                return false;
+            }
+            // Drop previously managed UniMount lines (we regenerate fresh ones below)
+            if l.contains("[UniMount]") || l.contains("⏏ ") {
+                return false;
+            }
+            // Drop broken stale `/media/...` bookmarks whose target dir no longer exists or is empty unmounted
+            if let Some(uri) = l.split_whitespace().next() {
+                if let Some(raw_p) = uri.strip_prefix("file://") {
+                    let dec = raw_p.replace("%20", " ");
+                    if dec.starts_with("/media/") && dec != "/media" {
+                        let p = std::path::Path::new(&dec);
+                        let is_empty_dir = fs::read_dir(p)
+                            .map(|mut rd| rd.next().is_none())
+                            .unwrap_or(true);
+                        if !p.exists() || is_empty_dir {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        })
+        .collect();
+
+    for p in scan_partitions() {
+        if !p.mounted || p.is_host_os_drive || p.mount_point.is_empty() {
+            continue;
+        }
+        let uri = format!("file://{}", percent_encode_path(&p.mount_point));
+        let fs_tag = p.filesystem.to_uppercase();
+        let mode_tag = if p.read_only { "RO" } else { "RW" };
+        let entry = format!("{} ⏏ {} ({} {}) [UniMount]", uri, p.resolved_name, fs_tag, mode_tag);
+        if !kept.iter().any(|k| k.starts_with(&uri)) {
+            kept.push(entry);
+        }
+    }
+
+    let content = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    if crate::config::atomic_write_mode(&bm_path, &content, 0o644).is_ok() && crate::is_root() {
+        if let Ok(cp) = std::ffi::CString::new(bm_path.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::chown(cp.as_ptr(), uid as libc::uid_t, gid as libc::gid_t);
+            }
+        }
+    }
 }
