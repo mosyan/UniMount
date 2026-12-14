@@ -196,7 +196,7 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
                 Err(e) => json!({ "success": false, "message": e }),
             }
         }
-        "install_system" | "install_engine" => {
+        "install_system" => {
             if !is_root() {
                 return json!({
                     "success": false,
@@ -217,6 +217,85 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
                 Ok(o) => json!({
                     "success": false,
                     "message": format!("{} exited with error: {}", cmd_bin, String::from_utf8_lossy(&o.stderr).trim())
+                }),
+                Err(e) => json!({ "success": false, "message": format!("Failed running {}: {}", cmd_bin, e) }),
+            }
+        }
+        "install_engine" => {
+            if !is_root() {
+                return json!({
+                    "success": false,
+                    "message": "Root privileges required. Ensure root unimountd service is running."
+                });
+            }
+            let eng = payload["engine"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            if eng == "apfs-fuse" || eng == "apfs" {
+                let build_script = r#"
+set -eu
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/pkg/sbin:/usr/pkg/bin
+if command -v pkg >/dev/null 2>&1; then
+  pkg install -y git cmake fusefs-libs3 pkgconf bzip2 2>&1 || true
+fi
+WORK="$(mktemp -d /tmp/unimount-apfs-fuse.XXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
+git clone --depth 1 --recurse-submodules https://github.com/sgan81/apfs-fuse.git "$WORK/src" 2>&1
+mkdir -p "$WORK/src/build"
+cd "$WORK/src/build"
+cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local .. 2>&1
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+make -j"${NCPU}" 2>&1
+install -m 755 apfs-fuse /usr/local/bin/apfs-fuse
+echo "INSTALLED: /usr/local/bin/apfs-fuse"
+"#;
+                return match std::process::Command::new("/bin/sh")
+                    .args(["-c", build_script])
+                    .output()
+                {
+                    Ok(o) if o.status.success() => json!({
+                        "success": true,
+                        "output": String::from_utf8_lossy(&o.stdout).trim(),
+                        "message": "Built and installed /usr/local/bin/apfs-fuse successfully! You can now mount raw APFS partitions."
+                    }),
+                    Ok(o) => json!({
+                        "success": false,
+                        "output": format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+                        "message": "apfs-fuse build failed. Check build output details."
+                    }),
+                    Err(e) => json!({ "success": false, "message": format!("Failed running apfs-fuse builder: {}", e) }),
+                };
+            }
+            let flavor = detect_bsd_flavor();
+            let (cmd_bin, pkg_name): (&str, &str) = match (flavor, eng.as_str()) {
+                (crate::BsdFlavor::OpenBsd, "ntfs" | "ntfs-3g") => ("pkg_add", "ntfs_3g"),
+                (crate::BsdFlavor::OpenBsd, "exfat") => ("pkg_add", "exfat-fuse"),
+                (crate::BsdFlavor::OpenBsd, "ext4" | "fuse-ext2") => ("pkg_add", "e2fsprogs"),
+                (crate::BsdFlavor::OpenBsd, _) => ("pkg_add", "smartmontools"),
+                (crate::BsdFlavor::NetBsd, "ntfs" | "ntfs-3g") => ("pkgin", "fuse-ntfs-3g"),
+                (crate::BsdFlavor::NetBsd, "exfat") => ("pkgin", "fuse-exfat"),
+                (crate::BsdFlavor::NetBsd, "ext4" | "fuse-ext2") => ("pkgin", "e2fsprogs"),
+                (crate::BsdFlavor::NetBsd, _) => ("pkgin", "smartmontools"),
+                (_, "ntfs" | "ntfs-3g") => ("pkg", "fusefs-ntfs"),
+                (_, "exfat") => ("pkg", "fusefs-exfat"),
+                (_, "ext4" | "fuse-ext2") => ("pkg", "fusefs-ext2"),
+                (_, "hfs" | "hfsfuse") => ("pkg", "fusefs-hfsfuse"),
+                (_, "qemu" | "forensics") => ("pkg", "smartmontools"),
+                _ => ("pkg", "fusefs-ntfs"),
+            };
+            let args: Vec<&str> = match cmd_bin {
+                "pkg_add" => vec!["-I", pkg_name],
+                "pkgin" => vec!["-y", "install", pkg_name],
+                _ => vec!["install", "-y", pkg_name],
+            };
+            match std::process::Command::new(cmd_bin).args(&args).output() {
+                Ok(o) if o.status.success() => json!({
+                    "success": true,
+                    "output": String::from_utf8_lossy(&o.stdout).trim(),
+                    "message": format!("Installed {} via {} successfully.", pkg_name, cmd_bin)
+                }),
+                Ok(o) => json!({
+                    "success": false,
+                    "output": String::from_utf8_lossy(&o.stderr).trim(),
+                    "message": format!("Failed installing {} via {}.", pkg_name, cmd_bin)
                 }),
                 Err(e) => json!({ "success": false, "message": format!("Failed running {}: {}", cmd_bin, e) }),
             }

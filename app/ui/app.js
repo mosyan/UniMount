@@ -1365,6 +1365,77 @@ function renderEngines(data) {
         ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU-NBD Terinstall' : 'QEMU-NBD Installed'}</button>`
         : `<button class="btn btn-secondary btn-sm" onclick="installEngine('qemu', 'QEMU, ddrescue &amp; smartmontools')">${currentLang === 'id' ? '1-Click Install QEMU / Forensics' : '1-Click Install QEMU / Forensics'}</button>`
     }
+  ] : isBsdPlatform(data) ? [
+    {
+      title: '1. Native BSD Kernel UFS1/UFS2 + OpenZFS',
+      ok: true,
+      badge: eng.zfs_native ? 'UFS2 + ZFS Native' : 'UFS/FFS Native',
+      binary: `UFS/FFS: kernel native | OpenZFS: ${eng.zfs_native ? 'zfs/zpool' : 'optional'}`,
+      desc: currentLang === 'id'
+        ? 'Mount UFS1/UFS2/FFS & OpenZFS langsung di kernel BSD (0 overhead FUSE) lengkap dengan verifikator Castagnoli CRC32C & Sibling OS-Root Shield.'
+        : 'Direct BSD kernel UFS1/UFS2/FFS & OpenZFS mounting (zero FUSE overhead) with Castagnoli CRC32C verifier & Sibling OS-Root Shield.',
+      actionBtn: `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Built-in Kernel' : 'Built-in Kernel'}</button>`
+    },
+    {
+      title: '2. Apple APFS Engine (apfs-fuse + libfsapfs)',
+      ok: Boolean(eng.apfs_fuse_native),
+      badge: eng.apfs_fuse_native ? (currentLang === 'id' ? 'apfs-fuse Siap (R/O)' : 'apfs-fuse Ready (R/O)') : (eng.fsapfsmount ? 'libfsapfs only (Needs apfs-fuse)' : 'Not Installed'),
+      binary: `apfs-fuse: ${eng.apfs_fuse_native ? '/usr/local/bin/apfs-fuse' : 'missing'} | fsapfsmount: ${eng.fsapfsmount ? 'installed' : 'missing'}`,
+      desc: currentLang === 'id'
+        ? 'Mount langsung partisi mentah macOS APFS (/dev/ada*p*) di FreeBSD/BSD via apfs-fuse (melewati limitasi EINVAL raw GEOM pada libfsapfs).'
+        : 'Mount raw macOS APFS partitions (/dev/ada*p*) directly on FreeBSD/BSD via apfs-fuse (bypasses libfsapfs raw GEOM EINVAL limitation).',
+      actionBtn: eng.apfs_fuse_native
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'apfs-fuse Terinstall' : 'apfs-fuse Installed'}</button>`
+        : `<button class="btn btn-primary btn-sm" onclick="installEngine('apfs-fuse', 'apfs-fuse (Apple APFS)')">${currentLang === 'id' ? '1-Click Install apfs-fuse' : '1-Click Install apfs-fuse'}</button>`
+    },
+    {
+      title: '3. Windows NTFS & exFAT Engine (ntfs-3g + fusefs-exfat)',
+      ok: Boolean(eng.ntfs_3g && eng.fuse_exfat),
+      badge: eng.ntfs_3g ? 'NTFS R/W Ready' : 'Missing',
+      binary: `ntfs-3g: ${eng.ntfs_3g ? 'installed' : 'missing'} | exfat: ${eng.fuse_exfat ? 'installed' : 'missing'}`,
+      desc: currentLang === 'id'
+        ? 'Akses Read-Write partisi Windows NTFS & exFAT melalui FUSE dengan opsi allow_other & UID/GID desktop otomatis.'
+        : 'Read-Write access to Windows NTFS & exFAT partitions over FUSE with automatic allow_other & desktop UID/GID mapping.',
+      actionBtn: (eng.ntfs_3g && eng.fuse_exfat)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Sudah Terinstall' : 'Installed'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('ntfs-3g', 'fusefs-ntfs')">${currentLang === 'id' ? '1-Click Install NTFS' : '1-Click Install NTFS'}</button> <button class="btn btn-secondary btn-sm" onclick="installEngine('exfat', 'fusefs-exfat')">${currentLang === 'id' ? '1-Click Install exFAT' : '1-Click Install exFAT'}</button>`
+    },
+    {
+      title: '4. Linux EXT2/3/4 Engine (ext2fs + fuse-ext2)',
+      ok: Boolean(eng.fuse_ext2),
+      badge: eng.fuse_ext2 ? 'EXT2/3/4 Ready' : 'Kernel ext2fs',
+      binary: `ext2fs: kernel | fuse-ext2: ${eng.fuse_ext2 ? 'installed' : 'missing'}`,
+      desc: currentLang === 'id'
+        ? 'Dukungan partisi Linux EXT2/3/4 native kernel ext2fs dengan fallback FUSE fuse-ext2.'
+        : 'Linux EXT2/3/4 support via native BSD ext2fs kernel module with fuse-ext2 FUSE fallback.',
+      actionBtn: eng.fuse_ext2
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Sudah Terinstall' : 'Installed'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('fuse-ext2', 'fusefs-ext2')">${currentLang === 'id' ? '1-Click Install fuse-ext2' : '1-Click Install fuse-ext2'}</button>`
+    },
+    {
+      title: '5. Apple HFS+/HFSX Engine (hfsfuse)',
+      ok: Boolean(eng.fuse_hfs),
+      badge: eng.fuse_hfs ? 'hfsfuse Ready' : 'Optional',
+      binary: `hfsfuse: ${eng.fuse_hfs ? 'installed' : 'missing'}`,
+      desc: currentLang === 'id'
+        ? 'Driver FUSE open-source untuk membaca partisi macOS HFS+/HFSX lawas secara aman.'
+        : 'Open-source FUSE driver for safely reading legacy macOS HFS+/HFSX partitions.',
+      actionBtn: eng.fuse_hfs
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Sudah Terinstall' : 'Installed'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('hfsfuse', 'fusefs-hfsfuse')">${currentLang === 'id' ? '1-Click Install hfsfuse' : '1-Click Install hfsfuse'}</button>`
+    },
+    {
+      title: '6. BSD Hypervisor, Crypto & Forensics (bhyve / GELI / fstat)',
+      ok: Boolean(eng.fstat && (eng.bhyve || eng.openbsd_vmm || eng.qemu)),
+      badge: eng.bhyve ? 'bhyve + GELI Ready' : (eng.openbsd_vmm ? 'OpenBSD vmm Ready' : 'POSIX Base'),
+      binary: `bhyve: ${eng.bhyve ? 'yes' : 'no'} | geli: ${eng.geli ? 'yes' : 'no'} | fstat: ${eng.fstat ? 'yes' : 'no'} | smartctl: ${eng.smartctl ? 'yes' : 'no'}`,
+      desc: currentLang === 'id'
+        ? 'Inspektor lock zero-lsof (fstat base OS), enkripsi native BSD (GELI/OpenZFS/softraid), dan hypervisor bhyve/vmm/QEMU.'
+        : 'Zero-lsof lock inspector (base OS fstat), native BSD encryption (GELI/OpenZFS/softraid), and bhyve/vmm/QEMU hypervisors.',
+      actionBtn: eng.smartctl
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Tools Siap' : 'Tools Ready'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('forensics', 'smartmontools')">${currentLang === 'id' ? '1-Click Install smartmontools' : '1-Click Install smartmontools'}</button>`
+    }
   ] : [
     {
       title: '1. FUSE Backend Layer (FUSE-T Kext-less / macFUSE)',
