@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
     gtk_window_set_title(GTK_WINDOW(window), "UniMount — Control Center");
     gtk_window_set_default_size(GTK_WINDOW(window), 1160, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
-    gtk_window_set_icon_name(GTK_WINDOW(window), "drive-harddisk");
+    gtk_window_set_icon_name(GTK_WINDOW(window), "unimount");
     g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 
     /* Dark Obsidian background before first paint (zero white flash) */

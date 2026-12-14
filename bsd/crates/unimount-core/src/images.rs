@@ -85,6 +85,7 @@ pub fn mount_image(file_path: &str, mode_req: &str) -> Value {
                         items.push(entry.clone());
                         save_mounted_images(&items);
                         record_recent_image(file_path, &fmt);
+                        crate::mount::sync_desktop_bookmarks();
                         log("INFO", &format!("Mounted image {} via mdconfig at {}", file_name, mp));
                         return json!({
                             "success": true,
@@ -125,6 +126,7 @@ pub fn unmount_image(id_or_mp: &str) -> Value {
     }
     let _ = fs::remove_dir(&entry.mount_point);
     save_mounted_images(&items);
+    crate::mount::sync_desktop_bookmarks();
     json!({
         "success": true,
         "message": format!("Unmounted image {}.", entry.file_name)

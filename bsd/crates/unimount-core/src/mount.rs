@@ -10,6 +10,7 @@ use crate::security::{validate_device_node, validate_mount_point};
 use crate::ufs2::detect_sibling_os_root;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 pub fn find_partition(query: &str) -> Option<PartitionInfo> {
@@ -355,11 +356,46 @@ fn percent_encode_path(path: &str) -> String {
     out
 }
 
-/// Synchronize `~/.config/gtk-3.0/bookmarks` (Thunar, PCManFM, Nemo, Nautilus) so the
-/// sidebar Places panel always shows clean, clickable entries ONLY for currently mounted
-/// UniMount drives with their real volume names (and removes them cleanly on unmount).
+fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str) {
+    let icon_uri = if read_only {
+        "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-ro.svg"
+    } else {
+        "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-rw.svg"
+    };
+    let gio_bin = if Path::new("/usr/local/bin/gio").is_file() {
+        "/usr/local/bin/gio"
+    } else if Path::new("/bin/gio").is_file() {
+        "/bin/gio"
+    } else {
+        "gio"
+    };
+
+    if crate::is_root() && !desktop_user.is_empty() && desktop_user != "root" {
+        let _ = Command::new("su")
+            .args([
+                "-m",
+                desktop_user,
+                "-c",
+                &format!(
+                    "{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
+                    gio_bin,
+                    mount_point.replace('\'', "'\\''"),
+                    icon_uri
+                ),
+            ])
+            .output();
+    } else {
+        let _ = Command::new(gio_bin)
+            .args(["set", "-t", "string", mount_point, "metadata::custom-icon", icon_uri])
+            .output();
+    }
+}
+
+/// Synchronize `~/.config/gtk-3.0/bookmarks` (Thunar, PCManFM, Nemo, Nautilus) and
+/// GVFS `metadata::custom-icon` (`unimount-disk-rw.svg` / `unimount-disk-ro.svg`) so
+/// every UniMount-mounted disk & image displays a distinct UniMount icon + RO/RW badge.
 pub fn sync_desktop_bookmarks() {
-    let (uid, gid, _, home) = crate::security::resolve_desktop_user();
+    let (uid, gid, username, home) = crate::security::resolve_desktop_user();
     if uid == 0 || !home.exists() {
         return;
     }
@@ -375,16 +411,14 @@ pub fn sync_desktop_bookmarks() {
             if l.is_empty() {
                 return false;
             }
-            // Drop previously managed UniMount lines (we regenerate fresh ones below)
             if l.contains("[UniMount]") || l.contains("⏏ ") {
                 return false;
             }
-            // Drop broken stale `/media/...` bookmarks whose target dir no longer exists or is empty unmounted
             if let Some(uri) = l.split_whitespace().next() {
                 if let Some(raw_p) = uri.strip_prefix("file://") {
                     let dec = raw_p.replace("%20", " ");
                     if dec.starts_with("/media/") && dec != "/media" {
-                        let p = std::path::Path::new(&dec);
+                        let p = Path::new(&dec);
                         let is_empty_dir = fs::read_dir(p)
                             .map(|mut rd| rd.next().is_none())
                             .unwrap_or(true);
@@ -402,10 +436,25 @@ pub fn sync_desktop_bookmarks() {
         if !p.mounted || p.is_host_os_drive || p.mount_point.is_empty() {
             continue;
         }
+        apply_gio_custom_icon(&p.mount_point, p.read_only, &username);
         let uri = format!("file://{}", percent_encode_path(&p.mount_point));
         let fs_tag = p.filesystem.to_uppercase();
-        let mode_tag = if p.read_only { "RO" } else { "RW" };
-        let entry = format!("{} ⏏ {} ({} {}) [UniMount]", uri, p.resolved_name, fs_tag, mode_tag);
+        let mode_badge = if p.read_only { "🔒 RO" } else { "🟢 RW" };
+        let entry = format!("{} {} ({} • {}) [UniMount]", uri, p.resolved_name, fs_tag, mode_badge);
+        if !kept.iter().any(|k| k.starts_with(&uri)) {
+            kept.push(entry);
+        }
+    }
+
+    for img in crate::config::load_mounted_images_raw() {
+        if img.mount_point.is_empty() || !Path::new(&img.mount_point).exists() {
+            continue;
+        }
+        let ro = img.mode.eq_ignore_ascii_case("ro");
+        apply_gio_custom_icon(&img.mount_point, ro, &username);
+        let uri = format!("file://{}", percent_encode_path(&img.mount_point));
+        let mode_badge = if ro { "🔒 RO" } else { "🟢 RW" };
+        let entry = format!("{} 💿 {} ({} • {}) [UniMount]", uri, img.file_name, img.format, mode_badge);
         if !kept.iter().any(|k| k.starts_with(&uri)) {
             kept.push(entry);
         }
