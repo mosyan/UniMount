@@ -378,6 +378,34 @@ function renderHeaderStatus(data) {
     if (chkJunk) chkJunk.innerHTML = '<strong>Anti-OS Junk &amp; Indexer Guard</strong><span>Blocks Tracker/Baloo indexing (<code>.nomedia</code>/<code>.trackerignore</code>) &amp; sweeps cross-OS junk</span>';
     const chkBoot = document.querySelector('[data-i18n-html="guard_chk_boot"]');
     if (chkBoot) chkBoot.innerHTML = `<strong>Auto-Mount on System Startup (Boot)</strong><span>Runs automatically via <code>unimountd</code> (${escapeHtml(initName)} root service)</span>`;
+  } else if (isBsdPlatform(data)) {
+    const fl = (data && data.bsd_flavor) ? data.bsd_flavor.toUpperCase() : 'BSD';
+    const rulesBanner = document.querySelector('[data-i18n-html="rules_banner"]');
+    if (rulesBanner) {
+      rulesBanner.innerHTML = currentLang === 'id'
+        ? `<strong>Sinkron Otomatis ${escapeHtml(fl)} (GPT UUID / DUID / Wedge):</strong> Semua aturan diikat ke ID partisi permanen dan dimount rapi ke <code>/media/</code> dengan proteksi bentrok nama.`
+        : `<strong>Automatic ${escapeHtml(fl)} Sync (GPT UUID / DUID / Wedge):</strong> All rules bind to permanent partition IDs and mount cleanly to <code>/media/</code> with collision guards.`;
+    }
+    const engTitle = document.querySelector('[data-i18n="engine_banner_title"]');
+    if (engTitle) {
+      engTitle.textContent = currentLang === 'id'
+        ? `1-Click Setup: Paket FUSE ${fl} & Service unimountd (rc.d / rcctl)`
+        : `1-Click Setup: ${fl} FUSE Engines & unimountd Service (rc.d / rcctl)`;
+    }
+    const engDesc = document.querySelector('[data-i18n="engine_banner_desc"]');
+    if (engDesc) {
+      engDesc.textContent = currentLang === 'id'
+        ? 'UFS1/UFS2 & OpenZFS sudah native di kernel BSD. Klik untuk memasang paket FUSE tambahan (ntfs-3g, fusefs-ext2, fusefs-exfat, fusefs-hfsfuse, smartmontools) lewat pkg/pkgin/pkg_add.'
+        : 'UFS1/UFS2 & OpenZFS are built into the BSD kernel. Click to install optional FUSE packages (ntfs-3g, fusefs-ext2, fusefs-exfat, fusefs-hfsfuse, smartmontools) via pkg/pkgin/pkg_add.';
+    }
+    const auditTitle = document.querySelector('[data-i18n="guard_audit_title"]');
+    if (auditTitle) auditTitle.textContent = 'Real-Time Audit Log (/var/log/unimountd.log)';
+    const chkShut = document.querySelector('[data-i18n-html="guard_chk_shutdown"]');
+    if (chkShut) chkShut.innerHTML = '<strong>Safe Auto-Unmount on Restart / Shut Down</strong><span>Traps <code>rc.d shutdown</code> + <code>SIGTERM</code> + <code>sync(2)</code></span>';
+    const chkJunk = document.querySelector('[data-i18n-html="guard_chk_antijunk"]');
+    if (chkJunk) chkJunk.innerHTML = '<strong>Cross-OS Safe Hygiene Guard</strong><span>Prevents unwanted metadata pollution across multi-boot OS partitions</span>';
+    const chkBoot = document.querySelector('[data-i18n-html="guard_chk_boot"]');
+    if (chkBoot) chkBoot.innerHTML = '<strong>Auto-Mount on System Startup (Boot)</strong><span>Runs automatically via <code>unimountd</code> (<code>rc.d</code> / <code>rcctl</code> root service)</span>';
   }
 
   // Sidebar status pill summary
@@ -561,6 +589,42 @@ function renderHeaderStatus(data) {
           btnSetup.onclick = () => runOneClickSetup(true);
         } else {
           btnSetup.textContent = currentLang === 'id' ? 'Install Tools & Aktifkan Service' : 'Install Tools & Enable Service';
+          btnSetup.disabled = false;
+          btnSetup.className = 'btn btn-primary';
+          btnSetup.onclick = () => runOneClickSetup(false);
+        }
+      }
+    }
+  } else if (isBsdPlatform(data)) {
+    const bsdRootActive = Boolean((data && data.is_root) || (data && data.daemon && data.daemon.is_root));
+    const hasNtfs = Boolean(eng && eng.ntfs_3g);
+    const hasExt2 = Boolean(eng && eng.fuse_ext2);
+    if (!bsdRootActive) {
+      banner.innerHTML = `
+        <div class="alert-banner">
+          <div>
+            <strong>${currentLang === 'id' ? 'UniMount BSD Daemon (unimountd) Belum Aktif sebagai Root' : 'UniMount BSD Daemon (unimountd) Not Running as Root'}</strong>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${currentLang === 'id'
+              ? 'Aktifkan service root unimountd lewat rc.d / rcctl agar mount & proteksi shutdown berjalan penuh.'
+              : 'Enable the root unimountd service via rc.d / rcctl for full mount & shutdown guard support.'}</div>
+          </div>
+          <button class="btn btn-primary" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Pasang Paket BSD' : 'Install BSD Engines'}</button>
+        </div>
+      `;
+    } else {
+      banner.innerHTML = '';
+    }
+    const btnSetup = document.getElementById('btnEngineSetup');
+    if (engineSetupBox) {
+      engineSetupBox.style.display = 'flex';
+      if (btnSetup) {
+        if (bsdRootActive && hasNtfs && hasExt2) {
+          btnSetup.textContent = currentLang === 'id' ? '✓ BSD Daemon & FUSE Siap' : '✓ BSD Daemon & FUSE Ready';
+          btnSetup.disabled = false;
+          btnSetup.className = 'btn btn-secondary';
+          btnSetup.onclick = () => runOneClickSetup(true);
+        } else {
+          btnSetup.textContent = currentLang === 'id' ? 'Install Paket FUSE BSD (pkg)' : 'Install BSD FUSE Packages';
           btnSetup.disabled = false;
           btnSetup.className = 'btn btn-primary';
           btnSetup.onclick = () => runOneClickSetup(false);

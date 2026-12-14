@@ -26,12 +26,27 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
             let mounted_images = load_mounted_images_raw();
             let engines = detect_engines();
             let flavor = detect_bsd_flavor();
+            let root = is_root();
+            let init_sys = match flavor {
+                crate::BsdFlavor::OpenBsd => "rcctl",
+                _ => "rc.d",
+            };
             json!({
                 "success": true,
                 "version": VERSION,
                 "platform": "bsd",
                 "bsd_flavor": flavor.as_str(),
-                "is_root": is_root(),
+                "is_root": root,
+                "daemon": {
+                    "running": true,
+                    "is_root": root,
+                    "pid": std::process::id()
+                },
+                "system": {
+                    "daemon_running": true,
+                    "daemon_is_root": root,
+                    "init_system": init_sys
+                },
                 "mount_profile": cfg.global_settings.mount_profile,
                 "config": cfg,
                 "engines": engines,
@@ -189,6 +204,70 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
                 cfg.global_settings.mount_profile = profile.to_string();
             }) {
                 Ok(()) => json!({ "success": true, "profile": profile, "message": format!("Mount profile set to '{}'.", profile) }),
+                Err(e) => json!({ "success": false, "message": e }),
+            }
+        }
+        "install_system" | "install_engine" => {
+            if !is_root() {
+                return json!({
+                    "success": false,
+                    "message": "Root privileges required. Ensure root unimountd service is running."
+                });
+            }
+            let flavor = detect_bsd_flavor();
+            let (cmd_bin, args): (&str, Vec<&str>) = match flavor {
+                crate::BsdFlavor::OpenBsd => ("pkg_add", vec!["-I", "ntfs_3g", "exfat-fuse", "e2fsprogs", "smartmontools"]),
+                crate::BsdFlavor::NetBsd => ("pkgin", vec!["-y", "install", "fuse-ntfs-3g", "fuse-exfat", "e2fsprogs", "smartmontools"]),
+                _ => ("pkg", vec!["install", "-y", "fusefs-ntfs", "fusefs-ext2", "fusefs-exfat", "fusefs-hfsfuse", "smartmontools"]),
+            };
+            match std::process::Command::new(cmd_bin).args(&args).output() {
+                Ok(o) if o.status.success() => json!({
+                    "success": true,
+                    "message": format!("Installed/verified BSD FUSE engines via {} successfully.", cmd_bin)
+                }),
+                Ok(o) => json!({
+                    "success": false,
+                    "message": format!("{} exited with error: {}", cmd_bin, String::from_utf8_lossy(&o.stderr).trim())
+                }),
+                Err(e) => json!({ "success": false, "message": format!("Failed running {}: {}", cmd_bin, e) }),
+            }
+        }
+        "open_finder" | "open_folder" => {
+            let target = payload["path"]
+                .as_str()
+                .or_else(|| payload["mount_point"].as_str())
+                .unwrap_or("");
+            if target.trim().is_empty() {
+                return json!({ "success": false, "message": "Missing path." });
+            }
+            let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+            json!({ "success": true, "message": format!("Opened {}.", target) })
+        }
+        "clear_recent_images" => {
+            match update_config(|cfg| {
+                cfg.recent_images.retain(|r| r.pinned);
+            }) {
+                Ok(()) => json!({ "success": true, "message": "Cleared unpinned recent images." }),
+                Err(e) => json!({ "success": false, "message": e }),
+            }
+        }
+        "pin_recent_image" => {
+            let path = payload["file_path"].as_str().unwrap_or("");
+            match update_config(|cfg| {
+                if let Some(item) = cfg.recent_images.iter_mut().find(|r| r.file_path == path) {
+                    item.pinned = !item.pinned;
+                }
+            }) {
+                Ok(()) => json!({ "success": true, "message": "Updated pin status." }),
+                Err(e) => json!({ "success": false, "message": e }),
+            }
+        }
+        "remove_recent_image" => {
+            let path = payload["file_path"].as_str().unwrap_or("");
+            match update_config(|cfg| {
+                cfg.recent_images.retain(|r| r.file_path != path);
+            }) {
+                Ok(()) => json!({ "success": true, "message": "Removed recent image." }),
                 Err(e) => json!({ "success": false, "message": e }),
             }
         }
