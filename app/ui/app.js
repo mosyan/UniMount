@@ -1413,7 +1413,19 @@ function renderEngines(data) {
         : `<button class="btn btn-secondary btn-sm" onclick="installEngine('fuse-ext2', 'fusefs-ext2')">${currentLang === 'id' ? '1-Click Install fuse-ext2' : '1-Click Install fuse-ext2'}</button>`
     },
     {
-      title: '5. Apple HFS+/HFSX Engine (hfsfuse)',
+      title: '5. Cross-OS Linux UID Mapper (fusefs-bindfs)',
+      ok: Boolean(eng.bindfs),
+      badge: eng.bindfs ? (currentLang === 'id' ? 'UID 1000 ↔ BSD Aktif' : 'UID 1000 ↔ BSD Ready') : (currentLang === 'id' ? 'Disarankan' : 'Recommended'),
+      binary: `bindfs: ${eng.bindfs ? '/usr/local/bin/bindfs' : 'missing'}`,
+      desc: currentLang === 'id'
+        ? 'Memetakan otomatis UID 1000 (Linux/Kali/Ubuntu) ↔ UID desktop FreeBSD (1001+) secara non-destruktif agar /home Linux (mode 0700) langsung bisa dibuka R/W tanpa mengubah kepemilikan file Linux.'
+        : 'Non-destructively maps Linux UID 1000 ↔ FreeBSD desktop UID (1001+) so Linux /home directories (0700) open R/W immediately without altering on-disk Linux ownership.',
+      actionBtn: eng.bindfs
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'bindfs Terinstall' : 'bindfs Installed'}</button>`
+        : `<button class="btn btn-primary btn-sm" onclick="installEngine('bindfs', 'fusefs-bindfs (Linux UID Mapper)')">${currentLang === 'id' ? '1-Click Install fusefs-bindfs' : '1-Click Install fusefs-bindfs'}</button>`
+    },
+    {
+      title: '6. Apple HFS+/HFSX Engine (hfsfuse)',
       ok: Boolean(eng.fuse_hfs),
       badge: eng.fuse_hfs ? 'hfsfuse Ready' : 'Optional',
       binary: `hfsfuse: ${eng.fuse_hfs ? 'installed' : 'missing'}`,
@@ -1425,7 +1437,7 @@ function renderEngines(data) {
         : `<button class="btn btn-secondary btn-sm" onclick="installEngine('hfsfuse', 'fusefs-hfsfuse')">${currentLang === 'id' ? '1-Click Install hfsfuse' : '1-Click Install hfsfuse'}</button>`
     },
     {
-      title: '6. BSD Hypervisor, Crypto & Forensics (bhyve / GELI / fstat)',
+      title: '7. BSD Hypervisor, Crypto & Forensics (bhyve / GELI / fstat)',
       ok: Boolean(eng.fstat && (eng.bhyve || eng.openbsd_vmm || eng.qemu)),
       badge: eng.bhyve ? 'bhyve + GELI Ready' : (eng.openbsd_vmm ? 'OpenBSD vmm Ready' : 'POSIX Base'),
       binary: `bhyve: ${eng.bhyve ? 'yes' : 'no'} | geli: ${eng.geli ? 'yes' : 'no'} | fstat: ${eng.fstat ? 'yes' : 'no'} | smartctl: ${eng.smartctl ? 'yes' : 'no'}`,

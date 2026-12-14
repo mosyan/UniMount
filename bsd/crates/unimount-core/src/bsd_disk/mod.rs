@@ -162,7 +162,7 @@ pub fn scan_partitions() -> Vec<PartitionInfo> {
 
     let mut out = Vec::new();
     for raw in raw_parts {
-        let active = mounts
+        let mut active = mounts
             .get(&raw.device_node)
             .or_else(|| {
                 if !raw.volume_guid_path.is_empty() {
@@ -176,11 +176,28 @@ pub fn scan_partitions() -> Vec<PartitionInfo> {
                 mounts.values().find(|m| {
                     m.device == "/dev/fuse"
                         && (m.mount_point.ends_with(&format!("/{}", raw.bsd_name))
+                            || m.mount_point.ends_with(&format!("_{}", raw.bsd_name))
                             || (!raw.gpt_name.is_empty()
                                 && m.mount_point.ends_with(&format!("/{}", raw.gpt_name))))
                 })
             })
             .cloned();
+
+        // If the raw device is mounted at a private bindfs backing dir (`/var/run/unimount/backing/<bsd_name>`),
+        // look up the public bindfs overlay whose device IS that backing path (exact O(1) match in `mount -p`)!
+        if let Some(ref act) = active {
+            if act.mount_point.starts_with("/var/run/unimount/backing/") {
+                if let Some(pub_bind) = mounts.get(&act.mount_point).or_else(|| {
+                    mounts.values().find(|m| {
+                        m.device == "/dev/fuse"
+                            && (m.mount_point.ends_with(&format!("/{}", raw.bsd_name))
+                                || m.mount_point.ends_with(&format!("_{}", raw.bsd_name)))
+                    })
+                }) {
+                    active = Some(pub_bind.clone());
+                }
+            }
+        }
 
         let is_host_os = host_backing_devs.contains(&raw.device_node)
             || host_backing_devs.contains(&raw.parent_disk)

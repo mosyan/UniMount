@@ -47,6 +47,7 @@ pub fn detect_engines() -> Value {
     let has_smartctl = find_trusted_binary("smartctl").is_some();
     let has_ddrescue = find_trusted_binary("ddrescue").is_some();
     let has_fstat = find_trusted_binary("fstat").is_some();
+    let has_bindfs = find_trusted_binary("bindfs").is_some();
     let has_mdconfig = find_trusted_binary("mdconfig").is_some();
     let has_vndconfig =
         find_trusted_binary("vndconfig").is_some() || find_trusted_binary("vnconfig").is_some();
@@ -55,7 +56,7 @@ pub fn detect_engines() -> Value {
         BsdFlavor::OpenBsd => "pkg_add ntfs_3g exfat-fuse e2fsprogs smartmontools",
         BsdFlavor::NetBsd => "pkgin install fuse-ntfs-3g fuse-exfat e2fsprogs smartmontools",
         BsdFlavor::DragonFlyBsd => "pkg install fusefs-ntfs fusefs-exfat fusefs-ext2 smartmontools",
-        _ => "pkg install fusefs-ntfs fusefs-ext2 fusefs-exfat fusefs-hfsfuse smartmontools",
+        _ => "pkg install fusefs-ntfs fusefs-ext2 fusefs-exfat fusefs-hfsfuse fusefs-bindfs smartmontools",
     };
 
     json!({
@@ -79,6 +80,7 @@ pub fn detect_engines() -> Value {
         "smartctl": has_smartctl,
         "ddrescue": has_ddrescue,
         "fstat": has_fstat,
+        "bindfs": has_bindfs,
         "image_loop": has_mdconfig || has_vndconfig,
         "pkg_install_hint": pkg_install_hint
     })

@@ -145,7 +145,34 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
             (ok, format!("bsd_{}", t), err)
         }
         "ext2" | "ext3" | "ext4" => {
-            // Try BSD native ext2fs first (supports ext2/3/4 on FreeBSD), then FUSE ext2
+            // Try BSD native ext2fs first (supports ext2/3/4 on FreeBSD).
+            // When the desktop BSD user UID differs from Linux default UID 1000 (e.g. FreeBSD 1001 vs Kali/Ubuntu 1000)
+            // and `bindfs` is installed, mount ext2fs to a private backing directory and overlay bidirectional
+            // `bindfs --map=1000/<uid>:@1000/@<gid>` so Linux `/home/<user>` (0700) is seamlessly accessible
+            // without ever modifying on-disk Linux UIDs!
+            let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+            let bsd_short = dev.rsplit('/').next().unwrap_or("ext4");
+            if uid != 0 && uid != 1000 {
+                if let Some(bindfs_bin) = find_trusted_binary("bindfs") {
+                    let backing = format!("/var/run/unimount/backing/{}", bsd_short);
+                    if fs::create_dir_all(&backing).is_ok() {
+                        let (ok_raw, _) = run("/sbin/mount", &["-t", "ext2fs", "-o", ro_opt, dev, &backing]);
+                        if ok_raw {
+                            let map_arg = format!("--map=1000/{}:@1000/@{}", uid, gid);
+                            let opts_arg = if ro { "allow_other,ro" } else { "allow_other" };
+                            let (ok_bind, _) = run(
+                                &bindfs_bin.to_string_lossy(),
+                                &[&map_arg, "-o", opts_arg, &backing, mp],
+                            );
+                            if ok_bind {
+                                return (true, "bsd_ext2fs+bindfs_uidmap".to_string(), String::new());
+                            }
+                            let _ = Command::new("/sbin/umount").arg(&backing).output();
+                            let _ = fs::remove_dir(&backing);
+                        }
+                    }
+                }
+            }
             let (ok, err1) = run("/sbin/mount", &["-t", "ext2fs", "-o", ro_opt, dev, mp]);
             if ok {
                 return (true, "bsd_ext2fs".to_string(), String::new());
@@ -264,6 +291,17 @@ pub fn unmount_partition(query: &str, force: bool) -> Value {
     match Command::new("/sbin/umount").args(&args).output() {
         Ok(o) if o.status.success() => {
             let _ = fs::remove_dir(&part.mount_point);
+            // Also detach private bindfs backing mount if present (e.g. /var/run/unimount/backing/ada0p7)
+            let backing = format!("/var/run/unimount/backing/{}", part.bsd_name);
+            if Path::new(&backing).exists() {
+                let mut bargs = Vec::new();
+                if force {
+                    bargs.push("-f");
+                }
+                bargs.push(&backing);
+                let _ = Command::new("/sbin/umount").args(&bargs).output();
+                let _ = fs::remove_dir(&backing);
+            }
             sync_desktop_bookmarks();
             log("INFO", &format!("Unmounted {} ({})", part.bsd_name, part.mount_point));
             json!({
