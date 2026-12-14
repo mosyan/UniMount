@@ -379,6 +379,11 @@ fn resolve_user_dbus_addr(desktop_user: &str) -> Option<String> {
 }
 
 fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str) {
+    let icon_name = if read_only {
+        "unimount-disk-ro"
+    } else {
+        "unimount-disk-rw"
+    };
     let icon_uri = if read_only {
         "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-ro.svg"
     } else {
@@ -398,26 +403,31 @@ fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str)
             .as_deref()
             .map(|a| format!("DBUS_SESSION_BUS_ADDRESS='{}' ", a.replace('\'', "'\\''")))
             .unwrap_or_default();
+        let mp_esc = mount_point.replace('\'', "'\\''");
         let _ = Command::new("su")
             .args([
                 "-m",
                 desktop_user,
                 "-c",
                 &format!(
-                    "{}{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
-                    env_prefix,
-                    gio_bin,
-                    mount_point.replace('\'', "'\\''"),
-                    icon_uri
+                    "{}{} set -t string '{}' metadata::custom-icon-name '{}' >/dev/null 2>&1; \
+                     {}{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
+                    env_prefix, gio_bin, mp_esc, icon_name,
+                    env_prefix, gio_bin, mp_esc, icon_uri
                 ),
             ])
             .output();
     } else {
-        let mut cmd = Command::new(gio_bin);
+        let mut cmd1 = Command::new(gio_bin);
+        let mut cmd2 = Command::new(gio_bin);
         if let Some(ref a) = dbus_addr {
-            cmd.env("DBUS_SESSION_BUS_ADDRESS", a);
+            cmd1.env("DBUS_SESSION_BUS_ADDRESS", a);
+            cmd2.env("DBUS_SESSION_BUS_ADDRESS", a);
         }
-        let _ = cmd
+        let _ = cmd1
+            .args(["set", "-t", "string", mount_point, "metadata::custom-icon-name", icon_name])
+            .output();
+        let _ = cmd2
             .args(["set", "-t", "string", mount_point, "metadata::custom-icon", icon_uri])
             .output();
     }

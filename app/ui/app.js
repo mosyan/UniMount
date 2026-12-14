@@ -215,7 +215,7 @@ async function callApi(action, payload = {}) {
         body: JSON.stringify({ action, ...payload })
       });
       if (resp.status === 401) {
-        return { success: false, message: 'Session expired. Re-open via `unimount web`.' };
+        return { success: false, message: isBsdPlatform() ? 'Daemon restarted or session expired. Close and re-open UniMount Control Center.' : 'Session expired. Re-open via `unimount web`.' };
       }
       return await resp.json();
     } catch (e) {
