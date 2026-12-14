@@ -15,6 +15,9 @@ const INDEX_HTML: &[u8] = include_bytes!("../../../../app/ui/index.html");
 const APP_JS: &[u8] = include_bytes!("../../../../app/ui/app.js");
 const STYLES_CSS: &[u8] = include_bytes!("../../../../app/ui/styles.css");
 const I18N_JS: &[u8] = include_bytes!("../../../../app/ui/i18n.js");
+const LOGO_PNG: &[u8] = include_bytes!("../../../../app/ui/logo.png");
+const LOGO_LIGHT_PNG: &[u8] = include_bytes!("../../../../app/ui/logo_light.png");
+const LOGO_DARK_PNG: &[u8] = include_bytes!("../../../../app/ui/logo_dark.png");
 
 const SESSION_COOKIE_NAME: &str = "unimount_bsd_session";
 const TICKET_TTL: Duration = Duration::from_secs(30);
@@ -123,6 +126,9 @@ pub fn handle_web_ui(req: Request, url_path: &str, query: &str, api_token: &str)
         "/ui/app.js" => (APP_JS, "application/javascript; charset=utf-8"),
         "/ui/styles.css" => (STYLES_CSS, "text/css; charset=utf-8"),
         "/ui/i18n.js" => (I18N_JS, "application/javascript; charset=utf-8"),
+        "/ui/logo.png" => (LOGO_PNG, "image/png"),
+        "/ui/logo_light.png" => (LOGO_LIGHT_PNG, "image/png"),
+        "/ui/logo_dark.png" => (LOGO_DARK_PNG, "image/png"),
         _ => {
             let _ = req.respond(Response::from_string("Not Found").with_status_code(404));
             return;

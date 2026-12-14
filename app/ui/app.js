@@ -52,7 +52,7 @@ function formatDevicePath(bsdName, data) {
 function openLabel(data) {
   const p = getPlatform(data);
   if (p === 'windows') return 'Open in Explorer';
-  if (p === 'linux') return currentLang === 'id' ? 'Buka di File Manager' : 'Open in File Manager';
+  if (p === 'linux' || p === 'bsd') return currentLang === 'id' ? 'Buka di File Manager' : 'Open in File Manager';
   return t('btn_open_finder');
 }
 
@@ -60,6 +60,7 @@ function locksLabel(data) {
   const p = getPlatform(data);
   if (p === 'windows') return 'Locks (Handles)';
   if (p === 'linux') return 'Locks (lsof/proc)';
+  if (p === 'bsd') return 'Locks (fstat)';
   return t('btn_check_locks');
 }
 

@@ -147,6 +147,48 @@ fn collect_zfs_host_backing() -> HashSet<String> {
     set
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct GpartListEntry {
+    pub rawuuid: String,
+    pub rawtype: String,
+    pub label: String,
+    pub mediasize: u64,
+}
+
+pub fn parse_gpart_list(raw: &str) -> HashMap<String, GpartListEntry> {
+    let mut map = HashMap::new();
+    let mut cur_name = String::new();
+    let mut cur = GpartListEntry::default();
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(pos) = t.find("Name:") {
+            if !cur_name.is_empty() {
+                map.insert(cur_name.clone(), cur.clone());
+            }
+            cur_name = t[pos + 5..].trim().to_string();
+            cur = GpartListEntry::default();
+        } else if let Some(rest) = t.strip_prefix("rawuuid:") {
+            cur.rawuuid = rest.trim().to_uppercase();
+        } else if let Some(rest) = t.strip_prefix("rawtype:") {
+            cur.rawtype = rest.trim().to_uppercase();
+        } else if let Some(rest) = t.strip_prefix("label:") {
+            let lbl = rest.trim();
+            if lbl != "(null)" {
+                cur.label = lbl.to_string();
+            }
+        } else if let Some(rest) = t.strip_prefix("Mediasize:") {
+            if let Some(num) = rest.trim().split_whitespace().next() {
+                cur.mediasize = num.parse::<u64>().unwrap_or(0);
+            }
+        }
+    }
+    if !cur_name.is_empty() {
+        map.insert(cur_name, cur);
+    }
+    map
+}
+
 pub fn collect_raw_partitions() -> (Vec<RawBsdPart>, HashSet<String>) {
     let disk_raw = Command::new("geom")
         .args(["disk", "list"])
@@ -163,7 +205,32 @@ pub fn collect_raw_partitions() -> (Vec<RawBsdPart>, HashSet<String>) {
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default();
 
-    let parts = parse_gpart_show(&gpart_raw, &disk_meta);
+    let gpart_list_raw = Command::new("gpart")
+        .arg("list")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let list_meta = parse_gpart_list(&gpart_list_raw);
+
+    let mut parts = parse_gpart_show(&gpart_raw, &disk_meta);
+    for p in &mut parts {
+        if let Some(lm) = list_meta.get(&p.bsd_name) {
+            if !lm.rawuuid.is_empty() {
+                p.gpt_uuid = lm.rawuuid.clone();
+                p.volume_guid_path = format!("/dev/gptid/{}", lm.rawuuid.to_lowercase());
+            }
+            if !lm.rawtype.is_empty() {
+                p.gpt_type_guid = lm.rawtype.clone();
+            }
+            if !lm.label.is_empty() {
+                p.gpt_name = lm.label.clone();
+            }
+            if lm.mediasize > 0 {
+                p.size_bytes = lm.mediasize;
+            }
+        }
+    }
     let host_backing = collect_zfs_host_backing();
     (parts, host_backing)
 }

@@ -224,7 +224,23 @@ pub fn scan_partitions() -> Vec<PartitionInfo> {
             }
         };
 
-        let fs_label = sb.as_ref().and_then(|s| s.label.clone()).unwrap_or_default();
+        let mut fs_label = sb.as_ref().and_then(|s| s.label.clone()).unwrap_or_default();
+        if fs_label.is_empty() {
+            if let Ok(out) = std::process::Command::new("/usr/sbin/fstyp")
+                .args(["-l", &raw.device_node])
+                .output()
+            {
+                if out.status.success() {
+                    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if let Some((_, lbl)) = txt.split_once(char::is_whitespace) {
+                        let clean = lbl.trim();
+                        if !clean.is_empty() {
+                            fs_label = clean.to_string();
+                        }
+                    }
+                }
+            }
+        }
         let superblock_state = sb
             .as_ref()
             .map(|s| s.state.clone())
