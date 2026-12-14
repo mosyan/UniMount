@@ -18,6 +18,17 @@ use crate::mount::{
 use crate::{detect_bsd_flavor, is_root, VERSION};
 use serde_json::{json, Value};
 
+fn extract_target(payload: &Value) -> &str {
+    payload["id"]
+        .as_str()
+        .or_else(|| payload["gpt_uuid"].as_str())
+        .or_else(|| payload["bsd_name"].as_str())
+        .or_else(|| payload["target"].as_str())
+        .or_else(|| payload["device_node"].as_str())
+        .or_else(|| payload["mount_point"].as_str())
+        .unwrap_or("")
+}
+
 pub fn dispatch_action(action: &str, payload: &Value) -> Value {
     match action {
         "status" => {
@@ -56,47 +67,32 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
             })
         }
         "mount" => {
-            let target = payload["gpt_uuid"]
-                .as_str()
-                .or_else(|| payload["bsd_name"].as_str())
-                .or_else(|| payload["target"].as_str())
-                .unwrap_or("");
+            let target = extract_target(payload);
             let mode = payload["mode"].as_str();
             mount_partition(target, mode)
         }
         "unmount" | "eject" => {
-            let target = payload["gpt_uuid"]
-                .as_str()
-                .or_else(|| payload["bsd_name"].as_str())
-                .or_else(|| payload["target"].as_str())
-                .unwrap_or("");
+            let target = extract_target(payload);
             let force = payload["force"].as_bool().unwrap_or(false);
             unmount_partition(target, force)
         }
         "mount_all" => mount_all_enabled(),
         "unmount_all" => unmount_all_managed(),
         "kill_locks_and_eject" => {
-            let target = payload["gpt_uuid"]
-                .as_str()
-                .or_else(|| payload["bsd_name"].as_str())
-                .or_else(|| payload["target"].as_str())
-                .unwrap_or("");
+            let target = extract_target(payload);
             kill_locks_and_eject(target)
         }
         "lsof" | "locks" => {
             let mp = payload["mount_point"]
                 .as_str()
+                .or_else(|| payload["id"].as_str())
                 .or_else(|| payload["target"].as_str())
                 .unwrap_or("");
             let locks = list_locks(mp);
             json!({ "success": true, "mount_point": mp, "locks": locks })
         }
         "health" => {
-            let target = payload["gpt_uuid"]
-                .as_str()
-                .or_else(|| payload["bsd_name"].as_str())
-                .or_else(|| payload["target"].as_str())
-                .unwrap_or("");
+            let target = extract_target(payload);
             if let Some(p) = find_partition(target) {
                 let clean = p.superblock_state == "clean";
                 let dirty = !clean;
@@ -116,18 +112,11 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
         }
         "doctor" => run_system_doctor(),
         "benchmark_partition" => {
-            let target = payload["gpt_uuid"]
-                .as_str()
-                .or_else(|| payload["bsd_name"].as_str())
-                .or_else(|| payload["target"].as_str())
-                .unwrap_or("");
+            let target = extract_target(payload);
             json!(benchmark_partition(target))
         }
         "unlock_encrypted" => {
-            let target = payload["device_node"]
-                .as_str()
-                .or_else(|| payload["target"].as_str())
-                .unwrap_or("");
+            let target = extract_target(payload);
             let enc_type = payload["encryption_type"].as_str().unwrap_or("geli");
             let pw = payload["passphrase"].as_str().unwrap_or("");
             let ro = payload["mode"].as_str().map_or(false, |m| m.eq_ignore_ascii_case("ro"));
