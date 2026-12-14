@@ -213,6 +213,7 @@ pub fn engine_badge_for(filesystem: &str, driver: Option<&str>) -> String {
             "fuse_exfat" | "mount.exfat-fuse" => "FUSE exFAT".to_string(),
             "fuse_hfs" | "hfsfuse" => "FUSE hfsfuse".to_string(),
             "fuse_apfs" | "apfs-fuse" => "FUSE apfs-fuse".to_string(),
+            "fuse_fsapfs" | "fsapfsmount" => "FUSE fsapfsmount (R/O)".to_string(),
             "bhyve" => "bhyve Micro-VM".to_string(),
             "nvmm" => "NetBSD NVMM Micro-VM".to_string(),
             "vmm" => "OpenBSD vmm(4) Micro-VM".to_string(),

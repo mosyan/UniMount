@@ -33,7 +33,8 @@ pub fn detect_engines() -> Value {
     let has_exfat = find_trusted_binary("mount.exfat-fuse").is_some()
         || find_trusted_binary("mount.exfat").is_some();
     let has_hfsfuse = find_trusted_binary("hfsfuse").is_some();
-    let has_apfs = find_trusted_binary("apfs-fuse").is_some();
+    let has_apfs = find_trusted_binary("apfs-fuse").is_some()
+        || find_trusted_binary("fsapfsmount").is_some();
     let has_zfs = find_trusted_binary("zfs").is_some() && find_trusted_binary("zpool").is_some();
     let has_geli = find_trusted_binary("geli").is_some();
     let has_cgd = find_trusted_binary("cgdconfig").is_some();

@@ -206,10 +206,24 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
                 let (ok, err) = run(&af.to_string_lossy(), &["-o", "allow_other", dev, mp]);
                 return (ok, "fuse_apfs".to_string(), err);
             }
+            if let Some(fsapfs) = find_trusted_binary("fsapfsmount") {
+                let (ok, err) = run(&fsapfs.to_string_lossy(), &["-X", "allow_other", dev, mp]);
+                if !ok && err.contains("Invalid argument") {
+                    return (
+                        false,
+                        "fuse_fsapfs".to_string(),
+                        format!(
+                            "FreeBSD libfsapfs (`fsapfsmount`) tidak mendukung unaligned read langsung pada raw GEOM device {} (EINVAL). Gunakan `apfs-fuse` (kompilasi dari source) atau mount APFS disk image.",
+                            dev
+                        ),
+                    );
+                }
+                return (ok, "fuse_fsapfs".to_string(), err);
+            }
             (
                 false,
                 "fuse_apfs".to_string(),
-                "apfs-fuse not installed.".to_string(),
+                "Neither apfs-fuse nor fsapfsmount (libfsapfs) is installed.".to_string(),
             )
         }
         "hammer" | "hammer2" => {
