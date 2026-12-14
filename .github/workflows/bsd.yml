@@ -50,9 +50,16 @@ jobs:
         with:
           usesh: true
           prepare: |
-            pkgin -y install rust
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
+            if command -v pkgin >/dev/null 2>&1; then
+              pkgin -y install rust
+            else
+              REL="$(uname -r | cut -d_ -f1)"
+              PKG_PATH="https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/$(uname -m)/${REL}/All" pkg_add rust
+            fi
           run: |
             set -eu
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
             cargo test --manifest-path bsd/Cargo.toml --workspace
             cc -std=c11 -Wall -Wextra -Werror bsd/helpers/unimount-bsd-gui.c -o /tmp/unimount-gui
             /tmp/unimount-gui --check

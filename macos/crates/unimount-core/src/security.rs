@@ -540,7 +540,9 @@ mod tests {
         assert!(!is_protected_macos_path(Path::new("/Users/mosyans/mnt/kali")));
 
         assert!(validate_symlink_pin_path("/System/x", Path::new("/System/x")).is_err());
-        assert!(validate_symlink_pin_path("/Users/mosyans/mnt/kali", Path::new("/Users/mosyans/mnt/kali")).is_ok());
+        let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/Users/mosyans".to_string());
+        let user_pin = Path::new(&home_dir).join("mnt").join("kali");
+        assert!(validate_symlink_pin_path(&user_pin.to_string_lossy(), &user_pin).is_ok());
 
         // Symlink ancestor escape test
         let sym_tmp = tempdir().unwrap();
