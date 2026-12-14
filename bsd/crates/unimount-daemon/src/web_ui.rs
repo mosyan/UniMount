@@ -15,13 +15,26 @@ const INDEX_HTML: &[u8] = include_bytes!("../../../../app/ui/index.html");
 const APP_JS: &[u8] = include_bytes!("../../../../app/ui/app.js");
 const STYLES_CSS: &[u8] = include_bytes!("../../../../app/ui/styles.css");
 const I18N_JS: &[u8] = include_bytes!("../../../../app/ui/i18n.js");
+const LOGO_PNG: &[u8] = include_bytes!("../../../../app/ui/logo.png");
+const LOGO_LIGHT_PNG: &[u8] = include_bytes!("../../../../app/ui/logo_light.png");
+const LOGO_DARK_PNG: &[u8] = include_bytes!("../../../../app/ui/logo_dark.png");
 
 const SESSION_COOKIE_NAME: &str = "unimount_bsd_session";
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
 
 static TICKETS: Lazy<Mutex<HashMap<String, Instant>>> = Lazy::new(|| Mutex::new(HashMap::new()));
-static SESSIONS: Lazy<Mutex<HashMap<String, Instant>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static SESSIONS: Lazy<Mutex<HashMap<String, Instant>>> = Lazy::new(|| {
+    let mut map = HashMap::new();
+    let sess_file = unimount_core::logging::runtime_dir().join("web.session");
+    if let Ok(raw) = std::fs::read_to_string(&sess_file) {
+        let s = raw.trim().to_string();
+        if s.len() == 64 {
+            map.insert(s, Instant::now() + SESSION_TTL);
+        }
+    }
+    Mutex::new(map)
+});
 
 fn random_hex_32() -> String {
     let mut bytes = [0u8; 32];
@@ -103,6 +116,8 @@ pub fn handle_web_ui(req: Request, url_path: &str, query: &str, api_token: &str)
             let mut guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(sess.clone(), Instant::now() + SESSION_TTL);
         }
+        let sess_file = unimount_core::logging::runtime_dir().join("web.session");
+        let _ = unimount_core::config::atomic_write_mode(&sess_file, &sess, 0o600);
         let cookie = format!(
             "{}={}; HttpOnly; SameSite=Strict; Path=/",
             SESSION_COOKIE_NAME, sess
@@ -123,6 +138,9 @@ pub fn handle_web_ui(req: Request, url_path: &str, query: &str, api_token: &str)
         "/ui/app.js" => (APP_JS, "application/javascript; charset=utf-8"),
         "/ui/styles.css" => (STYLES_CSS, "text/css; charset=utf-8"),
         "/ui/i18n.js" => (I18N_JS, "application/javascript; charset=utf-8"),
+        "/ui/logo.png" => (LOGO_PNG, "image/png"),
+        "/ui/logo_light.png" => (LOGO_LIGHT_PNG, "image/png"),
+        "/ui/logo_dark.png" => (LOGO_DARK_PNG, "image/png"),
         _ => {
             let _ = req.respond(Response::from_string("Not Found").with_status_code(404));
             return;

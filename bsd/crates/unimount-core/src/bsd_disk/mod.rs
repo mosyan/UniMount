@@ -64,31 +64,12 @@ pub fn statvfs_free_bytes(mount_point: &str) -> u64 {
 }
 
 /// Parse `/sbin/mount -p` or `mount` output into active mount records.
+/// Handles mount points containing spaces (e.g. `/media/WINDOWS 11`, `/media/HAIKU OS`).
 pub fn parse_mount_output(raw: &str) -> HashMap<String, ActiveMount> {
     let mut map = HashMap::new();
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            continue;
-        }
-        // `mount -p` format (FreeBSD/DragonFly): `<dev>\t<mp>\t<fstype>\t<opts>\t<dump>\t<pass>`
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() >= 4 && !trimmed.contains(" on ") {
-            let dev = parts[0].to_string();
-            let mp = parts[1].to_string();
-            let fs_type = parts[2].to_string();
-            let opts = parts[3].to_string();
-            let ro = opts.split(',').any(|o| o.trim() == "ro");
-            map.insert(
-                dev.clone(),
-                ActiveMount {
-                    device: dev,
-                    mount_point: mp,
-                    fs_type,
-                    options: opts,
-                    read_only: ro,
-                },
-            );
             continue;
         }
         // Standard BSD `mount` format (OpenBSD/NetBSD): `<dev> on <mp> type <fstype> (<opts>)`
@@ -101,16 +82,45 @@ pub fn parse_mount_output(raw: &str) -> HashMap<String, ActiveMount> {
                 };
                 let ro = opts.split(',').any(|o| o.trim() == "read-only" || o.trim() == "ro");
                 let dev = dev_part.trim().to_string();
-                map.insert(
-                    dev.clone(),
-                    ActiveMount {
-                        device: dev,
-                        mount_point: mp_part.trim().to_string(),
-                        fs_type,
-                        options: opts,
-                        read_only: ro,
-                    },
-                );
+                let rec = ActiveMount {
+                    device: dev.clone(),
+                    mount_point: mp_part.trim().to_string(),
+                    fs_type,
+                    options: opts,
+                    read_only: ro,
+                };
+                map.insert(dev, rec);
+                continue;
+            }
+        }
+        // `mount -p` format (FreeBSD/DragonFly): `<dev>\t<mp (may contain spaces)>\t<fstype>\t<opts>\t<dump>\t<pass>`
+        // Parse from ends so spaces inside `<mp>` are preserved intact!
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.len() >= 6 {
+            let dev = tokens[0].to_string();
+            let opts = tokens[tokens.len() - 3].to_string();
+            let fs_type = tokens[tokens.len() - 4].to_string();
+            // Reconstruct mount point between `dev` and `fs_type`
+            let after_dev = trimmed[dev.len()..].trim_start();
+            let tail_pat = format!("{}\t{}", fs_type, opts);
+            let mp = if let Some(idx) = after_dev.rfind(&tail_pat) {
+                after_dev[..idx].trim().to_string()
+            } else {
+                tokens[1..tokens.len() - 4].join(" ")
+            };
+            let ro = opts.split(',').any(|o| o.trim() == "ro");
+            let rec = ActiveMount {
+                device: dev.clone(),
+                mount_point: mp,
+                fs_type,
+                options: opts,
+                read_only: ro,
+            };
+            // Store by device AND (for `/dev/fuse`) also by `fuse:<mount_point>` so multiple FUSE mounts don't overwrite each other!
+            if dev == "/dev/fuse" {
+                map.insert(format!("fuse:{}", rec.mount_point), rec);
+            } else {
+                map.insert(dev, rec);
             }
         }
     }
@@ -160,6 +170,15 @@ pub fn scan_partitions() -> Vec<PartitionInfo> {
                 } else {
                     None
                 }
+            })
+            .or_else(|| {
+                // Match `/dev/fuse` mounts (e.g. apfs-fuse mounted at `/media/<bsd_name>` or `/media/<gpt_name>`)
+                mounts.values().find(|m| {
+                    m.device == "/dev/fuse"
+                        && (m.mount_point.ends_with(&format!("/{}", raw.bsd_name))
+                            || (!raw.gpt_name.is_empty()
+                                && m.mount_point.ends_with(&format!("/{}", raw.gpt_name))))
+                })
             })
             .cloned();
 
@@ -224,7 +243,23 @@ pub fn scan_partitions() -> Vec<PartitionInfo> {
             }
         };
 
-        let fs_label = sb.as_ref().and_then(|s| s.label.clone()).unwrap_or_default();
+        let mut fs_label = sb.as_ref().and_then(|s| s.label.clone()).unwrap_or_default();
+        if fs_label.is_empty() {
+            if let Ok(out) = std::process::Command::new("/usr/sbin/fstyp")
+                .args(["-l", &raw.device_node])
+                .output()
+            {
+                if out.status.success() {
+                    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if let Some((_, lbl)) = txt.split_once(char::is_whitespace) {
+                        let clean = lbl.trim();
+                        if !clean.is_empty() {
+                            fs_label = clean.to_string();
+                        }
+                    }
+                }
+            }
+        }
         let superblock_state = sb
             .as_ref()
             .map(|s| s.state.clone())

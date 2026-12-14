@@ -10,6 +10,7 @@ use crate::security::{validate_device_node, validate_mount_point};
 use crate::ufs2::detect_sibling_os_root;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 pub fn find_partition(query: &str) -> Option<PartitionInfo> {
@@ -78,6 +79,7 @@ pub fn mount_partition(query: &str, mode_override: Option<&str>) -> Value {
 
     if ok {
         let sibling = detect_sibling_os_root(&part.target_mount_point);
+        sync_desktop_bookmarks();
         log(
             "INFO",
             &format!(
@@ -162,7 +164,9 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
         }
         "ntfs" => {
             if let Some(ntfs3g) = find_trusted_binary("ntfs-3g") {
-                let (ok, err) = run(&ntfs3g.to_string_lossy(), &["-o", ro_opt, dev, mp]);
+                let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+                let opts = format!("{},allow_other,uid={},gid={}", ro_opt, uid, gid);
+                let (ok, err) = run(&ntfs3g.to_string_lossy(), &["-o", &opts, dev, mp]);
                 return (ok, "fuse_ntfs3g".to_string(), err);
             }
             (
@@ -175,7 +179,9 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
             if let Some(ex) = find_trusted_binary("mount.exfat-fuse")
                 .or_else(|| find_trusted_binary("mount.exfat"))
             {
-                let (ok, err) = run(&ex.to_string_lossy(), &["-o", ro_opt, dev, mp]);
+                let (uid, gid, _, _) = crate::security::resolve_desktop_user();
+                let opts = format!("{},allow_other,uid={},gid={}", ro_opt, uid, gid);
+                let (ok, err) = run(&ex.to_string_lossy(), &["-o", &opts, dev, mp]);
                 return (ok, "fuse_exfat".to_string(), err);
             }
             (
@@ -186,7 +192,7 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
         }
         "hfs+" => {
             if let Some(hf) = find_trusted_binary("hfsfuse") {
-                let (ok, err) = run(&hf.to_string_lossy(), &[dev, mp]);
+                let (ok, err) = run(&hf.to_string_lossy(), &["-o", "allow_other", dev, mp]);
                 return (ok, "fuse_hfs".to_string(), err);
             }
             (
@@ -197,7 +203,7 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
         }
         "apfs" => {
             if let Some(af) = find_trusted_binary("apfs-fuse") {
-                let (ok, err) = run(&af.to_string_lossy(), &[dev, mp]);
+                let (ok, err) = run(&af.to_string_lossy(), &["-o", "allow_other", dev, mp]);
                 return (ok, "fuse_apfs".to_string(), err);
             }
             (
@@ -244,6 +250,7 @@ pub fn unmount_partition(query: &str, force: bool) -> Value {
     match Command::new("/sbin/umount").args(&args).output() {
         Ok(o) if o.status.success() => {
             let _ = fs::remove_dir(&part.mount_point);
+            sync_desktop_bookmarks();
             log("INFO", &format!("Unmounted {} ({})", part.bsd_name, part.mount_point));
             json!({
                 "success": true,
@@ -335,4 +342,178 @@ pub fn unmount_all_managed() -> Value {
         "errors": errors,
         "message": format!("Unmounted {} managed volume(s).", unmounted.len())
     })
+}
+
+fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 8);
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn resolve_user_dbus_addr(desktop_user: &str) -> Option<String> {
+    let xdg_bus = format!("/var/run/xdg/{}/bus", desktop_user);
+    if Path::new(&xdg_bus).exists() {
+        return Some(format!("unix:path={}", xdg_bus));
+    }
+    if let Ok(pg) = Command::new("pgrep").args(["-u", desktop_user, "gvfsd"]).output() {
+        if let Some(pid) = String::from_utf8_lossy(&pg.stdout).lines().next() {
+            if let Ok(ps) = Command::new("procstat").args(["-e", pid.trim()]).output() {
+                let txt = String::from_utf8_lossy(&ps.stdout);
+                for tok in txt.split_whitespace() {
+                    if let Some(val) = tok.strip_prefix("DBUS_SESSION_BUS_ADDRESS=") {
+                        if !val.is_empty() {
+                            return Some(val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str) {
+    let icon_name = if read_only {
+        "unimount-disk-ro"
+    } else {
+        "unimount-disk-rw"
+    };
+    let icon_uri = if read_only {
+        "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-ro.svg"
+    } else {
+        "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-rw.svg"
+    };
+    let gio_bin = if Path::new("/usr/local/bin/gio").is_file() {
+        "/usr/local/bin/gio"
+    } else if Path::new("/usr/pkg/bin/gio").is_file() {
+        "/usr/pkg/bin/gio"
+    } else {
+        "gio"
+    };
+    let dbus_addr = resolve_user_dbus_addr(desktop_user);
+
+    if crate::is_root() && !desktop_user.is_empty() && desktop_user != "root" {
+        let env_prefix = dbus_addr
+            .as_deref()
+            .map(|a| format!("DBUS_SESSION_BUS_ADDRESS='{}' ", a.replace('\'', "'\\''")))
+            .unwrap_or_default();
+        let mp_esc = mount_point.replace('\'', "'\\''");
+        let _ = Command::new("su")
+            .args([
+                "-m",
+                desktop_user,
+                "-c",
+                &format!(
+                    "{}{} set -t string '{}' metadata::custom-icon-name '{}' >/dev/null 2>&1; \
+                     {}{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
+                    env_prefix, gio_bin, mp_esc, icon_name,
+                    env_prefix, gio_bin, mp_esc, icon_uri
+                ),
+            ])
+            .output();
+    } else {
+        let mut cmd1 = Command::new(gio_bin);
+        let mut cmd2 = Command::new(gio_bin);
+        if let Some(ref a) = dbus_addr {
+            cmd1.env("DBUS_SESSION_BUS_ADDRESS", a);
+            cmd2.env("DBUS_SESSION_BUS_ADDRESS", a);
+        }
+        let _ = cmd1
+            .args(["set", "-t", "string", mount_point, "metadata::custom-icon-name", icon_name])
+            .output();
+        let _ = cmd2
+            .args(["set", "-t", "string", mount_point, "metadata::custom-icon", icon_uri])
+            .output();
+    }
+}
+
+/// Synchronize `~/.config/gtk-3.0/bookmarks` (Thunar, PCManFM, Nemo, Nautilus) and
+/// GVFS `metadata::custom-icon` (`unimount-disk-rw.svg` / `unimount-disk-ro.svg`) so
+/// every UniMount-mounted disk & image displays a distinct UniMount icon + RO/RW badge.
+pub fn sync_desktop_bookmarks() {
+    let (uid, gid, username, home) = crate::security::resolve_desktop_user();
+    if uid == 0 || !home.exists() {
+        return;
+    }
+    let cfg_dir = home.join(".config").join("gtk-3.0");
+    let bm_path = cfg_dir.join("bookmarks");
+    let _ = fs::create_dir_all(&cfg_dir);
+
+    let existing = fs::read_to_string(&bm_path).unwrap_or_default();
+    let mut kept: Vec<String> = existing
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| {
+            if l.is_empty() {
+                return false;
+            }
+            if l.contains("[UniMount]") || l.contains("⏏ ") || l.contains("🔒 [RO]") || l.contains("💿 [") {
+                return false;
+            }
+            if let Some(uri) = l.split_whitespace().next() {
+                if let Some(raw_p) = uri.strip_prefix("file://") {
+                    let dec = raw_p.replace("%20", " ");
+                    if dec.starts_with("/media/") && dec != "/media" {
+                        let p = Path::new(&dec);
+                        let is_empty_dir = fs::read_dir(p)
+                            .map(|mut rd| rd.next().is_none())
+                            .unwrap_or(true);
+                        if !p.exists() || is_empty_dir {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        })
+        .collect();
+
+    for p in scan_partitions() {
+        if !p.mounted || p.is_host_os_drive || p.mount_point.is_empty() {
+            continue;
+        }
+        apply_gio_custom_icon(&p.mount_point, p.read_only, &username);
+        let uri = format!("file://{}", percent_encode_path(&p.mount_point));
+        let entry = if p.read_only {
+            format!("{} 🔒 [RO] {}", uri, p.resolved_name)
+        } else {
+            format!("{} ⏏ [RW] {}", uri, p.resolved_name)
+        };
+        if !kept.iter().any(|k| k.starts_with(&uri)) {
+            kept.push(entry);
+        }
+    }
+
+    for img in crate::config::load_mounted_images_raw() {
+        if img.mount_point.is_empty() || !Path::new(&img.mount_point).exists() {
+            continue;
+        }
+        let ro = img.mode.eq_ignore_ascii_case("ro");
+        apply_gio_custom_icon(&img.mount_point, ro, &username);
+        let uri = format!("file://{}", percent_encode_path(&img.mount_point));
+        let mode_tag = if ro { "RO" } else { "RW" };
+        let entry = format!("{} 💿 [{}] {}", uri, mode_tag, img.file_name);
+        if !kept.iter().any(|k| k.starts_with(&uri)) {
+            kept.push(entry);
+        }
+    }
+
+    let content = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    if crate::config::atomic_write_mode(&bm_path, &content, 0o644).is_ok() && crate::is_root() {
+        if let Ok(cp) = std::ffi::CString::new(bm_path.to_string_lossy().as_bytes()) {
+            unsafe {
+                libc::chown(cp.as_ptr(), uid as libc::uid_t, gid as libc::gid_t);
+            }
+        }
+    }
 }
