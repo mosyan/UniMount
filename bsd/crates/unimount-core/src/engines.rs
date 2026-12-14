@@ -33,7 +33,9 @@ pub fn detect_engines() -> Value {
     let has_exfat = find_trusted_binary("mount.exfat-fuse").is_some()
         || find_trusted_binary("mount.exfat").is_some();
     let has_hfsfuse = find_trusted_binary("hfsfuse").is_some();
-    let has_apfs = find_trusted_binary("apfs-fuse").is_some();
+    let has_apfs_fuse = find_trusted_binary("apfs-fuse").is_some();
+    let has_fsapfsmount = find_trusted_binary("fsapfsmount").is_some();
+    let has_apfs = has_apfs_fuse || has_fsapfsmount;
     let has_zfs = find_trusted_binary("zfs").is_some() && find_trusted_binary("zpool").is_some();
     let has_geli = find_trusted_binary("geli").is_some();
     let has_cgd = find_trusted_binary("cgdconfig").is_some();
@@ -66,6 +68,8 @@ pub fn detect_engines() -> Value {
         "fuse_exfat": has_exfat,
         "fuse_hfs": has_hfsfuse,
         "fuse_apfs": has_apfs,
+        "apfs_fuse_native": has_apfs_fuse,
+        "fsapfsmount": has_fsapfsmount,
         "geli": has_geli,
         "cgd": has_cgd,
         "softraid_bioctl": has_bioctl,

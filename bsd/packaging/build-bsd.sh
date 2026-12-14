@@ -74,6 +74,7 @@ mkdir -p "${STAGE}/usr/local/bin" \
          "${STAGE}/usr/local/sbin" \
          "${STAGE}/usr/local/share/applications" \
          "${STAGE}/usr/local/share/icons/hicolor/scalable/places" \
+         "${STAGE}/usr/local/share/icons/hicolor/scalable/emblems" \
          "${STAGE}/usr/local/share/icons/hicolor/256x256/apps" \
          "${STAGE}/usr/local/etc/rc.d" \
          "${STAGE}/usr/local/etc/devd"
@@ -84,6 +85,8 @@ cp "${BSD_DIR}/target/release/unimountd" "${STAGE}/usr/local/sbin/unimountd"
 cp "${BSD_DIR}/system/unimount.desktop" "${STAGE}/usr/local/share/applications/unimount.desktop"
 cp "${BSD_DIR}/system/icons/unimount-disk-rw.svg" "${STAGE}/usr/local/share/icons/hicolor/scalable/places/unimount-disk-rw.svg"
 cp "${BSD_DIR}/system/icons/unimount-disk-ro.svg" "${STAGE}/usr/local/share/icons/hicolor/scalable/places/unimount-disk-ro.svg"
+cp "${BSD_DIR}/system/icons/emblem-unimount-rw.svg" "${STAGE}/usr/local/share/icons/hicolor/scalable/emblems/emblem-unimount-rw.svg"
+cp "${BSD_DIR}/system/icons/emblem-unimount-ro.svg" "${STAGE}/usr/local/share/icons/hicolor/scalable/emblems/emblem-unimount-ro.svg"
 cp "${BSD_DIR}/../app/ui/logo.png" "${STAGE}/usr/local/share/icons/hicolor/256x256/apps/unimount.png"
 cp "${BSD_DIR}/system/freebsd/rc.d/unimountd" "${STAGE}/usr/local/etc/rc.d/unimountd"
 cp "${BSD_DIR}/system/freebsd/devd/unimount.conf" "${STAGE}/usr/local/etc/devd/unimount.conf"

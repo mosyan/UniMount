@@ -206,10 +206,24 @@ fn exec_bsd_mount(dev: &str, fs_type: &str, mp: &str, ro: bool) -> (bool, String
                 let (ok, err) = run(&af.to_string_lossy(), &["-o", "allow_other", dev, mp]);
                 return (ok, "fuse_apfs".to_string(), err);
             }
+            if let Some(fsapfs) = find_trusted_binary("fsapfsmount") {
+                let (ok, err) = run(&fsapfs.to_string_lossy(), &["-X", "allow_other", dev, mp]);
+                if !ok && err.contains("Invalid argument") {
+                    return (
+                        false,
+                        "fuse_fsapfs".to_string(),
+                        format!(
+                            "FreeBSD libfsapfs (`fsapfsmount`) tidak mendukung unaligned read langsung pada raw GEOM device {} (EINVAL). Gunakan `apfs-fuse` (kompilasi dari source) atau mount APFS disk image.",
+                            dev
+                        ),
+                    );
+                }
+                return (ok, "fuse_fsapfs".to_string(), err);
+            }
             (
                 false,
                 "fuse_apfs".to_string(),
-                "apfs-fuse not installed.".to_string(),
+                "Neither apfs-fuse nor fsapfsmount (libfsapfs) is installed.".to_string(),
             )
         }
         "hammer" | "hammer2" => {
@@ -378,16 +392,26 @@ fn resolve_user_dbus_addr(desktop_user: &str) -> Option<String> {
     None
 }
 
-fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str) {
+fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str, user_home: &Path) {
     let icon_name = if read_only {
         "unimount-disk-ro"
     } else {
         "unimount-disk-rw"
     };
+    let emblem_name = if read_only {
+        "emblem-unimount-ro"
+    } else {
+        "emblem-unimount-rw"
+    };
     let icon_uri = if read_only {
         "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-ro.svg"
     } else {
         "file:///usr/local/share/icons/hicolor/scalable/places/unimount-disk-rw.svg"
+    };
+    let (hl_bg, hl_fg) = if read_only {
+        ("#fef3c7", "#92400e")
+    } else {
+        ("#d1fae5", "#065f46")
     };
     let gio_bin = if Path::new("/usr/local/bin/gio").is_file() {
         "/usr/local/bin/gio"
@@ -397,12 +421,24 @@ fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str)
         "gio"
     };
     let dbus_addr = resolve_user_dbus_addr(desktop_user);
+    let xdg_runtime = format!("/var/run/xdg/{}", desktop_user);
 
     if crate::is_root() && !desktop_user.is_empty() && desktop_user != "root" {
-        let env_prefix = dbus_addr
-            .as_deref()
-            .map(|a| format!("DBUS_SESSION_BUS_ADDRESS='{}' ", a.replace('\'', "'\\''")))
-            .unwrap_or_default();
+        let mut env_parts = Vec::new();
+        env_parts.push(format!(
+            "HOME='{}'",
+            user_home.to_string_lossy().replace('\'', "'\\''")
+        ));
+        if Path::new(&xdg_runtime).is_dir() {
+            env_parts.push(format!("XDG_RUNTIME_DIR='{}'", xdg_runtime));
+        }
+        if let Some(ref a) = dbus_addr {
+            env_parts.push(format!(
+                "DBUS_SESSION_BUS_ADDRESS='{}'",
+                a.replace('\'', "'\\''")
+            ));
+        }
+        let env_prefix = format!("{} ", env_parts.join(" "));
         let mp_esc = mount_point.replace('\'', "'\\''");
         let _ = Command::new("su")
             .args([
@@ -410,26 +446,37 @@ fn apply_gio_custom_icon(mount_point: &str, read_only: bool, desktop_user: &str)
                 desktop_user,
                 "-c",
                 &format!(
-                    "{}{} set -t string '{}' metadata::custom-icon-name '{}' >/dev/null 2>&1; \
-                     {}{} set -t string '{}' metadata::custom-icon '{}' >/dev/null 2>&1",
-                    env_prefix, gio_bin, mp_esc, icon_name,
-                    env_prefix, gio_bin, mp_esc, icon_uri
+                    "{env}{gio} set -t stringv '{mp}' metadata::emblems '{emb}' >/dev/null 2>&1; \
+                     {env}{gio} set -t string '{mp}' metadata::thunar-highlight-color-background '{bg}' >/dev/null 2>&1; \
+                     {env}{gio} set -t string '{mp}' metadata::thunar-highlight-color-foreground '{fg}' >/dev/null 2>&1; \
+                     {env}{gio} set -t string '{mp}' metadata::custom-icon-name '{iname}' >/dev/null 2>&1; \
+                     {env}{gio} set -t string '{mp}' metadata::custom-icon '{iuri}' >/dev/null 2>&1",
+                    env = env_prefix,
+                    gio = gio_bin,
+                    mp = mp_esc,
+                    emb = emblem_name,
+                    bg = hl_bg,
+                    fg = hl_fg,
+                    iname = icon_name,
+                    iuri = icon_uri,
                 ),
             ])
             .output();
     } else {
-        let mut cmd1 = Command::new(gio_bin);
-        let mut cmd2 = Command::new(gio_bin);
-        if let Some(ref a) = dbus_addr {
-            cmd1.env("DBUS_SESSION_BUS_ADDRESS", a);
-            cmd2.env("DBUS_SESSION_BUS_ADDRESS", a);
+        let cmds: [Vec<&str>; 5] = [
+            vec!["set", "-t", "stringv", mount_point, "metadata::emblems", emblem_name],
+            vec!["set", "-t", "string", mount_point, "metadata::thunar-highlight-color-background", hl_bg],
+            vec!["set", "-t", "string", mount_point, "metadata::thunar-highlight-color-foreground", hl_fg],
+            vec!["set", "-t", "string", mount_point, "metadata::custom-icon-name", icon_name],
+            vec!["set", "-t", "string", mount_point, "metadata::custom-icon", icon_uri],
+        ];
+        for args in cmds {
+            let mut c = Command::new(gio_bin);
+            if let Some(ref a) = dbus_addr {
+                c.env("DBUS_SESSION_BUS_ADDRESS", a);
+            }
+            let _ = c.args(&args).output();
         }
-        let _ = cmd1
-            .args(["set", "-t", "string", mount_point, "metadata::custom-icon-name", icon_name])
-            .output();
-        let _ = cmd2
-            .args(["set", "-t", "string", mount_point, "metadata::custom-icon", icon_uri])
-            .output();
     }
 }
 
@@ -478,7 +525,7 @@ pub fn sync_desktop_bookmarks() {
         if !p.mounted || p.is_host_os_drive || p.mount_point.is_empty() {
             continue;
         }
-        apply_gio_custom_icon(&p.mount_point, p.read_only, &username);
+        apply_gio_custom_icon(&p.mount_point, p.read_only, &username, &home);
         let uri = format!("file://{}", percent_encode_path(&p.mount_point));
         let entry = if p.read_only {
             format!("{} 🔒 [RO] {}", uri, p.resolved_name)
@@ -495,7 +542,7 @@ pub fn sync_desktop_bookmarks() {
             continue;
         }
         let ro = img.mode.eq_ignore_ascii_case("ro");
-        apply_gio_custom_icon(&img.mount_point, ro, &username);
+        apply_gio_custom_icon(&img.mount_point, ro, &username, &home);
         let uri = format!("file://{}", percent_encode_path(&img.mount_point));
         let mode_tag = if ro { "RO" } else { "RW" };
         let entry = format!("{} 💿 [{}] {}", uri, mode_tag, img.file_name);
