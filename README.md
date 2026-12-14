@@ -231,6 +231,8 @@ tar -xJf unimount-legacy-2.0.0-freebsd-x86_64.tar.xz
 ./unimount-legacy status
 ```
 
+Complete BSD Family &amp; Kernel-Grade FreeBSD Guide: [`docs/BSD_GUIDE.md`](docs/BSD_GUIDE.md)
+
 ### <img src="docs/icons/macos.svg" width="18" height="18" align="absmiddle" alt="macOS" /> macOS (Big Sur 11 → macOS 27, Universal2 `arm64` + `x86_64`)
 
 ```zsh
@@ -242,6 +244,8 @@ brew tap mosyan/unimount https://github.com/mosyan/UniMount
 brew install --cask mosyan/unimount/unimount-rust   # Native Rust Universal2 GUI + Menu Bar
 brew install mosyan/unimount/unimount-rust          # Headless CLI + LaunchDaemon
 ```
+
+Complete macOS Native Rust v2.0 Guide: [`docs/MACOS_GUIDE.md`](docs/MACOS_GUIDE.md)
 
 ### <img src="docs/icons/linux.svg" width="18" height="18" align="absmiddle" alt="Linux" /> Linux (Modern Desktop &amp; Universal 32/64-Bit Static `musl`)
 
