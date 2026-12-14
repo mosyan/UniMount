@@ -230,23 +230,127 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
             }
             let eng = payload["engine"].as_str().unwrap_or("").trim().to_ascii_lowercase();
             if eng == "apfs-fuse" || eng == "apfs" {
-                let build_script = r#"
+                let build_script = r##"
 set -eu
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/pkg/sbin:/usr/pkg/bin
 if command -v pkg >/dev/null 2>&1; then
-  pkg install -y git cmake fusefs-libs3 pkgconf bzip2 2>&1 || true
+  pkg install -y git cmake fusefs-libs3 pkgconf bzip2 python3 2>&1 || true
 fi
 WORK="$(mktemp -d /tmp/unimount-apfs-fuse.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 git clone --depth 1 --recurse-submodules https://github.com/sgan81/apfs-fuse.git "$WORK/src" 2>&1
+python3 - "$WORK/src" <<'PY'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+
+# 1. ApfsLib/Endian.h: BSD <sys/endian.h> bswap16/32/64 aliases
+p = root / "ApfsLib/Endian.h"
+s = p.read_text()
+bsd_endian = """#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#include <sys/endian.h>
+#define bswap_16(x) bswap16(x)
+#define bswap_32(x) bswap32(x)
+#define bswap_64(x) bswap64(x)
+#endif
+"""
+if "__FreeBSD__" not in s:
+    s = s.replace("#ifdef __APPLE__", bsd_endian + "#ifdef __APPLE__", 1)
+    p.write_text(s)
+
+# 2. ApfsLib/Device.cpp & DeviceMac.h: enable DeviceMac backend on FreeBSD
+for rel in ("ApfsLib/Device.cpp", "ApfsLib/DeviceMac.h"):
+    p = root / rel
+    p.write_text(p.read_text().replace("#ifdef __APPLE__", "#if defined(__APPLE__) || defined(__FreeBSD__)"))
+
+# 3. ApfsLib/DeviceMac.cpp: DIOCGMEDIASIZE/DIOCGSECTORSIZE + sector-aligned pread for raw GEOM devices
+p = root / "ApfsLib/DeviceMac.cpp"
+s = p.read_text()
+s = s.replace("#ifdef __APPLE__", "#if defined(__APPLE__) || defined(__FreeBSD__)")
+s = s.replace("#include <iostream>", "#include <iostream>\n#include <vector>")
+old_ioctl = """\t\tuint64_t sector_count = 0;
+\t\tuint32_t sector_size = 0;
+
+\t\tioctl(m_device, DKIOCGETBLOCKCOUNT, &sector_count);
+\t\tioctl(m_device, DKIOCGETBLOCKSIZE, &sector_size);
+
+\t\tm_size = sector_size * sector_count;"""
+new_ioctl = """#ifdef __FreeBSD__
+\t\toff_t mediasize = 0;
+\t\tunsigned int sector_size = 512;
+\t\tioctl(m_device, DIOCGMEDIASIZE, &mediasize);
+\t\tioctl(m_device, DIOCGSECTORSIZE, &sector_size);
+\t\tm_size = static_cast<uint64_t>(mediasize);
+\t\tuint64_t sector_count = sector_size ? (m_size / sector_size) : 0;
+\t\tif (sector_size >= 512) SetSectorSize(sector_size);
+#else
+\t\tuint64_t sector_count = 0;
+\t\tuint32_t sector_size = 0;
+
+\t\tioctl(m_device, DKIOCGETBLOCKCOUNT, &sector_count);
+\t\tioctl(m_device, DKIOCGETBLOCKSIZE, &sector_size);
+
+\t\tm_size = sector_size * sector_count;
+#endif"""
+s = s.replace(old_ioctl, new_ioctl, 1)
+
+old_read = """bool DeviceMac::Read(void* data, uint64_t offs, uint64_t len)
+{
+\tsize_t nread;
+
+\tnread = pread(m_device, data, len, offs);
+
+\t// TODO: Better error handling ...
+\treturn nread == len;
+}"""
+new_read = """bool DeviceMac::Read(void* data, uint64_t offs, uint64_t len)
+{
+\tif (len == 0) return true;
+\tuint64_t sec = GetSectorSize() ? GetSectorSize() : 512;
+\tif ((offs % sec) == 0 && (len % sec) == 0) {
+\t\tssize_t nread = pread(m_device, data, len, static_cast<off_t>(offs));
+\t\treturn nread == static_cast<ssize_t>(len);
+\t}
+\tuint64_t aligned_offs = (offs / sec) * sec;
+\tuint64_t pad_head = offs - aligned_offs;
+\tuint64_t aligned_len = ((pad_head + len + sec - 1) / sec) * sec;
+\tstd::vector<uint8_t> buf(aligned_len);
+\tssize_t nread = pread(m_device, buf.data(), aligned_len, static_cast<off_t>(aligned_offs));
+\tif (nread < static_cast<ssize_t>(pad_head + len)) return false;
+\tmemcpy(data, buf.data() + pad_head, len);
+\treturn true;
+}"""
+s = s.replace(old_read, new_read, 1)
+p.write_text(s)
+
+# 4. ApfsLib/Util.cpp: termios password prompt on FreeBSD
+p = root / "ApfsLib/Util.cpp"
+p.write_text(p.read_text().replace("#if defined(__linux__) || defined(__APPLE__)", "#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)"))
+
+# 5. apfsfuse/ApfsFuse.cpp: FUSE3 headers, st_mtim, getxattr, ENOATTR fallback
+p = root / "apfsfuse/ApfsFuse.cpp"
+s = p.read_text()
+s = s.replace("#ifdef __linux__", "#if defined(__linux__) || defined(__FreeBSD__)")
+if "#ifndef ENODATA" not in s:
+    s = s.replace("#include <sys/types.h>", "#include <sys/types.h>\n#include <errno.h>\n#ifndef ENODATA\n#define ENODATA ENOATTR\n#endif", 1)
+p.write_text(s)
+
+# 6. CMakeLists.txt: /usr/local include & library search paths
+p = root / "CMakeLists.txt"
+s = p.read_text()
+if "/usr/local/lib" not in s:
+    s = s.replace("include_directories(. 3rdparty/lzfse/src)", "include_directories(. 3rdparty/lzfse/src /usr/local/include)\nlink_directories(/usr/local/lib)", 1)
+    p.write_text(s)
+PY
 mkdir -p "$WORK/src/build"
 cd "$WORK/src/build"
-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local .. 2>&1
+cmake -DCMAKE_BUILD_TYPE=Release -DUSE_FUSE3=ON -DCMAKE_INSTALL_PREFIX=/usr/local .. 2>&1
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
-make -j"${NCPU}" 2>&1
+make -j"${NCPU}" apfs-fuse apfsutil 2>&1
 install -m 755 apfs-fuse /usr/local/bin/apfs-fuse
-echo "INSTALLED: /usr/local/bin/apfs-fuse"
-"#;
+install -m 755 apfsutil /usr/local/bin/apfsutil
+echo "INSTALLED: /usr/local/bin/apfs-fuse and /usr/local/bin/apfsutil"
+"##;
                 return match std::process::Command::new("/bin/sh")
                     .args(["-c", build_script])
                     .output()
