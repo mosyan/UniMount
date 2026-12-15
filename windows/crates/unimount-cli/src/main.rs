@@ -320,7 +320,8 @@ Created by Mochamad Syaiful Anwar (https://mosyans.web.id)\n\n\
   guard [--boot --shutdown --junk]      View or set global safety guard toggles\n\
   disable-fast-startup                  Disable Windows Fast Startup (HiberbootEnabled=0) for safe multi-boot\n\
   logs [--tail N] [-f|--follow]         View or stream unimountd.log\n\
-  engines | setup                       Show engine status or run Windows driver setup\n\
+  engines | install-engine <name>       Show engine status or 1-Click install engine (live logs)\n\
+  setup [--optional]                    Run Windows Non-WSL driver & service setup (live logs)\n\
   completions <powershell|bash|zsh|fish> Print shell completion script\n\
   about | version | help                Show app info, version, or help\n\n\
 {}\n\
@@ -1306,8 +1307,107 @@ fn run_command(opts: &GlobalOpts, cmd: &str, args: &[String]) -> i32 {
             EXIT_OK
         }
 
+        "install-engine" => {
+            let pos = positional_args(args, &[]);
+            let Some(eng) = pos.first() else {
+                eprintln!("Usage: unimount install-engine <winfsp|sshfs|ext4|btrfs|zfs|qemu|veracrypt|7zip|optional_all|install_system>");
+                return EXIT_INVALID_ARGS;
+            };
+            let include_opt = args.iter().any(|a| a == "--optional");
+            let res = api_call(
+                "install_engine",
+                json!({ "engine": eng, "label": eng, "include_optional": include_opt, "async_job": true }),
+                30,
+            );
+            if res["success"] != true {
+                return emit_result(opts, &res, EXIT_OK);
+            }
+            if res["async"] == true {
+                if let Some(job_id) = res["job_id"].as_str() {
+                    if !opts.json_mode && !opts.quiet_mode {
+                        println!("==> Starting 1-Click Windows install '{}' (job: {})...", eng, job_id);
+                    }
+                    let mut cursor: usize = 0;
+                    loop {
+                        let st = api_call(
+                            "install_job_status",
+                            json!({ "job_id": job_id, "since_line": cursor }),
+                            20,
+                        );
+                        if st["success"] != true {
+                            return emit_result(opts, &st, EXIT_OK);
+                        }
+                        if !opts.json_mode && !opts.quiet_mode {
+                            if let Some(lines) = st["logs"].as_array() {
+                                for l in lines {
+                                    if let Some(s) = l.as_str() {
+                                        println!("{}", s);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(next) = st["next_line"].as_u64() {
+                            cursor = next as usize;
+                        }
+                        let status = st["job"]["status"].as_str().unwrap_or("failed");
+                        if !matches!(status, "queued" | "running") {
+                            if opts.json_mode {
+                                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                            }
+                            return if status == "succeeded" { EXIT_OK } else { EXIT_ERROR };
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+            emit_result(opts, &res, EXIT_OK)
+        }
+
         "setup" => {
-            let res = api_call("install_system", json!({}), 180);
+            let include_opt = args.iter().any(|a| a == "--optional");
+            let res = api_call(
+                "install_system",
+                json!({ "include_optional": include_opt, "async_job": true }),
+                30,
+            );
+            if res["success"] == true && res["async"] == true {
+                if let Some(job_id) = res["job_id"].as_str() {
+                    if !opts.json_mode && !opts.quiet_mode {
+                        println!("==> Starting Windows Non-WSL driver & service setup (job: {})...", job_id);
+                    }
+                    let mut cursor: usize = 0;
+                    loop {
+                        let st = api_call(
+                            "install_job_status",
+                            json!({ "job_id": job_id, "since_line": cursor }),
+                            20,
+                        );
+                        if st["success"] != true {
+                            return emit_result(opts, &st, EXIT_OK);
+                        }
+                        if !opts.json_mode && !opts.quiet_mode {
+                            if let Some(lines) = st["logs"].as_array() {
+                                for l in lines {
+                                    if let Some(s) = l.as_str() {
+                                        println!("{}", s);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(next) = st["next_line"].as_u64() {
+                            cursor = next as usize;
+                        }
+                        let status = st["job"]["status"].as_str().unwrap_or("failed");
+                        if !matches!(status, "queued" | "running") {
+                            if opts.json_mode {
+                                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                            }
+                            return if status == "succeeded" { EXIT_OK } else { EXIT_ERROR };
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
             emit_result(opts, &res, EXIT_OK)
         }
 

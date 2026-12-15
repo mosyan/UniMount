@@ -238,7 +238,7 @@ fn print_help() {
            tui                                    Interactive Terminal UI (ratatui)\n\
            prompt [--format starship|tmux|json]   <2ms shell prompt status\n\
            bench <id> | profile [normal|forensic|minimalist] | debug-bundle\n\
-           rule ls | logs [--tail N] | engines | setup | completions <zsh|bash|fish> | about | version",
+           rule ls | logs [--tail N] | engines | install-engine <name> | setup | completions <zsh|bash|fish> | about | version",
         unimount_core::VERSION
     );
 }
@@ -1112,8 +1112,100 @@ fn run_cli() -> i32 {
             println!("{}", serde_json::to_string_pretty(&res["engines"]).unwrap_or_default());
             EXIT_OK
         }
+        "install-engine" => {
+            let pos = positional_args(rest, &[]);
+            let Some(eng) = pos.first() else {
+                eprintln!("Usage: unimount install-engine <fuse_t|ntfs|fuse2fs|freebsd_bridge|fuse_ufs_ng|zfs|crypto|qemu|forensics|install_system>");
+                return EXIT_INVALID_ARGS;
+            };
+            let res = call_daemon_api(
+                "install_engine",
+                json!({ "engine": eng, "label": eng, "async_job": true }),
+            );
+            if res["success"] != true {
+                return print_result(&res, json_mode, quiet);
+            }
+            if res["async"] == true {
+                if let Some(job_id) = res["job_id"].as_str() {
+                    if !json_mode && !quiet {
+                        println!(
+                            "==> Starting 1-Click macOS install '{}' (job: {})...",
+                            eng, job_id
+                        );
+                    }
+                    let mut cursor: usize = 0;
+                    loop {
+                        let st = call_daemon_api(
+                            "install_job_status",
+                            json!({ "job_id": job_id, "since_line": cursor }),
+                        );
+                        if st["success"] != true {
+                            return print_result(&st, json_mode, quiet);
+                        }
+                        if !json_mode && !quiet {
+                            if let Some(lines) = st["logs"].as_array() {
+                                for l in lines {
+                                    if let Some(s) = l.as_str() {
+                                        println!("{}", s);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(next) = st["next_line"].as_u64() {
+                            cursor = next as usize;
+                        }
+                        let status = st["job"]["status"].as_str().unwrap_or("failed");
+                        if !matches!(status, "queued" | "running") {
+                            if json_mode {
+                                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                            }
+                            return if status == "succeeded" { EXIT_OK } else { EXIT_ERR };
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+            print_result(&res, json_mode, quiet)
+        }
         "setup" => {
-            let res = call_daemon_api("install_system", json!({}));
+            let res = call_daemon_api("install_system", json!({ "async_job": true }));
+            if res["success"] == true && res["async"] == true {
+                if let Some(job_id) = res["job_id"].as_str() {
+                    if !json_mode && !quiet {
+                        println!("==> Starting UniMount macOS setup (job: {})...", job_id);
+                    }
+                    let mut cursor: usize = 0;
+                    loop {
+                        let st = call_daemon_api(
+                            "install_job_status",
+                            json!({ "job_id": job_id, "since_line": cursor }),
+                        );
+                        if st["success"] != true {
+                            return print_result(&st, json_mode, quiet);
+                        }
+                        if !json_mode && !quiet {
+                            if let Some(lines) = st["logs"].as_array() {
+                                for l in lines {
+                                    if let Some(s) = l.as_str() {
+                                        println!("{}", s);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(next) = st["next_line"].as_u64() {
+                            cursor = next as usize;
+                        }
+                        let status = st["job"]["status"].as_str().unwrap_or("failed");
+                        if !matches!(status, "queued" | "running") {
+                            if json_mode {
+                                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                            }
+                            return if status == "succeeded" { EXIT_OK } else { EXIT_ERR };
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
             print_result(&res, json_mode, quiet)
         }
         "completions" => {

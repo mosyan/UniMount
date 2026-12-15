@@ -63,7 +63,8 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
                 "engines": engines,
                 "partitions": partitions,
                 "mounted_images": mounted_images,
-                "recent_images": cfg.recent_images
+                "recent_images": cfg.recent_images,
+                "install_jobs": crate::installer_jobs::list_install_jobs()
             })
         }
         "mount" => {
@@ -197,6 +198,12 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
             }
         }
         "install_system" => {
+            if payload["async_job"].as_bool() != Some(false) {
+                let label = payload["label"]
+                    .as_str()
+                    .unwrap_or("BSD FUSE Engines & Core Tools");
+                return crate::installer_jobs::start_install_engine_job("install_system", label);
+            }
             if !is_root() {
                 return json!({
                     "success": false,
@@ -207,7 +214,7 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
             let (cmd_bin, args): (&str, Vec<&str>) = match flavor {
                 crate::BsdFlavor::OpenBsd => ("pkg_add", vec!["-I", "ntfs_3g", "exfat-fuse", "e2fsprogs", "smartmontools"]),
                 crate::BsdFlavor::NetBsd => ("pkgin", vec!["-y", "install", "fuse-ntfs-3g", "fuse-exfat", "e2fsprogs", "smartmontools"]),
-                _ => ("pkg", vec!["install", "-y", "fusefs-ntfs", "fusefs-ext2", "fusefs-exfat", "fusefs-hfsfuse", "smartmontools"]),
+                _ => ("pkg", vec!["install", "-y", "fusefs-ntfs", "fusefs-ext2", "fusefs-exfat", "fusefs-hfsfuse", "fusefs-bindfs", "smartmontools"]),
             };
             match std::process::Command::new(cmd_bin).args(&args).output() {
                 Ok(o) if o.status.success() => json!({
@@ -222,13 +229,18 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
             }
         }
         "install_engine" => {
+            let eng = payload["engine"].as_str().unwrap_or("").trim();
+            let label = payload["label"].as_str().unwrap_or(eng);
+            if payload["async_job"].as_bool() != Some(false) {
+                return crate::installer_jobs::start_install_engine_job(eng, label);
+            }
             if !is_root() {
                 return json!({
                     "success": false,
                     "message": "Root privileges required. Ensure root unimountd service is running."
                 });
             }
-            let eng = payload["engine"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            let eng = eng.to_ascii_lowercase();
             if eng == "apfs-fuse" || eng == "apfs" {
                 let build_script = r##"
 set -eu
@@ -406,6 +418,19 @@ echo "INSTALLED: /usr/local/bin/apfs-fuse and /usr/local/bin/apfsutil"
                 }),
                 Err(e) => json!({ "success": false, "message": format!("Failed running {}: {}", cmd_bin, e) }),
             }
+        }
+        "install_job_status" => {
+            let job_id = payload["job_id"].as_str().unwrap_or("");
+            let since = payload["since_line"].as_u64().unwrap_or(0) as usize;
+            crate::installer_jobs::get_install_job(job_id, since)
+        }
+        "install_jobs_list" => json!({
+            "success": true,
+            "jobs": crate::installer_jobs::list_install_jobs()
+        }),
+        "cancel_install_job" => {
+            let job_id = payload["job_id"].as_str().unwrap_or("");
+            crate::installer_jobs::cancel_install_job(job_id)
         }
         "open_finder" | "open_folder" => {
             let target = payload["path"]

@@ -1215,7 +1215,7 @@ function renderEngines(data) {
       desc: eng.winfsp ? eng.winfsp.description : 'WinFsp open-source FUSE framework for Windows without WSL2.',
       actionBtn: (eng.winfsp && eng.winfsp.installed)
         ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'Sudah Terinstall' : 'Installed'}</button>`
-        : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install WinFsp & Drivers' : 'Install WinFsp &amp; Drivers'}</button>`
+        : `<button class="btn btn-primary btn-sm" onclick="installEngine('winfsp', 'WinFsp (MS-Signed Non-WSL)')">${currentLang === 'id' ? '1-Click Install WinFsp' : '1-Click Install WinFsp'}</button>`
     },
     {
       title: '2. Apple APFS & HFS+/HFSX Engine (macOS Drives on Windows)',
@@ -1238,7 +1238,7 @@ function renderEngines(data) {
       badge: eng.ext4_engine && eng.ext4_engine.installed ? (currentLang === 'id' ? 'Siap' : 'Ready') : 'Optional',
       binary: eng.ext4_engine && eng.ext4_engine.binary ? eng.ext4_engine.binary : 'Not Installed',
       desc: eng.ext4_engine ? eng.ext4_engine.description : '',
-      actionBtn: (eng.ext4_engine && eng.ext4_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? '1-Click Install EXT4 Drivers' : '1-Click Install EXT4 Drivers'}</button>`
+      actionBtn: (eng.ext4_engine && eng.ext4_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('ext4', 'Non-WSL EXT2/3/4 Engine')">${currentLang === 'id' ? '1-Click Install EXT4 Drivers' : '1-Click Install EXT4 Drivers'}</button>`
     },
     {
       title: '4. WinBtrfs & FreeBSD UFS2 Engine',
@@ -1251,7 +1251,7 @@ function renderEngines(data) {
       desc: currentLang === 'id'
         ? 'WinBtrfs signed kernel driver untuk Btrfs R/W native di File Explorer, serta WinFsp fuse-ufs untuk FreeBSD UFS2.'
         : 'WinBtrfs signed kernel driver for native Btrfs R/W in File Explorer, plus WinFsp fuse-ufs for FreeBSD UFS2.',
-      actionBtn: (eng.btrfs_engine && eng.btrfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? '1-Click Install WinBtrfs / Optional Drivers' : '1-Click Install WinBtrfs / Optional Drivers'}</button>`
+      actionBtn: (eng.btrfs_engine && eng.btrfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('btrfs', 'WinBtrfs Signed Kernel Driver')">${currentLang === 'id' ? '1-Click Install WinBtrfs' : '1-Click Install WinBtrfs'}</button>`
     },
     {
       title: '5. OpenZFS on Windows Pool Engine (ZFS)',
@@ -1259,7 +1259,7 @@ function renderEngines(data) {
       badge: eng.zfs_engine && eng.zfs_engine.installed ? 'zpool Ready' : 'Optional',
       binary: eng.zfs_engine && eng.zfs_engine.binary ? eng.zfs_engine.binary : 'Not Installed',
       desc: eng.zfs_engine ? eng.zfs_engine.description : 'Native OpenZFS on Windows kernel driver.',
-      actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? '1-Click Install OpenZFS' : '1-Click Install OpenZFS'}</button>`
+      actionBtn: (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('zfs', 'OpenZFS on Windows')">${currentLang === 'id' ? '1-Click Install OpenZFS' : '1-Click Install OpenZFS'}</button>`
     },
     {
       title: '6. Crypto & QEMU WHPX Bridge (BitLocker / LUKS2 / VeraCrypt)',
@@ -1273,7 +1273,7 @@ function renderEngines(data) {
       desc: eng.hvf_bridge_engine ? eng.hvf_bridge_engine.description : '',
       actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed)
         ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU WHPX Terinstall' : 'QEMU WHPX Installed'}</button>`
-        : `<button class="btn btn-secondary btn-sm" onclick="runOneClickSetup(true)">${currentLang === 'id' ? 'Install Optional Drivers (QEMU/VeraCrypt)' : 'Install Optional Drivers (QEMU/VeraCrypt)'}</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('qemu', 'QEMU WHPX, VeraCrypt &amp; 7-Zip')">${currentLang === 'id' ? '1-Click Install QEMU / VeraCrypt' : '1-Click Install QEMU / VeraCrypt'}</button>`
     }
   ] : isLinuxPlatform(data) ? [
     {
@@ -1844,50 +1844,74 @@ async function saveGlobalToggles() {
 }
 
 async function runOneClickSetup(includeOptional = false) {
-  const btn = document.getElementById('btnEngineSetup');
-  const prevText = btn ? btn.textContent : '';
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = currentLang === 'id' ? 'Memasang Drivers...' : 'Installing Drivers...';
+  const title = isWindowsPlatform()
+    ? (includeOptional ? 'Windows Non-WSL Drivers & Optional Tools' : 'Windows WinFsp & Core Non-WSL Drivers')
+    : isLinuxPlatform()
+      ? 'Linux Filesystem Tools & unimountd Service'
+      : isBsdPlatform()
+        ? 'BSD FUSE Engines & Core Tools'
+        : 'macOS Drivers & Root LaunchDaemon Setup';
+  ensureInstallConsoleDom();
+  const tempId = `sync_setup_${Date.now()}`;
+  _installConsole.activeJobId = tempId;
+  _installConsole.open = true;
+  _installConsole.cursor = 0;
+  _installConsole.lines = [];
+  const logBox = document.getElementById('icLogBox');
+  if (logBox) logBox.textContent = '';
+
+  updateInstallConsoleHeader({
+    id: tempId,
+    engine: 'install_system',
+    label: title,
+    status: 'running',
+    command_preview: `Requesting 1-Click setup: ${title}...`,
+    elapsed_secs: 0,
+  });
+  appendInstallConsoleLines([
+    `[ui] Starting 1-Click System Setup: ${title}...`,
+    '[ui] You can click "Minimize (Background)" at any time to keep using UniMount while this runs.'
+  ]);
+  const ov = document.getElementById('installConsoleOverlay');
+  if (ov) ov.classList.add('open');
+
+  const payload = { include_optional: Boolean(includeOptional), async_job: true, label: title };
+  const res = await callApi('install_system', payload);
+  if (res && res.async && res.job_id) {
+    _installConsole.activeJobId = res.job_id;
+    _installConsole.cursor = 0;
+    _installConsole.lines = [];
+    if (logBox) logBox.textContent = '';
+    if (res.job) _installConsole.jobsMap[res.job_id] = res.job;
+    _installConsole.dismissedFinished.delete(res.job_id);
+    await pollInstallJobOnce();
+    const latest = _installConsole.jobsMap[res.job_id];
+    if (latest && (latest.status === 'running' || latest.status === 'queued')) {
+      startInstallJobPoller();
+    }
+    return;
   }
-  showToast(
-    isWindowsPlatform()
-      ? 'Opening Windows Administrator (UAC) prompt to install WinFsp & Non-WSL drivers...'
-      : isLinuxPlatform()
-        ? 'Opening Polkit (pkexec) Administrator prompt to install Linux filesystem tools & enable unimountd...'
-        : 'Opening macOS Administrator prompt to install drivers & Root Daemon...',
-    10000
-  );
-  const res = await callApi('install_system', (isWindowsPlatform() || isLinuxPlatform()) ? { include_optional: Boolean(includeOptional) } : {});
-  if (btn) {
-    btn.disabled = false;
-    btn.textContent = prevText;
-  }
-  if (res && res.success) {
-    showToast(res.message || 'Drivers installed!', 6000);
-  } else {
-    openModal(
-      currentLang === 'id' ? 'Status Instalasi Driver' : 'Driver Installation Status',
-      'INFO',
-      'warn',
-      `<p>${escapeHtml((res && res.message) || 'Instalasi dibatalkan atau membutuhkan koneksi internet / hak Administrator.')}</p>`
-    );
-  }
+
+  const ok = Boolean(res && res.success);
+  const detail = (res && (res.output || res.message)) || 'Setup completed.';
+  appendInstallConsoleLines(String(detail).split(/\r?\n/));
+  updateInstallConsoleHeader({
+    id: tempId,
+    engine: 'install_system',
+    label: title,
+    status: ok ? 'succeeded' : 'failed',
+    command_preview: '1-Click System Setup',
+    elapsed_secs: 0,
+  });
   await refreshStatus(true);
 }
 
 async function compileFuse2fs() {
-  showToast('Preparing fuse2fs (e2fsprogs) compilation for EXT4 Read-Write...', 8000);
-  const res = await callApi('compile_fuse2fs');
-  openModal('fuse2fs Build Output', res.success ? 'SUCCESS' : 'INFO', res.success ? 'ok' : 'warn', `<div class="modal-pre">${escapeHtml(res.message || 'Done.')}</div>`);
-  await refreshStatus();
+  return installEngine('fuse2fs', 'Compile fuse2fs (EXT4 Read-Write)');
 }
 
 async function installOpenZFS() {
-  showToast('Installing OpenZFS on OS X...', 8000);
-  const res = await callApi('install_openzfs');
-  openModal('OpenZFS Installation', res.success ? 'SUCCESS' : 'INFO', res.success ? 'ok' : 'warn', `<div class="modal-pre">${escapeHtml(res.message || 'Done.')}</div>`);
-  await refreshStatus();
+  return installEngine('zfs', 'OpenZFS on macOS');
 }
 
 // ============================================================================
@@ -2242,7 +2266,13 @@ function initTheme() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeModal();
+  if (e.key === 'Escape') {
+    if (_installConsole.open) {
+      minimizeInstallConsole();
+    } else {
+      closeModal();
+    }
+  }
 });
 
 window.addEventListener('DOMContentLoaded', async () => {

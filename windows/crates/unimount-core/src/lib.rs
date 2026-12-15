@@ -19,6 +19,7 @@ pub mod dispatcher;
 pub mod doctor;
 pub mod engines;
 pub mod images;
+pub mod installer_jobs;
 pub mod logging;
 pub mod magic;
 pub mod models;

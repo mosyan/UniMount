@@ -303,6 +303,7 @@ fn run_streaming_step(
 enum InstallPlan {
     Script {
         script_path: String,
+        script_args: Vec<String>,
         display_cmd: String,
         success_msg: String,
     },
@@ -315,6 +316,39 @@ enum InstallPlan {
 }
 
 fn resolve_install_plan(engine: &str) -> Result<InstallPlan, Value> {
+    if matches!(engine, "install_system" | "install_system_optional") {
+        let include_optional = engine == "install_system_optional";
+        let candidates = [
+            "/usr/share/unimount/install-deps.sh",
+            "/usr/local/share/unimount/install-deps.sh",
+        ];
+        let Some(script) = candidates
+            .iter()
+            .find(|p| is_trusted_root_script(Path::new(p)))
+        else {
+            return Err(json!({
+                "success": false,
+                "message": "Trusted root-owned setup script not found at /usr/share/unimount/install-deps.sh. Install via your distro package manager or `sudo unimount setup`."
+            }));
+        };
+        let script_args = if include_optional {
+            vec!["--optional".to_string()]
+        } else {
+            Vec::new()
+        };
+        return Ok(InstallPlan::Script {
+            script_path: (*script).to_string(),
+            script_args,
+            display_cmd: format!(
+                "bash {}{}",
+                script,
+                if include_optional { " --optional" } else { "" }
+            ),
+            success_msg: "SUKSES: Linux filesystem tools & unimountd service configured!"
+                .to_string(),
+        });
+    }
+
     let script_spec = match engine {
         "freebsd_bridge" => Some((
             "build-freebsd-bridge.sh",
@@ -350,6 +384,7 @@ fn resolve_install_plan(engine: &str) -> Result<InstallPlan, Value> {
         };
         return Ok(InstallPlan::Script {
             script_path: script.clone(),
+            script_args: Vec::new(),
             display_cmd: format!("bash {}", script),
             success_msg: success_msg.to_string(),
         });
@@ -527,16 +562,21 @@ pub fn start_install_engine_job(engine: &str, label: &str) -> Value {
         let outcome: Result<String, (Option<i32>, String)> = match plan {
             InstallPlan::Script {
                 script_path,
+                script_args,
                 success_msg,
                 ..
             } => {
                 append_job_line(&bg_id, format!("[exec] Running trusted builder script: {}", script_path));
                 let (prog, args) = if is_root() {
-                    ("bash".to_string(), vec![script_path.clone()])
+                    let mut a = vec![script_path.clone()];
+                    a.extend(script_args.iter().cloned());
+                    ("bash".to_string(), a)
                 } else {
+                    let mut a = vec!["bash".to_string(), script_path.clone()];
+                    a.extend(script_args.iter().cloned());
                     (
                         find_binary("pkexec").unwrap_or_else(|| "pkexec".to_string()),
-                        vec!["bash".to_string(), script_path.clone()],
+                        a,
                     )
                 };
                 match run_streaming_step(&bg_id, &cancel_flag, &prog, &args, &envs_apt) {

@@ -601,7 +601,18 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 json!({ "success": false, "message": "xdg-open not found." })
             }
         }
-        "install_system" | "install_drivers" => handle_install_system(payload),
+        "install_system" | "install_drivers" => {
+            if payload["async_job"].as_bool() == Some(true) {
+                let opt = payload["include_optional"].as_bool().unwrap_or(false);
+                let eng = if opt { "install_system_optional" } else { "install_system" };
+                let label = payload["label"]
+                    .as_str()
+                    .unwrap_or("Linux Filesystem Tools & unimountd Service");
+                crate::installer_jobs::start_install_engine_job(eng, label)
+            } else {
+                handle_install_system(payload)
+            }
+        }
         "install_engine" => {
             if payload["async_job"].as_bool().unwrap_or(true) {
                 let engine = payload["engine"].as_str().unwrap_or("");

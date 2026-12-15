@@ -165,7 +165,18 @@ fn handle_http_request(mut req: Request, api_token: &str) {
         let action = payload["action"].as_str().unwrap_or("status");
 
         if *req.method() == Method::Get
-            && !matches!(action, "status" | "health" | "lsof" | "locks" | "logs" | "doctor" | "inspect_image")
+            && !matches!(
+                action,
+                "status"
+                    | "health"
+                    | "lsof"
+                    | "locks"
+                    | "logs"
+                    | "doctor"
+                    | "inspect_image"
+                    | "install_job_status"
+                    | "install_jobs_list"
+            )
         {
             send_json(
                 req,

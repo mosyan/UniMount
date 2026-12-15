@@ -97,6 +97,7 @@ fn print_usage() {
            zfs <datasets|bectl>           OpenZFS datasets & Boot Environments (bectl)\n\
            jails                          List running FreeBSD Jails (jls)\n\
            tarfs <archive> <mp>           Kernel tarfs(5) archive mount (FreeBSD 14+)\n\
+           install-engine <name>          1-Click install/build BSD engine with live streaming logs\n\
            logs [limit]                   Show recent daemon logs\n\
            web                            Mint authenticated URL for Embedded Web Control Center\n\
            tui                            Launch interactive 4-tab terminal UI\n\
@@ -426,6 +427,64 @@ fn main() -> ExitCode {
                 "tarfs_mount",
                 json!({ "path": args[1], "mount_point": args[2] }),
             );
+            output_result(&res, json_mode);
+            ExitCode::from(exit_code_for_result(&res))
+        }
+        "install-engine" => {
+            if args.len() < 2 {
+                eprintln!("Usage: unimount install-engine <apfs-fuse|ntfs-3g|exfat|fuse-ext2|bindfs|hfsfuse|forensics|qemu|install_system>");
+                return ExitCode::from(EXIT_INVALID_ARGS);
+            }
+            let eng = &args[1];
+            let res = call_daemon_or_local(
+                "install_engine",
+                json!({ "engine": eng, "label": eng, "async_job": true }),
+            );
+            if res["success"] != true {
+                output_result(&res, json_mode);
+                return ExitCode::from(exit_code_for_result(&res));
+            }
+            if res["async"] == true {
+                if let Some(job_id) = res["job_id"].as_str() {
+                    if !json_mode {
+                        println!(
+                            "==> Starting 1-Click BSD install '{}' (job: {})...",
+                            eng, job_id
+                        );
+                    }
+                    let mut cursor: usize = 0;
+                    loop {
+                        let st = call_daemon_or_local(
+                            "install_job_status",
+                            json!({ "job_id": job_id, "since_line": cursor }),
+                        );
+                        if st["success"] != true {
+                            output_result(&st, json_mode);
+                            return ExitCode::from(EXIT_ERROR);
+                        }
+                        if let Some(lines) = st["logs"].as_array() {
+                            if !json_mode {
+                                for l in lines {
+                                    if let Some(s) = l.as_str() {
+                                        println!("{}", s);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(next) = st["next_line"].as_u64() {
+                            cursor = next as usize;
+                        }
+                        let status = st["job"]["status"].as_str().unwrap_or("failed");
+                        if !matches!(status, "queued" | "running") {
+                            if json_mode {
+                                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                            }
+                            return ExitCode::from(if status == "succeeded" { EXIT_OK } else { EXIT_ERROR });
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
             output_result(&res, json_mode);
             ExitCode::from(exit_code_for_result(&res))
         }

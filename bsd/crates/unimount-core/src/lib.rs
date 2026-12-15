@@ -15,6 +15,7 @@ pub mod forensics;
 pub mod geom_kernel;
 pub mod hardware_bsd;
 pub mod images;
+pub mod installer_jobs;
 pub mod locks;
 pub mod logging;
 pub mod magic;

@@ -59,6 +59,8 @@ pub fn is_read_only_action(action: &str) -> bool {
             | "fsevents_mutations"
             | "ddrescue_jobs"
             | "biometric_status"
+            | "install_job_status"
+            | "install_jobs_list"
     )
 }
 
@@ -94,7 +96,8 @@ pub fn build_status_snapshot(force_refresh: bool) -> Value {
         "recent_images": cfg.recent_images,
         "recent_logs": recent_logs,
         "fsevents_mutations": mutations,
-        "clone_jobs": clone_jobs
+        "clone_jobs": clone_jobs,
+        "install_jobs": crate::installer_jobs::list_install_jobs()
     })
 }
 
@@ -505,9 +508,53 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             }
         }
         "install_system" | "compile_fuse2fs" | "install_openzfs" => {
-            run_trusted_setup_script(act)
+            if payload.get("async_job").and_then(|v| v.as_bool()) != Some(false) {
+                let default_label = match act {
+                    "install_system" => "macOS Drivers & Root Daemon Setup",
+                    "compile_fuse2fs" => "Compile fuse2fs (EXT4 Read-Write)",
+                    "install_openzfs" => "OpenZFS on macOS",
+                    _ => act,
+                };
+                let label = payload
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(default_label);
+                crate::installer_jobs::start_install_engine_job(act, label)
+            } else {
+                run_trusted_setup_script(act)
+            }
         }
-        "install_engine" => handle_install_engine(payload),
+        "install_engine" => {
+            if payload.get("async_job").and_then(|v| v.as_bool()) != Some(false) {
+                let engine = payload
+                    .get("engine")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let label = payload
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(engine);
+                crate::installer_jobs::start_install_engine_job(engine, label)
+            } else {
+                handle_install_engine(payload)
+            }
+        }
+        "install_job_status" => {
+            let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+            let since = payload
+                .get("since_line")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            crate::installer_jobs::get_install_job(job_id, since)
+        }
+        "install_jobs_list" => json!({
+            "success": true,
+            "jobs": crate::installer_jobs::list_install_jobs()
+        }),
+        "cancel_install_job" => {
+            let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+            crate::installer_jobs::cancel_install_job(job_id)
+        }
         _ => json!({
             "success": false,
             "message": format!("Unknown action '{}'.", act)

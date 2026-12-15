@@ -57,7 +57,8 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 "image_engines": detect_image_engines(),
                 "mounted_images": load_mounted_images(),
                 "recent_images": cfg.recent_images,
-                "recent_logs": read_recent_logs(80)
+                "recent_logs": read_recent_logs(80),
+                "install_jobs": crate::installer_jobs::list_install_jobs()
             })
         }
 
@@ -407,12 +408,57 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             json!({ "success": true, "message": format!("Membuka {} di File Explorer.", mp) })
         }
 
-        "install_system" | "install_drivers" => {
-            let script = project_root().join("scripts").join("install-drivers.ps1");
+        "install_engine" => {
+            let eng = payload.get("engine").and_then(|v| v.as_str()).unwrap_or("");
+            let label = payload.get("label").and_then(|v| v.as_str()).unwrap_or(eng);
             let include_opt = payload
                 .get("include_optional")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            crate::installer_jobs::start_install_engine_job(eng, label, include_opt)
+        }
+
+        "install_job_status" => {
+            let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+            let since = payload
+                .get("since_line")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            crate::installer_jobs::get_install_job(job_id, since)
+        }
+
+        "install_jobs_list" => json!({
+            "success": true,
+            "jobs": crate::installer_jobs::list_install_jobs()
+        }),
+
+        "cancel_install_job" => {
+            let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+            crate::installer_jobs::cancel_install_job(job_id)
+        }
+
+        "install_system" | "install_drivers" => {
+            let include_opt = payload
+                .get("include_optional")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if payload.get("async_job").and_then(|v| v.as_bool()) != Some(false) {
+                let default_label = if include_opt {
+                    "Non-WSL Drivers + Optional Tools (WinFsp/QEMU/VeraCrypt)"
+                } else {
+                    "WinFsp & Non-WSL Core Drivers Setup"
+                };
+                let label = payload
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(default_label);
+                return crate::installer_jobs::start_install_engine_job(
+                    "install_system",
+                    label,
+                    include_opt,
+                );
+            }
+            let script = project_root().join("scripts").join("install-drivers.ps1");
             if script.exists() {
                 let mut ps_args = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", script.display());
                 if include_opt {

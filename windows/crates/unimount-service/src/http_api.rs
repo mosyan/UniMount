@@ -212,7 +212,7 @@ fn process_request(mut req: tiny_http::Request, api_token: &str) {
 
         let is_read_only = matches!(
             action.as_str(),
-            "status" | "health" | "lsof" | "locks" | "logs"
+            "status" | "health" | "lsof" | "locks" | "logs" | "install_job_status" | "install_jobs_list"
         );
         if method == Method::Get && !is_read_only {
             send_json(
