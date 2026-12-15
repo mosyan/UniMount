@@ -17,9 +17,12 @@ use crate::engines::find_binary;
 use crate::keyring::resolve_desktop_dbus_env;
 use crate::linux_disk::list_partitions;
 use crate::security::{is_root, resolve_desktop_user, sanitize_mount_option_value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+
+pub const UDEV_ICONS_RULES_PATH: &str = "/run/udev/rules.d/99-unimount-icons.rules";
 
 const GTK_BOOKMARK_TAGS: &[&str] = &[
     "[RW] ",
@@ -39,6 +42,8 @@ pub struct DesktopMountEntry {
     pub is_cow: bool,
     pub is_image: bool,
     pub custom_icon: String,
+    pub bsd_name: String,
+    pub fs_uuid: String,
 }
 
 /// Percent-encode a local path into a `file://` URI suitable for GTK3 bookmarks & XBEL XML.
@@ -307,16 +312,121 @@ fn apply_gvfs_metadata(entry: &DesktopMountEntry) {
     ]);
 }
 
-/// Synchronize GVFS metadata, GTK3 Places (`~/.config/gtk-3.0/bookmarks`), AND KDE Dolphin
-/// Places (`~/.local/share/user-places.xbel`) for ALL currently mounted non-host-OS partitions
-/// (whether mounted by UniMount or `/etc/fstab`) AND all currently mounted Disk Images.
-/// Writes ZERO bytes to any mounted disk partition!
-pub fn sync_all_desktop_presentations() {
-    let (uid, gid, _user, home) = resolve_desktop_user();
-    if uid < 1000 || home.as_os_str().is_empty() || !home.is_dir() {
+fn is_safe_udev_val(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.len() <= 128
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// Pure renderer for `/run/udev/rules.d/99-unimount-icons.rules`.
+/// Sets `UDISKS_ICON_NAME` & `UDISKS_SYMBOLIC_ICON_NAME` so KDE Solid / Dolphin (`Computer` /
+/// `Devices`), GNOME Nautilus, XFCE Thunar, Cinnamon Nemo, and PCManFM display custom UniMount
+/// RW/RO/CoW drive icons with **ZERO bytes written to the mounted partition** (works on Read-Only
+/// FreeBSD UFS2, Read-Only macOS APFS, and Sibling OS Root Windows 11).
+pub fn render_udisks_icon_rules(entries: &[DesktopMountEntry]) -> String {
+    let mut lines = vec![
+        "# Managed dynamically by UniMount (unimountd) — volatile in /run/udev/rules.d/".to_string(),
+        "# Exposes custom UniMount RW/RO/CoW icons to UDisks2, KDE Solid/Dolphin, Thunar, Nemo & Nautilus."
+            .to_string(),
+        String::new(),
+    ];
+    for entry in entries {
+        let (_, icon_name, _, _, _, _) = resolve_entry_visuals(entry);
+        let safe_icon = sanitize_mount_option_value(&icon_name);
+        if safe_icon.is_empty() {
+            continue;
+        }
+        if is_safe_udev_val(&entry.bsd_name) {
+            lines.push(format!(
+                "SUBSYSTEM==\"block\", KERNEL==\"{}\", ENV{{UDISKS_ICON_NAME}}=\"{}\", ENV{{UDISKS_SYMBOLIC_ICON_NAME}}=\"{}\"",
+                entry.bsd_name.trim(),
+                safe_icon,
+                safe_icon
+            ));
+        } else if is_safe_udev_val(&entry.fs_uuid) {
+            lines.push(format!(
+                "SUBSYSTEM==\"block\", ENV{{ID_FS_UUID}}==\"{}\", ENV{{UDISKS_ICON_NAME}}=\"{}\", ENV{{UDISKS_SYMBOLIC_ICON_NAME}}=\"{}\"",
+                entry.fs_uuid.trim(),
+                safe_icon,
+                safe_icon
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// Atomically sync `/run/udev/rules.d/99-unimount-icons.rules` and trigger udev `change` ONLY when
+/// the rendered rules actually changed (prevents Netlink hotplug feedback loops!).
+pub fn sync_udisks_icon_hints(entries: &[DesktopMountEntry]) {
+    if !is_root() {
+        return;
+    }
+    let path = Path::new(UDEV_ICONS_RULES_PATH);
+    let has_block_entries = entries
+        .iter()
+        .any(|e| is_safe_udev_val(&e.bsd_name) || is_safe_udev_val(&e.fs_uuid));
+    if !has_block_entries {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Some(udevadm) = find_binary("udevadm") {
+                let _ = Command::new(&udevadm)
+                    .args(["control", "--reload-rules"])
+                    .output();
+            }
+        }
         return;
     }
 
+    let rendered = render_udisks_icon_rules(entries);
+    if fs::read_to_string(path).ok().as_deref() == Some(rendered.as_str()) {
+        return;
+    }
+    if crate::config::atomic_write_mode(path, &rendered, 0o644).is_err() {
+        return;
+    }
+    if let Some(udevadm) = find_binary("udevadm") {
+        let _ = Command::new(&udevadm)
+            .args(["control", "--reload-rules"])
+            .output();
+        let mut knames: BTreeSet<String> = BTreeSet::new();
+        for e in entries {
+            if is_safe_udev_val(&e.bsd_name) {
+                knames.insert(e.bsd_name.trim().to_string());
+            }
+        }
+        for k in knames {
+            let _ = Command::new(&udevadm)
+                .args(["trigger", "--action=change", &format!("--sysname-match={}", k)])
+                .output();
+        }
+    }
+}
+
+/// Remove volatile udev icon rules cleanly on daemon shutdown.
+pub fn clear_udisks_icon_hints() {
+    if !is_root() {
+        return;
+    }
+    let path = Path::new(UDEV_ICONS_RULES_PATH);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+        if let Some(udevadm) = find_binary("udevadm") {
+            let _ = Command::new(udevadm)
+                .args(["control", "--reload-rules"])
+                .output();
+        }
+    }
+}
+
+/// Synchronize UDisks2/Solid icon hints, GVFS metadata, GTK3 Places (`~/.config/gtk-3.0/bookmarks`),
+/// AND KDE Dolphin Places (`~/.local/share/user-places.xbel`) for ALL currently mounted non-host-OS
+/// partitions (whether mounted by UniMount or `/etc/fstab`) AND all currently mounted Disk Images.
+/// Writes ZERO bytes to any mounted disk partition!
+pub fn sync_all_desktop_presentations() {
+    let (uid, gid, _user, home) = resolve_desktop_user();
     let mut entries: Vec<DesktopMountEntry> = Vec::new();
 
     // 1. All mounted non-host-OS partitions (UniMount mounts + /etc/fstab mounts)
@@ -334,6 +444,12 @@ pub fn sync_all_desktop_presentations() {
             is_cow: false,
             is_image: false,
             custom_icon: p.rule.custom_icon.clone(),
+            bsd_name: p.bsd_name.clone(),
+            fs_uuid: if !p.volume_uuid.is_empty() {
+                p.volume_uuid.clone()
+            } else {
+                p.gpt_uuid.clone()
+            },
         });
     }
 
@@ -346,6 +462,12 @@ pub fn sync_all_desktop_presentations() {
             || img.mode.eq_ignore_ascii_case("cow-sandbox")
             || img.mode.eq_ignore_ascii_case("ram-overlay");
         let is_ro = !is_cow && img.mode.eq_ignore_ascii_case("ro");
+        let bsd_name = img
+            .dev_node
+            .as_deref()
+            .and_then(|d| d.strip_prefix("/dev/"))
+            .unwrap_or("")
+            .to_string();
         entries.push(DesktopMountEntry {
             mount_point: img.mount_point.clone(),
             label: img.file_name.clone(),
@@ -353,21 +475,31 @@ pub fn sync_all_desktop_presentations() {
             is_cow,
             is_image: true,
             custom_icon: "auto".to_string(),
+            bsd_name,
+            fs_uuid: String::new(),
         });
     }
 
-    // 3. Apply GVFS metadata (Thunar / Nemo / Nautilus / PCManFM)
+    // 3. Sync UDisks2/Solid device icons (`UDISKS_ICON_NAME`) — works for Dolphin Computer/Devices,
+    //    Thunar Devices, Nemo Devices, and Nautilus Devices with 0 bytes written to disk!
+    sync_udisks_icon_hints(&entries);
+
+    if uid < 1000 || home.as_os_str().is_empty() || !home.is_dir() {
+        return;
+    }
+
+    // 4. Apply GVFS metadata (Thunar / Nemo / Nautilus / PCManFM)
     for entry in &entries {
         apply_gvfs_metadata(entry);
     }
 
-    // 4. Sync GTK3 Places bookmarks (~/.config/gtk-3.0/bookmarks)
+    // 5. Sync GTK3 Places bookmarks (~/.config/gtk-3.0/bookmarks)
     let gtk_bm_path = home.join(".config/gtk-3.0/bookmarks");
     let gtk_existing = fs::read_to_string(&gtk_bm_path).unwrap_or_default();
     let gtk_updated = sync_gtk3_bookmarks_text(&gtk_existing, &entries);
     write_user_owned_file(&gtk_bm_path, &gtk_updated, uid, gid);
 
-    // 5. Sync KDE Dolphin Places (~/.local/share/user-places.xbel)
+    // 6. Sync KDE Dolphin Places (~/.local/share/user-places.xbel)
     let kde_xbel_path = home.join(".local/share/user-places.xbel");
     let kde_existing = fs::read_to_string(&kde_xbel_path).unwrap_or_default();
     if !kde_existing.is_empty() || home.join(".local/share").is_dir() {
@@ -407,6 +539,8 @@ mod tests {
                 is_cow: false,
                 is_image: false,
                 custom_icon: "auto".to_string(),
+                bsd_name: "sda4".to_string(),
+                fs_uuid: "84C25F54C25F4A16".to_string(),
             },
             DesktopMountEntry {
                 mount_point: "/run/media/user/kali.iso".to_string(),
@@ -415,6 +549,8 @@ mod tests {
                 is_cow: false,
                 is_image: true,
                 custom_icon: "auto".to_string(),
+                bsd_name: "loop0".to_string(),
+                fs_uuid: String::new(),
             },
         ];
         let out = sync_gtk3_bookmarks_text(initial, &entries);
@@ -423,6 +559,10 @@ mod tests {
         assert!(!out.contains("StaleDisk"));
         assert!(out.contains("file:///mnt/windows ⏏ [RW] Windows 11"));
         assert!(out.contains("file:///run/media/user/kali.iso 💿 [RO] kali.iso"));
+
+        let udev = render_udisks_icon_rules(&entries);
+        assert!(udev.contains("KERNEL==\"sda4\", ENV{UDISKS_ICON_NAME}=\"unimount-disk-rw\""));
+        assert!(udev.contains("KERNEL==\"loop0\", ENV{UDISKS_ICON_NAME}=\"unimount-disk-ro\""));
     }
 
     #[test]
@@ -448,6 +588,8 @@ mod tests {
             is_cow: false,
             is_image: false,
             custom_icon: "auto".to_string(),
+            bsd_name: "sda9".to_string(),
+            fs_uuid: "6af9d491a7e9e131".to_string(),
         }];
         let out = sync_kde_places_xbel_text(sample, &entries);
         assert!(out.contains("<title>Home</title>"));

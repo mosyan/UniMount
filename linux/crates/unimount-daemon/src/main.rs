@@ -114,6 +114,7 @@ fn run_daemon() {
     power_guard::execute_shutdown_unmount_once();
     power_guard::cleanup_power_guard_children();
     unimount_core::udev_guard::clear_udev_guard();
+    unimount_core::desktop_integration::clear_udisks_icon_hints();
 
     clear_api_token();
     remove_pid_file();
