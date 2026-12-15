@@ -143,6 +143,7 @@ pub fn spawn_netlink_hotplug_listener(shutdown: Arc<AtomicBool>) {
                 }
 
                 unimount_core::prompt_state::refresh_prompt_state();
+                unimount_core::desktop_integration::sync_all_desktop_presentations();
             }
         }
 

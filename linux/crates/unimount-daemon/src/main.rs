@@ -95,10 +95,12 @@ fn run_daemon() {
                 );
             }
             unimount_core::prompt_state::refresh_prompt_state();
+            unimount_core::desktop_integration::sync_all_desktop_presentations();
         });
     } else {
         thread::spawn(|| {
             unimount_core::prompt_state::refresh_prompt_state();
+            unimount_core::desktop_integration::sync_all_desktop_presentations();
         });
     }
 

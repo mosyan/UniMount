@@ -965,6 +965,7 @@ fn register_mounted_image(item: MountedImage) -> Value {
     update_mounted_images(|items| {
         items.push(item.clone());
     });
+    crate::desktop_integration::sync_all_desktop_presentations();
     log(
         "INFO",
         &format!(
@@ -1165,6 +1166,7 @@ pub fn unmount_image_inner(target: &str, overlay_action: Option<&str>, force_shu
     update_mounted_images(|list| {
         list.retain(|x| x.id != remove_id);
     });
+    crate::desktop_integration::sync_all_desktop_presentations();
     log("INFO", &format!("[IMAGE] Unmounted {}{}", item.file_name, overlay_msg));
     json!({
         "success": true,
