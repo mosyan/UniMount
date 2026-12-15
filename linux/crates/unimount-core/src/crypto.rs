@@ -902,6 +902,7 @@ fn mount_unlocked_mapper(
         crate::mount::record_mount_sentinel(p, mount_point, if effective_ro { "ro" } else { "rw" });
     }
     invalidate_partition_cache();
+    crate::desktop_integration::sync_all_desktop_presentations();
     let msg = if ro_fallback {
         format!(
             "SUKSES: Unlocked via {} and mounted SAFE READ-ONLY at {}. Reason: {}",

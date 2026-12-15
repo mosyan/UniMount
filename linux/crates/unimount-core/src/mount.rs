@@ -441,8 +441,10 @@ fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti
         }
     }
     let icon = rule.custom_icon.trim();
-    if !icon.is_empty() && icon != "auto" {
-        let icon_name = match icon {
+    let icon_name = if icon.is_empty() || icon == "auto" {
+        "unimount-disk-rw"
+    } else {
+        match icon {
             "windows" => "drive-harddisk-windows",
             "linux" => "drive-harddisk-linux",
             "macos" | "apple" => "drive-harddisk-mac",
@@ -450,13 +452,13 @@ fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti
             "usb" => "drive-removable-media-usb",
             "ssd" => "drive-harddisk-solidstate",
             other => other,
-        };
-        let safe_icon = sanitize_mount_option_value(icon_name);
-        if !safe_icon.is_empty() {
-            let dot_dir = Path::new(mount_point).join(".directory");
-            if !dot_dir.exists() {
-                let _ = fs::write(&dot_dir, format!("[Desktop Entry]\nIcon={}\n", safe_icon));
-            }
+        }
+    };
+    let safe_icon = sanitize_mount_option_value(icon_name);
+    if !safe_icon.is_empty() {
+        let dot_dir = Path::new(mount_point).join(".directory");
+        if !dot_dir.exists() {
+            let _ = fs::write(&dot_dir, format!("[Desktop Entry]\nIcon={}\n", safe_icon));
         }
     }
 }
