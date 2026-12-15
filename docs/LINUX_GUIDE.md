@@ -128,6 +128,20 @@ UniMount Linux Native includes **27 Linux-exclusive capabilities** tailored for 
   ```
   Watches `udevadm monitor` for USB/external partitions and fires interactive `notify-send` action buttons (`Mount R/W`, `Mount R/O`, `Write-Block`).
 
+### 7. Cross-OS Multi-Boot Safety Hardening, 1-Click Engines & Kernel-Grade Parity (Phase L)
+- **OpenZFS Isolated `altroot` + `-N` + `cachefile=none` & `zpool checkpoint`:** Foreign FreeBSD/Linux ZFS pools (`zroot`/`rpool`) are ALWAYS imported strictly under `/run/unimount/zfs/<pool>` with `-N -o cachefile=none`, preventing mount collisions with live Host OS `/` and `/etc/zfs/zpool.cache`, alongside 1-click `zpool checkpoint` (`create` / `discard` / `rewind`) and degraded rescue (`-f -F -X -m -o readonly=on`).
+- **Fail-Closed NTFS Fast Startup, HFS+ Journal & Unlocked Crypto Guards:** Even on kernel `ntfs3`-only hosts without `ntfs-3g.probe`, pure-Rust `$Volume` MFT & `hiberfil.sys` scanning fails closed to Safe-RO; HFS+ volume header journal/unmounted bits are inspected pre-mount; and unlocked BitLocker/LUKS2/VeraCrypt mappers pass through the exact same NTFS/HFS+/UFS2/swsusp/`norecovery` safety guards as unencrypted partitions.
+- **Dynamic Host `udev`/`udisks2` Auto-Mount Guard & In-Daemon Netlink Hotplug:** Volatile `/run/udev/rules.d/99-unimount-guard.rules` + native `NETLINK_KOBJECT_UEVENT` socket (250 ms USB4/TB4 debouncer) prevents GNOME/KDE/XFCE `udisks2` from racing UniMount or replaying journals on newly attached disks in Forensic Write-Blocker Mode.
+- **Universal 7-Package-Manager 1-Click Engines + MIT Source Builders:** `unimount install-engine <name>` (and Engines tab cards) supports `apt-get`, `dnf`, `yum`, `pacman`, `zypper`, `apk`, and `xbps-install` across `ntfs`, `hfs`, `bindfs`, `zfs`, `crypto`, `qemu`, `forensics` (`ddrescue`/`smartmontools`/`ewfmount`/`affuse`), `images`, `remote`, and `linux_fs` — plus 1-Click MIT source builders (`build-apfs-fuse-linux.sh`, `build-fuse-ufs2-ng-linux.sh`, and cloud-init `NoCloud`-provisioned `build-freebsd-bridge.sh`) keeping Linux release packages 100% MIT-clean.
+- **Automatic Non-Destructive `bindfs` UID/GID Mapping Fallback:** Transparently falls back to `bindfs` over `/run/unimount/backing/<dev>` when kernel `X-mount.idmap` is unavailable (Kernel < 5.12, `util-linux < 2.39`, F2FS, etc.).
+- **Kernel-Grade Sandboxing & Multi-Boot Utilities:**
+  - `SECCOMP_MODE_STRICT` + `PR_SET_NO_NEW_PRIVS` forked magic-bytes header inspector (26+ formats including CAB, CPIO, XAR, AR/DEB, LZ4, UDF, raw APFS `NXSB`, raw HFS+, and 511B VHD footer).
+  - **Partition Table Time-Machine:** `unimount ptable <backup <disk> | ls | restore <file> <disk>>` (`sfdisk` + `sgdisk` atomic snapshots).
+  - **UEFI Multi-Boot `BootNext` Switcher:** `unimount efi [ls | next <BootXXXX>]` (one-shot `efibootmgr -n`).
+  - **Real-Time Foreign-OS Mutation Audit (`fanotify`):** `unimount mutation-audit [clear]` (500-event ring buffer tracking host PID/process writes to mounted Windows/macOS/FreeBSD partitions).
+  - **Desktop Keyring (`secret-tool`), Zero-Reboot SCSI Rescan (`unimount scsi-rescan`), Software USB Port Reset (`unimount usb-reset <dev>`), & 4Kn Loopback (`losetup --sector-size 4096`).**
+- **Native Linux Desktop Presentation:** Desktop-user D-Bus GVFS `gio set`, bundled MIT RW/RO/CoW SVG icons & emblems, GTK3 Places bookmarks auto-sync (`~/.config/gtk-3.0/bookmarks`), persistent `/run/unimount/web.session`, corrupt `config.json.bak` auto-backup, and KDE Dolphin / Cinnamon Nemo right-click disk image actions.
+
 ---
 
 ## Building From Source

@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=UniMount: Mount RAM-Overlay (CoW Sandbox)
+Comment=Mount disk image with volatile Copy-on-Write RAM Overlay via UniMount
+Exec=unimount image mount %F --ram-overlay
+Icon-Name=unimount-disk-cow
+Selection=s
+Extensions=iso;img;raw;dd;qcow2;vmdk;vdi;vhd;vhdx;squashfs;erofs;
+Quote=double

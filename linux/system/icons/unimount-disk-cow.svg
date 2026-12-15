@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0b1120"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="cowBadge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="16" width="108" height="92" rx="20" fill="url(#bg)" stroke="#334155" stroke-width="3"/>
+  <rect x="20" y="24" width="88" height="10" rx="5" fill="#334155" opacity="0.55"/>
+  <circle cx="56" cy="64" r="24" fill="none" stroke="url(#accent)" stroke-width="5"/>
+  <path d="M46 53 v13 c0 6 4.5 10 10 10 s10 -4 10 -10 v-13" fill="none" stroke="#f8fafc" stroke-width="5.5" stroke-linecap="round"/>
+  <circle cx="26" cy="92" r="4.5" fill="#38bdf8"/>
+  <rect x="56" y="80" width="66" height="32" rx="11" fill="url(#cowBadge)" stroke="#0c4a6e" stroke-width="2.5"/>
+  <text x="89" y="102" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="bold" fill="#ffffff" text-anchor="middle" letter-spacing="0.5">CoW</text>
+</svg>

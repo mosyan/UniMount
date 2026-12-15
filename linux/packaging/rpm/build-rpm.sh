@@ -104,6 +104,18 @@ install -Dm644 ${LINUX_DIR}/system/desktop/com.mosyans.UniMount.metainfo.xml %{b
 install -Dm644 ${LINUX_DIR}/system/mime/unimount-images.xml %{buildroot}/usr/share/mime/packages/unimount-images.xml
 install -Dm644 ${LINUX_DIR}/system/udev/99-unimount.rules %{buildroot}/usr/lib/udev/rules.d/99-unimount.rules
 install -Dm755 ${LINUX_DIR}/packaging/install-deps.sh %{buildroot}/usr/share/unimount/install-deps.sh
+install -Dm755 ${REPO_ROOT}/scripts/build-freebsd-bridge.sh %{buildroot}/usr/share/unimount/scripts/build-freebsd-bridge.sh
+install -Dm755 ${REPO_ROOT}/scripts/build-apfs-fuse-linux.sh %{buildroot}/usr/share/unimount/scripts/build-apfs-fuse-linux.sh
+install -Dm755 ${REPO_ROOT}/scripts/build-fuse-ufs2-ng-linux.sh %{buildroot}/usr/share/unimount/scripts/build-fuse-ufs2-ng-linux.sh
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-rw.svg %{buildroot}/usr/share/icons/hicolor/scalable/devices/unimount-disk-rw.svg
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-ro.svg %{buildroot}/usr/share/icons/hicolor/scalable/devices/unimount-disk-ro.svg
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-cow.svg %{buildroot}/usr/share/icons/hicolor/scalable/devices/unimount-disk-cow.svg
+install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-rw.svg %{buildroot}/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-rw.svg
+install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-ro.svg %{buildroot}/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-ro.svg
+install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-cow.svg %{buildroot}/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-cow.svg
+install -Dm644 ${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop %{buildroot}/usr/share/kio/servicemenus/unimount-dolphin.desktop
+install -Dm644 ${LINUX_DIR}/system/filemanager/unimount-mount-ro.nemo_action %{buildroot}/usr/share/nemo/actions/unimount-mount-ro.nemo_action
+install -Dm644 ${LINUX_DIR}/system/filemanager/unimount-mount-cow.nemo_action %{buildroot}/usr/share/nemo/actions/unimount-mount-cow.nemo_action
 install -Dm644 ${LINUX_DIR}/crates/unimount-app/icons/128x128.png %{buildroot}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png
 install -Dm644 ${LINUX_DIR}/crates/unimount-app/icons/32x32.png %{buildroot}/usr/share/icons/hicolor/32x32/apps/com.mosyans.UniMount.png
 mkdir -p %{buildroot}/usr/share/man/man1 %{buildroot}/usr/share/bash-completion/completions %{buildroot}/usr/share/zsh/site-functions %{buildroot}/usr/share/fish/vendor_completions.d
@@ -160,8 +172,20 @@ ${GUI_FILES_BLOCK}
 /usr/share/mime/packages/unimount-images.xml
 /usr/lib/udev/rules.d/99-unimount.rules
 /usr/share/unimount/install-deps.sh
+/usr/share/unimount/scripts/build-freebsd-bridge.sh
+/usr/share/unimount/scripts/build-apfs-fuse-linux.sh
+/usr/share/unimount/scripts/build-fuse-ufs2-ng-linux.sh
 /usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png
 /usr/share/icons/hicolor/32x32/apps/com.mosyans.UniMount.png
+/usr/share/icons/hicolor/scalable/devices/unimount-disk-rw.svg
+/usr/share/icons/hicolor/scalable/devices/unimount-disk-ro.svg
+/usr/share/icons/hicolor/scalable/devices/unimount-disk-cow.svg
+/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-rw.svg
+/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-ro.svg
+/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-cow.svg
+/usr/share/kio/servicemenus/unimount-dolphin.desktop
+/usr/share/nemo/actions/unimount-mount-ro.nemo_action
+/usr/share/nemo/actions/unimount-mount-cow.nemo_action
 /usr/share/man/man1/unimount.1.gz
 /usr/share/bash-completion/completions/unimount
 /usr/share/zsh/site-functions/_unimount

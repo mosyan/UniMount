@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/x-cd-image;application/x-raw-disk-image;application/x-qemu-disk;application/x-vmdk-disk;application/x-vdi-disk;application/x-vhd-disk;application/x-vhdx-disk;application/x-apple-diskimage;application/x-squashfs;application/x-e01-image;
+Actions=MountRO;MountCoW;InspectImage;
+X-KDE-Submenu=UniMount Disk Image
+X-KDE-Submenu[id]=UniMount Disk Image
+Icon=com.mosyans.UniMount
+
+[Desktop Action MountRO]
+Name=Mount Read-Only (Forensic Safe)
+Icon=unimount-disk-ro
+Exec=unimount image mount %f --ro
+
+[Desktop Action MountCoW]
+Name=Mount RAM-Overlay (CoW Sandbox)
+Icon=unimount-disk-cow
+Exec=unimount image mount %f --ram-overlay
+
+[Desktop Action InspectImage]
+Name=Inspect in UniMount Control Center
+Icon=com.mosyans.UniMount
+Exec=unimount-gui %f

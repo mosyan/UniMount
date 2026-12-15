@@ -28,6 +28,18 @@ do_install() {
 	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/mime/unimount-images.xml" 644 usr/share/mime/packages
 	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/udev/99-unimount.rules" 644 etc/udev/rules.d
 	vinstall "${UNIMOUNT_REPO_ROOT}/linux/packaging/install-deps.sh" 755 usr/share/unimount
+	for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+		vinstall "${UNIMOUNT_REPO_ROOT}/scripts/${s}" 755 usr/share/unimount/scripts
+	done
+	for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${ic}" 644 usr/share/icons/hicolor/scalable/devices
+	done
+	for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${em}" 644 usr/share/icons/hicolor/scalable/emblems
+	done
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/filemanager/unimount-dolphin.desktop" 644 usr/share/kio/servicemenus
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/filemanager/unimount-mount-ro.nemo_action" 644 usr/share/nemo/actions
+	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/filemanager/unimount-mount-cow.nemo_action" 644 usr/share/nemo/actions
 	vinstall "${UNIMOUNT_REPO_ROOT}/linux/crates/unimount-app/icons/128x128.png" 644 usr/share/icons/hicolor/128x128/apps com.mosyans.UniMount.png
 	vlicense "${UNIMOUNT_REPO_ROOT}/LICENSE"
 }

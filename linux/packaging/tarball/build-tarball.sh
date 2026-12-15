@@ -36,7 +36,7 @@ STAGE_NAME="unimount-${VERSION}-linux-${ARCH}${SUFFIX}"
 STAGE_DIR="${LINUX_DIR}/packaging/work/${STAGE_NAME}"
 
 rm -rf "${STAGE_DIR}"
-mkdir -p "${STAGE_DIR}/bin" "${STAGE_DIR}/share/unimount/system" "${STAGE_DIR}/share/icons" "${OUT_DIR}"
+mkdir -p "${STAGE_DIR}/bin" "${STAGE_DIR}/share/unimount/system" "${STAGE_DIR}/share/unimount/scripts" "${STAGE_DIR}/share/icons" "${OUT_DIR}"
 
 install -m755 "${CORE_BIN_DIR}/unimount" "${STAGE_DIR}/bin/unimount"
 install -m755 "${CORE_BIN_DIR}/unimountd" "${STAGE_DIR}/bin/unimountd"
@@ -47,6 +47,9 @@ if [[ "${CORE_ONLY}" -eq 0 ]]; then
 fi
 
 cp -r "${LINUX_DIR}/system/"* "${STAGE_DIR}/share/unimount/system/"
+for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+  [[ -f "${REPO_ROOT}/scripts/${s}" ]] && install -m755 "${REPO_ROOT}/scripts/${s}" "${STAGE_DIR}/share/unimount/scripts/${s}"
+done
 install -m644 "${LINUX_DIR}/crates/unimount-app/icons/128x128.png" "${STAGE_DIR}/share/icons/com.mosyans.UniMount.png"
 install -m755 "${LINUX_DIR}/packaging/install-unimount.sh" "${STAGE_DIR}/install.sh"
 install -m755 "${LINUX_DIR}/packaging/install-deps.sh" "${STAGE_DIR}/install-deps.sh"
