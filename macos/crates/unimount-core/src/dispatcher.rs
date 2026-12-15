@@ -61,6 +61,7 @@ pub fn is_read_only_action(action: &str) -> bool {
             | "biometric_status"
             | "install_job_status"
             | "install_jobs_list"
+            | "check_mount_prereqs"
     )
 }
 
@@ -219,6 +220,19 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                         } else {
                             clean_icon
                         };
+                        if rule.auto_mount_boot && !rule.ignored && !rule.filesystem.is_empty() {
+                            let prereq = check_macos_mount_prereqs(&rule.filesystem, &rule.mount_mode);
+                            if prereq["ready"].as_bool() != Some(true) {
+                                return json!({
+                                    "success": false,
+                                    "missing_engine": true,
+                                    "prereqs": prereq,
+                                    "message": prereq["message"].as_str().unwrap_or(
+                                        "Cannot enable Auto-Mount on Boot: required macOS engine(s) are not installed."
+                                    )
+                                });
+                            }
+                        }
                         match update_config(|cfg| {
                             cfg.partition_rules.insert(uuid.to_string(), rule);
                         }) {
@@ -237,6 +251,25 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         }
         "save_global" => {
             let gs_val = payload.get("global_settings").unwrap_or(payload);
+            if gs_val.get("auto_mount_on_boot").and_then(|v| v.as_bool()) == Some(true) {
+                let cfg = load_config();
+                let mut blocked = Vec::new();
+                for (uuid, rule) in &cfg.partition_rules {
+                    if rule.enabled && !rule.ignored && rule.auto_mount_boot && !rule.filesystem.is_empty() {
+                        let prereq = check_macos_mount_prereqs(&rule.filesystem, &rule.mount_mode);
+                        if prereq["ready"].as_bool() != Some(true) {
+                            blocked.push(format!("{}: {}", uuid, prereq["message"].as_str().unwrap_or("missing engine")));
+                        }
+                    }
+                }
+                if !blocked.is_empty() {
+                    return json!({
+                        "success": false,
+                        "missing_engine": true,
+                        "message": format!("Cannot enable Global Auto-Mount on Boot — install missing engines first: {}", blocked.join(" | "))
+                    });
+                }
+            }
             match update_config(|cfg| -> Result<(), String> {
                 let mut cur = serde_json::to_value(&cfg.global_settings).map_err(|e| e.to_string())?;
                 if let (Some(co), Some(no)) = (cur.as_object_mut(), gs_val.as_object()) {
@@ -555,6 +588,23 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
             crate::installer_jobs::cancel_install_job(job_id)
         }
+        "check_mount_prereqs" => {
+            let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("ro");
+            let fs = payload
+                .get("filesystem")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    payload
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .and_then(find_partition)
+                        .map(|p| p.filesystem)
+                })
+                .unwrap_or_default();
+            check_macos_mount_prereqs(&fs, mode)
+        }
         _ => json!({
             "success": false,
             "message": format!("Unknown action '{}'.", act)
@@ -630,6 +680,94 @@ fn run_trusted_setup_script(action: &str) -> Value {
             "SECURITY BLOCK: Trusted script '{}' not found under /Library/Application Support/UniMount/scripts or /Applications/UniMount.app.",
             script_name
         )
+    })
+}
+
+pub fn check_macos_mount_prereqs(filesystem: &str, mode: &str) -> Value {
+    let fs = filesystem.trim().to_ascii_lowercase();
+    let rw = mode.eq_ignore_ascii_case("rw");
+    let eng = detect_engines();
+    let fuse_ok = eng.pointer("/fuse_t/available").and_then(|v| v.as_bool()).unwrap_or(false)
+        || (eng.pointer("/macfuse/installed").and_then(|v| v.as_bool()).unwrap_or(false)
+            && !eng.pointer("/macfuse/needs_reboot").and_then(|v| v.as_bool()).unwrap_or(false));
+    let mut items: Vec<Value> = Vec::new();
+    let mut add = |name: &str, installed: bool, required: bool, engine_id: &str, detail: &str| {
+        items.push(json!({
+            "name": name,
+            "installed": installed,
+            "required": required,
+            "engine_id": engine_id,
+            "detail": detail,
+        }));
+    };
+
+    match fs.as_str() {
+        "apfs" | "hfs+" | "hfsx" | "hfs" | "fat32" | "vfat" | "exfat" => {
+            add("macOS Native Kernel Driver", true, true, "", "Built-in macOS filesystem");
+        }
+        "ntfs" => {
+            if rw {
+                let ntfs_ok = eng.pointer("/ntfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+                add("FUSE Layer (FUSE-T / macFUSE)", fuse_ok, true, "fuse_t", if fuse_ok { "Active" } else { "Install FUSE-T (Kext-less)" });
+                add("ntfs-3g + ntfsprogs", ntfs_ok, true, "ntfs", if ntfs_ok { "Installed" } else { "Install ntfs-3g via Homebrew" });
+            } else {
+                add("macOS Native NTFS (Read-Only)", true, true, "", "Built-in macOS R/O driver");
+            }
+        }
+        "ext4" | "ext3" | "ext2" => {
+            let ext_ok = eng.pointer("/ext4_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false)
+                && eng.pointer("/ext4_engine/fuse2fs_binary").and_then(|v| v.as_str()).is_some();
+            add("FUSE Layer (FUSE-T / macFUSE)", fuse_ok, true, "fuse_t", if fuse_ok { "Active" } else { "Install FUSE-T (Kext-less)" });
+            add("e2fsprogs + fuse2fs", ext_ok, true, "fuse2fs", if ext_ok { "Installed" } else { "Compile/Install fuse2fs" });
+        }
+        "ufs" | "ufs2" | "ffs" => {
+            let ufs_ok = eng.pointer("/ufs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+            add("FUSE Layer (FUSE-T / macFUSE)", fuse_ok, true, "fuse_t", if fuse_ok { "Active" } else { "Install FUSE-T (Kext-less)" });
+            add("fuse-ufs2-ng (CRC32C) / Micro-FreeBSD Bridge", ufs_ok, true, "fuse_ufs_ng", if ufs_ok { "Installed" } else { "Rebuild fuse-ufs2-ng or Setup Bridge" });
+        }
+        "zfs" => {
+            let zfs_ok = eng.pointer("/zfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+            add("OpenZFS on macOS (zpool/zfs)", zfs_ok, true, "zfs", if zfs_ok { "Installed" } else { "Install OpenZFS" });
+        }
+        "btrfs" | "xfs" | "f2fs" => {
+            let vm_ok = eng.pointer("/hvf_bridge_engine/qemu_binary").and_then(|v| v.as_str()).is_some()
+                || eng.pointer("/hvf_bridge_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+            add("QEMU / HVF Micro-Linux Bridge", vm_ok, true, "crypto", if vm_ok { "Ready" } else { "Install QEMU via Homebrew" });
+        }
+        "luks" | "luks2" | "bitlocker" | "veracrypt" => {
+            let crypto_ok = eng.pointer("/hvf_bridge_engine/dislocker_binary").and_then(|v| v.as_str()).is_some()
+                || eng.pointer("/hvf_bridge_engine/qemu_binary").and_then(|v| v.as_str()).is_some();
+            add("Crypto & HVF Bridge (dislocker / QEMU)", crypto_ok, true, "crypto", if crypto_ok { "Ready" } else { "Install QEMU & Dislocker" });
+        }
+        _ => {
+            add("macOS Base Mount Stack", true, true, "", "Standard macOS stack");
+        }
+    }
+
+    let missing: Vec<String> = items
+        .iter()
+        .filter(|i| i["required"] == true && i["installed"] != true)
+        .filter_map(|i| i["name"].as_str().map(|s| s.to_string()))
+        .collect();
+    let ready = missing.is_empty();
+    let message = if ready {
+        format!("All required macOS engines for {} ({}) are installed.", fs.to_uppercase(), mode.to_uppercase())
+    } else {
+        format!(
+            "Missing required macOS engine(s) for {} ({}): {}. Install them first before mounting.",
+            fs.to_uppercase(),
+            mode.to_uppercase(),
+            missing.join(", ")
+        )
+    };
+    json!({
+        "success": true,
+        "ready": ready,
+        "filesystem": fs,
+        "mode": mode.to_ascii_lowercase(),
+        "items": items,
+        "missing": missing,
+        "message": message
     })
 }
 

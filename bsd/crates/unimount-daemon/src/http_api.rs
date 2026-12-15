@@ -176,6 +176,7 @@ fn handle_http_request(mut req: Request, api_token: &str) {
                     | "inspect_image"
                     | "install_job_status"
                     | "install_jobs_list"
+                    | "check_mount_prereqs"
             )
         {
             send_json(

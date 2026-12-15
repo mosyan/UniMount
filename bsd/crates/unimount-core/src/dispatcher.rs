@@ -157,6 +157,19 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
         "save_rule" => {
             match serde_json::from_value::<PartitionRule>(payload["rule"].clone()) {
                 Ok(rule) if !rule.gpt_uuid.trim().is_empty() => {
+                    if rule.auto_mount_boot && !rule.ignored && !rule.filesystem.is_empty() {
+                        let prereq = check_bsd_mount_prereqs(&rule.filesystem, &rule.mount_mode);
+                        if prereq["ready"].as_bool() != Some(true) {
+                            return json!({
+                                "success": false,
+                                "missing_engine": true,
+                                "prereqs": prereq,
+                                "message": prereq["message"].as_str().unwrap_or(
+                                    "Cannot enable Auto-Mount on Boot: required BSD FUSE engine(s) are not installed."
+                                )
+                            });
+                        }
+                    }
                     let uuid = rule.gpt_uuid.clone();
                     match update_config(|cfg| {
                         cfg.partition_rules.insert(uuid, rule);
@@ -172,6 +185,25 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
         "save_global" => {
             match serde_json::from_value::<GlobalSettings>(payload["global_settings"].clone()) {
                 Ok(mut gs) => {
+                    if gs.auto_mount_on_boot {
+                        let cfg = load_config();
+                        let mut blocked = Vec::new();
+                        for (uuid, rule) in &cfg.partition_rules {
+                            if rule.enabled && !rule.ignored && rule.auto_mount_boot && !rule.filesystem.is_empty() {
+                                let prereq = check_bsd_mount_prereqs(&rule.filesystem, &rule.mount_mode);
+                                if prereq["ready"].as_bool() != Some(true) {
+                                    blocked.push(format!("{}: {}", uuid, prereq["message"].as_str().unwrap_or("missing engine")));
+                                }
+                            }
+                        }
+                        if !blocked.is_empty() {
+                            return json!({
+                                "success": false,
+                                "missing_engine": true,
+                                "message": format!("Cannot enable Global Auto-Mount on Boot — install missing engines first: {}", blocked.join(" | "))
+                            });
+                        }
+                    }
                     if !matches!(gs.mount_profile.as_str(), "normal" | "forensic" | "minimalist") {
                         gs.mount_profile = "normal".to_string();
                     }
@@ -184,6 +216,19 @@ pub fn dispatch_action(action: &str, payload: &Value) -> Value {
                 }
                 Err(e) => json!({ "success": false, "message": format!("Invalid global settings: {}", e) }),
             }
+        }
+        "check_mount_prereqs" => {
+            let mode = payload["mode"].as_str().unwrap_or("ro");
+            let fs = payload["filesystem"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    let t = extract_target(payload);
+                    if t.is_empty() { None } else { find_partition(t).map(|p| p.filesystem) }
+                })
+                .unwrap_or_default();
+            check_bsd_mount_prereqs(&fs, mode)
         }
         "set_mount_profile" => {
             let profile = payload["profile"].as_str().unwrap_or("normal");
@@ -600,6 +645,86 @@ echo "INSTALLED: /usr/local/bin/apfs-fuse and /usr/local/bin/apfsutil"
             "message": format!("Unsupported action '{}' on BSD daemon.", other)
         }),
     }
+}
+
+pub fn check_bsd_mount_prereqs(filesystem: &str, mode: &str) -> Value {
+    let fs = filesystem.trim().to_ascii_lowercase();
+    let rw = mode.eq_ignore_ascii_case("rw");
+    let eng = detect_engines();
+    let mut items: Vec<Value> = Vec::new();
+
+    let mut add = |name: &str, installed: bool, required: bool, engine_id: &str, detail: &str| {
+        items.push(json!({
+            "name": name,
+            "installed": installed,
+            "required": required,
+            "engine_id": engine_id,
+            "detail": detail,
+        }));
+    };
+
+    match fs.as_str() {
+        "ufs" | "ufs2" | "ffs" | "fat32" | "vfat" | "msdosfs" | "hammer" | "hammer2" => {
+            add("BSD Native Kernel Driver", true, true, "", "Built-in BSD kernel filesystem");
+        }
+        "zfs" => {
+            let zfs_ok = eng["zfs_native"].as_bool().unwrap_or(false);
+            add("OpenZFS Kernel (zfs / zpool)", zfs_ok, true, "", if zfs_ok { "Ready" } else { "OpenZFS not available" });
+        }
+        "apfs" => {
+            let apfs_ok = eng["apfs_fuse_native"].as_bool().unwrap_or(false);
+            add("apfs-fuse (Raw GEOM FUSE3)", apfs_ok, true, "apfs-fuse", if apfs_ok { "/usr/local/bin/apfs-fuse" } else { "Click 1-Click Install apfs-fuse" });
+        }
+        "ntfs" => {
+            let ntfs_ok = eng["ntfs_3g"].as_bool().unwrap_or(false);
+            add("ntfs-3g (fusefs-ntfs)", ntfs_ok, true, "ntfs-3g", if ntfs_ok { "Installed" } else { "Missing — install fusefs-ntfs" });
+        }
+        "exfat" => {
+            let exfat_ok = eng["fuse_exfat"].as_bool().unwrap_or(false);
+            add("fusefs-exfat", exfat_ok, true, "exfat", if exfat_ok { "Installed" } else { "Missing — install fusefs-exfat" });
+        }
+        "ext4" | "ext3" | "ext2" => {
+            if rw {
+                let ext_ok = eng["fuse_ext2"].as_bool().unwrap_or(false);
+                add("fuse-ext2 (fusefs-ext2)", ext_ok, true, "fuse-ext2", if ext_ok { "Installed" } else { "Required for EXT4 R/W" });
+            } else {
+                add("BSD Kernel ext2fs / fuse-ext2", true, true, "fuse-ext2", "Kernel ext2fs Ready");
+            }
+        }
+        "hfs+" | "hfsplus" | "hfsx" | "hfs" => {
+            let hfs_ok = eng["fuse_hfs"].as_bool().unwrap_or(false);
+            add("hfsfuse (fusefs-hfsfuse)", hfs_ok, true, "hfsfuse", if hfs_ok { "Installed" } else { "Missing — install fusefs-hfsfuse" });
+        }
+        _ => {
+            add("BSD Base Mount Stack", true, true, "", "Base OS");
+        }
+    }
+
+    let missing: Vec<String> = items
+        .iter()
+        .filter(|i| i["required"] == true && i["installed"] != true)
+        .filter_map(|i| i["name"].as_str().map(|s| s.to_string()))
+        .collect();
+    let ready = missing.is_empty();
+    let message = if ready {
+        format!("All required BSD engines for {} ({}) are installed.", fs.to_uppercase(), mode.to_uppercase())
+    } else {
+        format!(
+            "Missing required BSD engine(s) for {} ({}): {}. Install them first before mounting.",
+            fs.to_uppercase(),
+            mode.to_uppercase(),
+            missing.join(", ")
+        )
+    };
+    json!({
+        "success": true,
+        "ready": ready,
+        "filesystem": fs,
+        "mode": mode.to_ascii_lowercase(),
+        "items": items,
+        "missing": missing,
+        "message": message
+    })
 }
 
 #[cfg(test)]

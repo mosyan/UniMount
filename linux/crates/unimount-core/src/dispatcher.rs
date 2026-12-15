@@ -112,6 +112,7 @@ pub fn is_readonly_action(action: &str) -> bool {
             | "platform_capabilities"
             | "install_job_status"
             | "install_jobs_list"
+            | "check_mount_prereqs"
     )
 }
 
@@ -641,6 +642,22 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 .unwrap_or("");
             crate::installer_jobs::cancel_install_job(job_id)
         }
+        "check_mount_prereqs" => {
+            let mode = payload["mode"].as_str().unwrap_or("ro");
+            let fs = payload["filesystem"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    payload["id"]
+                        .as_str()
+                        .and_then(resolve_partition)
+                        .map(|p| p.filesystem)
+                })
+                .unwrap_or_default();
+            let suj = payload["ufs2_has_suj"].as_bool().unwrap_or(false);
+            check_linux_mount_prereqs(&fs, mode, suj)
+        }
         other => json!({
             "success": false,
             "message": format!("Unknown action '{}'", other)
@@ -682,6 +699,30 @@ fn handle_save_rule(payload: &Value) -> Value {
             "write_blocked": true,
             "message": "Forensic Mode active: Cannot set mount mode to R/W or disable Write-Blocker."
         });
+    }
+
+    // Engine Prerequisite Gate: refuse enabling Auto-Boot if required engines for (filesystem, mode) are missing!
+    if rule_val["auto_mount_boot"].as_bool() == Some(true)
+        && rule_val["ignored"].as_bool() != Some(true)
+    {
+        let target_fs = rule_val["filesystem"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| resolved_part.as_ref().map(|p| p.filesystem.clone()))
+            .unwrap_or_default();
+        let target_mode = rule_val["mount_mode"].as_str().unwrap_or("rw");
+        let prereq = check_linux_mount_prereqs(&target_fs, target_mode, false);
+        if prereq["ready"].as_bool() != Some(true) {
+            return json!({
+                "success": false,
+                "missing_engine": true,
+                "prereqs": prereq,
+                "message": prereq["message"].as_str().unwrap_or(
+                    "Cannot enable Auto-Mount on Boot: required filesystem engine(s) are not installed."
+                )
+            });
+        }
     }
 
     // Validate symlink_path upfront so invalid paths return an explicit error instead of being silently dropped
@@ -822,6 +863,34 @@ fn handle_save_rule(payload: &Value) -> Value {
 
 fn handle_save_global(payload: &Value) -> Value {
     let gs = &payload["global_settings"];
+    // Engine Prerequisite Gate: if enabling global Auto-Mount on Boot, verify every auto-boot partition has its engines ready
+    if gs["auto_mount_on_boot"].as_bool() == Some(true) {
+        let cfg = load_config();
+        let mut blocked = Vec::new();
+        for (uuid, rule) in &cfg.partition_rules {
+            if rule.enabled && !rule.ignored && rule.auto_mount_boot && !rule.filesystem.is_empty() {
+                let prereq = check_linux_mount_prereqs(&rule.filesystem, &rule.mount_mode, false);
+                if prereq["ready"].as_bool() != Some(true) {
+                    blocked.push(format!(
+                        "{} ({}): {}",
+                        uuid,
+                        rule.filesystem,
+                        prereq["message"].as_str().unwrap_or("missing engine")
+                    ));
+                }
+            }
+        }
+        if !blocked.is_empty() {
+            return json!({
+                "success": false,
+                "missing_engine": true,
+                "message": format!(
+                    "Cannot enable Global Auto-Mount on Boot — install missing engines first: {}",
+                    blocked.join(" | ")
+                )
+            });
+        }
+    }
     let res = update_config(|c| {
         if let Some(v) = gs["auto_mount_on_boot"].as_bool() {
             c.global_settings.auto_mount_on_boot = v;
@@ -970,6 +1039,126 @@ fn handle_install_system(payload: &Value) -> Value {
         }
         Err(e) => json!({ "success": false, "message": e.to_string() }),
     }
+}
+
+/// Mandatory Pre-Mount & Auto-Boot Engine Prerequisite Check on Linux.
+/// Returns `{ ready, filesystem, mode, items: [...], missing: [...], message }`.
+pub fn check_linux_mount_prereqs(filesystem: &str, mode: &str, ufs2_has_suj: bool) -> Value {
+    let fs = filesystem.trim().to_ascii_lowercase();
+    let rw = mode.eq_ignore_ascii_case("rw");
+    let eng = probe_engines(false);
+    let mut items: Vec<Value> = Vec::new();
+
+    let mut add = |name: &str, installed: bool, required: bool, engine_id: &str, detail: &str| {
+        items.push(json!({
+            "name": name,
+            "installed": installed,
+            "required": required,
+            "engine_id": engine_id,
+            "detail": detail,
+        }));
+    };
+
+    match fs.as_str() {
+        "ext4" | "ext3" | "ext2" | "fat32" | "vfat" | "fat16" | "fat12" | "befs" | "haiku" => {
+            add("Linux Kernel Native Driver", true, true, "", "Built-in kernel filesystem");
+        }
+        "btrfs" | "xfs" | "f2fs" => {
+            add("Linux Kernel Native Driver", true, true, "", "Built-in kernel filesystem");
+        }
+        "exfat" => {
+            let kern = eng["kernel_fs"]["installed"].as_bool().unwrap_or(true);
+            add("Linux Kernel exFAT / exfatprogs", kern, true, "ntfs", if kern { "Ready" } else { "Install exfatprogs" });
+        }
+        "ntfs" => {
+            let kern_ntfs3 = eng["ntfs_engine"]["kernel_ntfs3"].as_bool().unwrap_or(false);
+            let ntfs3g = eng["ntfs_engine"]["ntfs3g_installed"].as_bool().unwrap_or(false);
+            add(
+                "NTFS Driver (kernel ntfs3 / ntfs-3g)",
+                kern_ntfs3 || ntfs3g,
+                true,
+                "ntfs",
+                if ntfs3g { "ntfs-3g installed" } else if kern_ntfs3 { "kernel ntfs3" } else { "Missing" },
+            );
+            if rw {
+                add(
+                    "ntfs-3g / ntfs-3g.probe (Fast Startup & R/W Guard)",
+                    ntfs3g,
+                    true,
+                    "ntfs",
+                    if ntfs3g { "Installed" } else { "Required for safe NTFS R/W Fast Startup probe" },
+                );
+            }
+        }
+        "apfs" => {
+            let fuse3 = eng["fuse3"]["installed"].as_bool().unwrap_or(false);
+            let apfs_ok = eng["apfs_engine"]["apfs_fuse_installed"].as_bool().unwrap_or(false)
+                || eng["apfs_engine"]["fsapfsmount_installed"].as_bool().unwrap_or(false)
+                || eng["apfs_engine"]["installed"].as_bool().unwrap_or(false);
+            add("FUSE3 Layer (fusermount3)", fuse3, true, "install_system", if fuse3 { "Active" } else { "Missing" });
+            add("apfs-fuse / libfsapfs (Apple APFS)", apfs_ok, true, "apfs_fuse", if apfs_ok { "Installed" } else { "Not built — click 1-Click Build apfs-fuse" });
+        }
+        "hfs+" | "hfsplus" | "hfsx" | "hfs" => {
+            let hfs_ok = eng["hfs_engine"]["hfsprogs_installed"].as_bool().unwrap_or(false)
+                || eng["hfs_engine"]["installed"].as_bool().unwrap_or(false);
+            add("HFS+ Kernel & hfsprogs (Journal Guard)", hfs_ok, true, "hfs", if hfs_ok { "Ready" } else { "Install hfsprogs" });
+        }
+        "ufs" | "ufs2" | "ffs" => {
+            let tier1 = eng["ufs_engine"]["fuse_ufs_ng_capable"].as_bool().unwrap_or(false);
+            let tier2 = eng["ufs_engine"]["freebsd_bridge"]["ready"].as_bool().unwrap_or(false);
+            let ro_ok = eng["ufs_engine"]["installed"].as_bool().unwrap_or(false) || tier1 || tier2;
+            if !rw {
+                add("UFS2 Reader (Kernel UFS / fuse-ufs2-ng / Bridge)", ro_ok, true, "fuse_ufs_ng", if ro_ok { "Ready (Safe R/O)" } else { "Build fuse-ufs2-ng" });
+            } else if ufs2_has_suj {
+                add("Tier 2 Micro-FreeBSD Bridge (Native SU+J R/W)", tier2, true, "freebsd_bridge", if tier2 { "Ready" } else { "Required for FreeBSD SU+J R/W" });
+            } else {
+                add(
+                    "Hardened fuse-ufs2-ng (CRC32C) or Micro-FreeBSD Bridge",
+                    tier1 || tier2,
+                    true,
+                    "fuse_ufs_ng",
+                    if tier1 { "Tier 1 CRC32C Ready" } else if tier2 { "Tier 2 Bridge Ready" } else { "Build fuse-ufs2-ng or Setup Micro-FreeBSD Bridge" },
+                );
+            }
+        }
+        "zfs" => {
+            let zfs_ok = eng["zfs_engine"]["installed"].as_bool().unwrap_or(false);
+            add("OpenZFS (zfs / zpool)", zfs_ok, true, "zfs", if zfs_ok { "Installed" } else { "Install zfsutils-linux" });
+        }
+        "luks" | "luks2" | "bitlocker" | "veracrypt" => {
+            let crypto_ok = eng["crypto_engine"]["cryptsetup_binary"].as_str().is_some();
+            add("cryptsetup (dm-crypt LUKS2/BitLocker/VeraCrypt)", crypto_ok, true, "crypto", if crypto_ok { "Installed" } else { "Install cryptsetup" });
+        }
+        _ => {
+            add("Linux Kernel / FUSE3 Stack", true, true, "", "Standard Linux mount stack");
+        }
+    }
+
+    let missing: Vec<String> = items
+        .iter()
+        .filter(|i| i["required"] == true && i["installed"] != true)
+        .filter_map(|i| i["name"].as_str().map(|s| s.to_string()))
+        .collect();
+    let ready = missing.is_empty();
+    let message = if ready {
+        format!("All required engines for {} ({}) are installed and ready.", fs.to_uppercase(), mode.to_uppercase())
+    } else {
+        format!(
+            "Missing required engine(s) for {} ({}): {}. Install them first before mounting.",
+            fs.to_uppercase(),
+            mode.to_uppercase(),
+            missing.join(", ")
+        )
+    };
+    json!({
+        "success": true,
+        "ready": ready,
+        "filesystem": fs,
+        "mode": mode.to_ascii_lowercase(),
+        "items": items,
+        "missing": missing,
+        "message": message
+    })
 }
 
 /// Strictly allowlisted package-manager mapping for 1-Click External Engine installation on Linux

@@ -2055,3 +2055,107 @@ html[data-touch-ui="true"] .btn {
   text-overflow: ellipsis;
   margin-top: 2px;
 }
+
+/* ============================================================================
+   Pre-Mount & Auto-Boot Mandatory Engine Readiness Checklist Modal
+   ============================================================================ */
+.prereq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.prereq-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(255, 255, 255, 0.03));
+}
+
+.prereq-row.ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.prereq-row.missing {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.prereq-row-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.prereq-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.prereq-row.ok .prereq-icon {
+  color: #10b981;
+  font-weight: 700;
+}
+
+.prereq-row.missing .prereq-icon {
+  color: #ef4444;
+  font-weight: 700;
+}
+
+.prereq-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.prereq-badge.ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.prereq-badge.missing {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.prereq-row-detail {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  word-break: break-word;
+}
+
+.prereq-row-action {
+  flex-shrink: 0;
+}
+
+.prereq-warn-box {
+  margin: 8px 0 10px 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.prereq-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}

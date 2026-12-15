@@ -37,7 +37,7 @@ impl Default for UniMountConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalSettings {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_mount_on_boot: bool,
     #[serde(default = "default_true")]
     pub safe_unmount_on_shutdown: bool,
@@ -61,7 +61,7 @@ pub struct GlobalSettings {
     pub default_linux_uid: u32,
     #[serde(default = "default_uid")]
     pub default_linux_gid: u32,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_import_zfs_pools: bool,
     #[serde(default = "default_true")]
     pub enable_whpx_linux_bridge: bool,
@@ -88,7 +88,7 @@ fn default_profile() -> String {
 impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
-            auto_mount_on_boot: true,
+            auto_mount_on_boot: false,
             safe_unmount_on_shutdown: true,
             unmount_on_sleep: false,
             default_naming_mode: default_naming_mode(),
@@ -100,7 +100,7 @@ impl Default for GlobalSettings {
             warn_fast_startup: true,
             default_linux_uid: 1000,
             default_linux_gid: 1000,
-            auto_import_zfs_pools: true,
+            auto_import_zfs_pools: false,
             enable_whpx_linux_bridge: true,
             mount_profile: default_profile(),
         }
@@ -115,7 +115,7 @@ pub struct PartitionRule {
     pub filesystem: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_mount_boot: bool,
     #[serde(default = "default_rw")]
     pub mount_mode: String,
@@ -164,15 +164,11 @@ impl Default for PartitionRule {
 impl PartitionRule {
     pub fn default_for(gpt_uuid: &str, filesystem: &str) -> Self {
         let is_linux_ext = matches!(filesystem, "ext4" | "ext3" | "ext2");
-        let auto_boot = matches!(
-            filesystem,
-            "ntfs" | "ext4" | "ext3" | "ext2" | "btrfs" | "zfs" | "ufs" | "exfat" | "fat32"
-        );
         Self {
             gpt_uuid: gpt_uuid.to_string(),
             filesystem: filesystem.to_string(),
             enabled: true,
-            auto_mount_boot: auto_boot,
+            auto_mount_boot: false,
             mount_mode: "rw".to_string(),
             auto_mount_policy: None,
             naming_mode: "auto_gparted".to_string(),

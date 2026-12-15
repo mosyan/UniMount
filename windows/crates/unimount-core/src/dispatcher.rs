@@ -231,6 +231,33 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                 });
             }
 
+            if rule_obj.get("auto_mount_boot").and_then(|v| v.as_bool()) == Some(true)
+                && rule_obj.get("ignored").and_then(|v| v.as_bool()) != Some(true)
+            {
+                let target_fs = rule_obj
+                    .get("filesystem")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| part.as_ref().map(|p| p.filesystem.clone()))
+                    .unwrap_or_default();
+                let target_mode = rule_obj
+                    .get("mount_mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("rw");
+                let prereq = check_windows_mount_prereqs(&target_fs, target_mode);
+                if prereq["ready"].as_bool() != Some(true) {
+                    return json!({
+                        "success": false,
+                        "missing_engine": true,
+                        "prereqs": prereq,
+                        "message": prereq["message"].as_str().unwrap_or(
+                            "Cannot enable Auto-Mount on Boot: required Windows Non-WSL driver(s) are not installed."
+                        )
+                    });
+                }
+            }
+
             let uuid_s = uuid.to_string();
             let incoming = rule_obj.clone();
             let mut result = json!({ "success": false, "message": "Gagal menyimpan rule." });
@@ -278,6 +305,25 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
                     return json!({
                         "success": false,
                         "message": "Nilai mount_profile tidak valid (hanya 'normal', 'forensic', atau 'minimalist')."
+                    });
+                }
+            }
+            if gs_obj.get("auto_mount_on_boot").and_then(|v| v.as_bool()) == Some(true) {
+                let cfg = load_config();
+                let mut blocked = Vec::new();
+                for (uuid, rule) in &cfg.partition_rules {
+                    if rule.enabled && !rule.ignored && rule.auto_mount_boot && !rule.filesystem.is_empty() {
+                        let prereq = check_windows_mount_prereqs(&rule.filesystem, &rule.mount_mode);
+                        if prereq["ready"].as_bool() != Some(true) {
+                            blocked.push(format!("{}: {}", uuid, prereq["message"].as_str().unwrap_or("missing driver")));
+                        }
+                    }
+                }
+                if !blocked.is_empty() {
+                    return json!({
+                        "success": false,
+                        "missing_engine": true,
+                        "message": format!("Cannot enable Global Auto-Mount on Boot — install missing drivers first: {}", blocked.join(" | "))
                     });
                 }
             }
@@ -435,6 +481,24 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "cancel_install_job" => {
             let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
             crate::installer_jobs::cancel_install_job(job_id)
+        }
+
+        "check_mount_prereqs" => {
+            let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("ro");
+            let fs = payload
+                .get("filesystem")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    payload
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .and_then(|id| find_partition(id, false))
+                        .map(|p| p.filesystem)
+                })
+                .unwrap_or_default();
+            check_windows_mount_prereqs(&fs, mode)
         }
 
         "install_system" | "install_drivers" => {
@@ -619,6 +683,91 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             "message": format!("Action tidak dikenal: {}", action)
         }),
     }
+}
+
+pub fn check_windows_mount_prereqs(filesystem: &str, mode: &str) -> Value {
+    let fs = filesystem.trim().to_ascii_lowercase();
+    let eng = detect_engines(false);
+    let winfsp = eng.pointer("/winfsp/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let qemu = eng.pointer("/hvf_bridge_engine/qemu_installed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut items: Vec<Value> = Vec::new();
+    let mut add = |name: &str, installed: bool, required: bool, engine_id: &str, detail: &str| {
+        items.push(json!({
+            "name": name,
+            "installed": installed,
+            "required": required,
+            "engine_id": engine_id,
+            "detail": detail,
+        }));
+    };
+
+    match fs.as_str() {
+        "ntfs" | "exfat" | "fat32" | "fat16" | "refs" => {
+            add("Windows Native Kernel Driver", true, true, "", "Built-in Windows filesystem");
+        }
+        "ext4" | "ext3" | "ext2" => {
+            let ext_ok = eng.pointer("/ext4_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false) || qemu;
+            add("WinFsp (MS-Signed Non-WSL Layer)", winfsp, true, "winfsp", if winfsp { "Installed" } else { "Install WinFsp" });
+            add("EXT2/3/4 Engine (Ext2Fsd / WinFsp / QEMU WHPX)", ext_ok, true, "ext4", if ext_ok { "Ready" } else { "Install EXT4 Drivers" });
+        }
+        "btrfs" => {
+            let btrfs_ok = eng.pointer("/btrfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false) || qemu;
+            add("WinBtrfs Signed Kernel Driver (or QEMU WHPX)", btrfs_ok, true, "btrfs", if btrfs_ok { "Ready" } else { "Install WinBtrfs" });
+        }
+        "zfs" => {
+            let zfs_ok = eng.pointer("/zfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false);
+            add("OpenZFS on Windows", zfs_ok, true, "zfs", if zfs_ok { "Installed" } else { "Install OpenZFS" });
+        }
+        "ufs" | "ufs2" | "ffs" => {
+            let ufs_ok = eng.pointer("/ufs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false) || qemu;
+            add("WinFsp (MS-Signed Non-WSL Layer)", winfsp, true, "winfsp", if winfsp { "Installed" } else { "Install WinFsp" });
+            add("FreeBSD UFS2 Engine (fuse-ufs / QEMU WHPX)", ufs_ok, true, "qemu", if ufs_ok { "Ready" } else { "Install QEMU WHPX" });
+        }
+        "apfs" | "hfs+" | "hfsx" | "hfs" => {
+            let apple_ok = eng.pointer("/apfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false)
+                || eng.pointer("/hfs_engine/installed").and_then(|v| v.as_bool()).unwrap_or(false)
+                || qemu;
+            add("WinFsp (MS-Signed Non-WSL Layer)", winfsp, true, "winfsp", if winfsp { "Installed" } else { "Install WinFsp" });
+            add("Apple APFS/HFS+ Engine (apfs-fuse / Paragon / WHPX)", apple_ok, true, "qemu", if apple_ok { "Ready" } else { "Install QEMU WHPX" });
+        }
+        "xfs" | "f2fs" => {
+            add("WinFsp (MS-Signed Non-WSL Layer)", winfsp, true, "winfsp", if winfsp { "Installed" } else { "Install WinFsp" });
+            add("QEMU WHPX Bridge", qemu, true, "qemu", if qemu { "Installed" } else { "Install QEMU WHPX" });
+        }
+        "luks" | "luks2" | "veracrypt" => {
+            let vc = eng.pointer("/hvf_bridge_engine/veracrypt_binary").and_then(|v| v.as_str()).is_some();
+            add("Crypto & QEMU WHPX (VeraCrypt / QEMU)", qemu || vc, true, "qemu", if qemu || vc { "Ready" } else { "Install QEMU / VeraCrypt" });
+        }
+        _ => {
+            add("Windows Native / WinFsp Stack", true, true, "", "Standard Windows stack");
+        }
+    }
+
+    let missing: Vec<String> = items
+        .iter()
+        .filter(|i| i["required"] == true && i["installed"] != true)
+        .filter_map(|i| i["name"].as_str().map(|s| s.to_string()))
+        .collect();
+    let ready = missing.is_empty();
+    let message = if ready {
+        format!("All required Windows drivers for {} ({}) are installed.", fs.to_uppercase(), mode.to_uppercase())
+    } else {
+        format!(
+            "Missing required Windows driver(s) for {} ({}): {}. Install them first before mounting.",
+            fs.to_uppercase(),
+            mode.to_uppercase(),
+            missing.join(", ")
+        )
+    };
+    json!({
+        "success": true,
+        "ready": ready,
+        "filesystem": fs,
+        "mode": mode.to_ascii_lowercase(),
+        "items": items,
+        "missing": missing,
+        "message": message
+    })
 }
 
 #[cfg(windows)]

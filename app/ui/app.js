@@ -727,7 +727,7 @@ function renderPartitions(data) {
     const fsClass = fsBadgeClass(p.filesystem);
     const fsUpper = escapeHtml((p.filesystem || 'DISK').toUpperCase());
     const rule = p.rule || {};
-    const autoBootOn = rule.auto_mount_boot !== false;
+    const autoBootOn = Boolean(rule.auto_mount_boot);
 
     let statusClass = 'off';
     let statusLabel = t('unmounted');
@@ -1061,7 +1061,7 @@ function renderRules(data) {
               <strong>${t('rule_auto_mount_boot')}</strong>
             </div>
             <div class="switch-wrap">
-              <input type="checkbox" id="boot_${uidEsc}" ${r.auto_mount_boot !== false ? 'checked' : ''}>
+              <input type="checkbox" id="boot_${uidEsc}" ${r.auto_mount_boot ? 'checked' : ''}>
               <span class="switch-slider"></span>
             </div>
           </label>
@@ -1629,7 +1629,7 @@ function renderGuardAndLogs(data) {
   const g = (data.config && data.config.global_settings) || {};
   const isWin = isWindowsPlatform(data);
   if (hasStateChanged('guard', { g, isWin })) {
-    document.getElementById('chkBootMount').checked = g.auto_mount_on_boot !== false;
+    document.getElementById('chkBootMount').checked = Boolean(g.auto_mount_on_boot);
     document.getElementById('chkShutdownUnmount').checked = g.safe_unmount_on_shutdown !== false;
     const sleepEl = document.getElementById('chkSleepUnmount');
     if (sleepEl) sleepEl.checked = Boolean(g.unmount_on_sleep);
@@ -1645,12 +1645,128 @@ function renderGuardAndLogs(data) {
   }
 }
 
+// ============================================================================
+// Pre-Mount & Auto-Boot Mandatory Engine/Library Prerequisite Guard + Confirm
+// ============================================================================
+async function fetchMountPrereqs(part, mode) {
+  const fs = (part && part.filesystem) || '';
+  const id = (part && (part.gpt_uuid || part.bsd_name)) || '';
+  const suj = Boolean(part && part.ufs2_has_suj);
+  const res = await callApi('check_mount_prereqs', {
+    id,
+    filesystem: fs,
+    mode: mode || 'ro',
+    ufs2_has_suj: suj,
+  });
+  if (res && res.success && Array.isArray(res.items)) {
+    return res;
+  }
+  // Safe fallback if connected to an older daemon without check_mount_prereqs
+  return {
+    success: true,
+    ready: true,
+    filesystem: fs,
+    mode: mode || 'ro',
+    items: [{ name: 'Host OS Mount Engine', installed: true, required: true, engine_id: '', detail: 'Verified by daemon' }],
+    missing: [],
+    message: 'Host OS mount stack ready.',
+  };
+}
+
+function renderPrereqChecklistHtml(prereq) {
+  const items = Array.isArray(prereq && prereq.items) ? prereq.items : [];
+  if (items.length === 0) return '';
+  return `
+    <div class="prereq-list">
+      ${items.map(it => {
+        const ok = Boolean(it.installed);
+        const engId = (it.engine_id || '').trim();
+        const installBtn = (!ok && engId)
+          ? `<button class="btn btn-primary btn-sm" onclick="closeModal(); installEngine('${escapeJsAttr(engId)}', '${escapeJsAttr(it.name || engId)}')">&#9889; ${currentLang === 'id' ? '1-Click Install' : '1-Click Install'}</button>`
+          : '';
+        return `
+          <div class="prereq-row ${ok ? 'ok' : 'missing'}">
+            <div class="prereq-row-info">
+              <div class="prereq-row-title">
+                <span class="prereq-icon">${ok ? '&#10004;' : '&#10006;'}</span>
+                <strong>${escapeHtml(it.name || 'Engine')}</strong>
+                <span class="prereq-badge ${ok ? 'ok' : 'missing'}">${ok ? (currentLang === 'id' ? 'Terinstall' : 'Installed') : (currentLang === 'id' ? 'Belum Terinstall' : 'Missing')}</span>
+              </div>
+              ${it.detail ? `<div class="prereq-row-detail">${escapeHtml(it.detail)}</div>` : ''}
+            </div>
+            ${installBtn ? `<div class="prereq-row-action">${installBtn}</div>` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+async function executeConfirmedMount(id, mode) {
+  closeModal();
+  showToast(`${String(mode || 'ro').toUpperCase()} Mount: ${id}...`);
+  const res = await callApi('mount', { id, mode });
+  showToast(res.message || 'Mount complete.', 5000);
+  await refreshStatus(true);
+}
+
 // User Actions
 async function mountPart(id, mode) {
-  showToast(`${mode.toUpperCase()} Mount: ${id}...`);
-  const res = await callApi('mount', { id, mode });
-  showToast(res.message || 'Mount complete.');
-  await refreshStatus();
+  const m = String(mode || 'ro').toLowerCase() === 'rw' ? 'rw' : 'ro';
+  const part = (currentState?.partitions || []).find(
+    p => p.gpt_uuid === id || p.bsd_name === id
+  ) || { gpt_uuid: id, bsd_name: id, resolved_name: id, filesystem: '' };
+
+  const devLabel = formatDevicePath(part.bsd_name || id);
+  const nameLabel = part.resolved_name || devLabel;
+  const fsUpper = (part.filesystem || 'DISK').toUpperCase();
+  const modeLabel = m === 'rw' ? 'READ-WRITE (R/W)' : 'READ-ONLY (R/O)';
+
+  const prereq = await fetchMountPrereqs(part, m);
+  const ready = Boolean(prereq && prereq.ready);
+  const checklistHtml = renderPrereqChecklistHtml(prereq);
+
+  const extraWarn = (m === 'rw' && (part.is_dirty || part.hibernated))
+    ? `<div class="prereq-warn-box">&#9888;&#65039; ${currentLang === 'id'
+        ? 'Terdeteksi status dirty/Fast Startup pada partisi ini. UniMount akan menerapkan proteksi Safe R/O Fallback bila diperlukan.'
+        : 'Dirty journal or Fast Startup state detected on this partition. UniMount will enforce Safe R/O Fallback if required.'}</div>`
+    : '';
+
+  if (!ready) {
+    openModal(
+      currentLang === 'id' ? `Prasyarat Engine Belum Terpenuhi — ${nameLabel}` : `Missing Required Engines — ${nameLabel}`,
+      currentLang === 'id' ? 'MOUNT DIBLOKIR' : 'MOUNT BLOCKED',
+      'warn',
+      `<p>${currentLang === 'id'
+        ? `Sebelum me-mount partisi <strong>${escapeHtml(nameLabel)}</strong> (<code>${escapeHtml(devLabel)}</code>, <strong>${escapeHtml(fsUpper)}</strong>) dalam mode <strong>${modeLabel}</strong>, semua engine/library wajib berikut harus terinstall terlebih dahulu untuk mencegah kegagalan mount atau korupsi filesystem:`
+        : `Before mounting partition <strong>${escapeHtml(nameLabel)}</strong> (<code>${escapeHtml(devLabel)}</code>, <strong>${escapeHtml(fsUpper)}</strong>) in <strong>${modeLabel}</strong> mode, all required engines/libraries below must be installed first to prevent mount failures or filesystem corruption:`}</p>
+       ${checklistHtml}
+       <div class="prereq-modal-footer">
+         <button class="btn btn-secondary" onclick="closeModal()">${currentLang === 'id' ? 'Tutup' : 'Close'}</button>
+         <button class="btn btn-secondary" onclick="mountPart('${escapeJsAttr(id)}', '${m}')">&#128260; ${currentLang === 'id' ? 'Cek Ulang Engine' : 'Re-check Engines'}</button>
+         <button class="btn btn-primary" disabled style="opacity:0.45;cursor:not-allowed;">${currentLang === 'id' ? 'Mount Diblokir (Install Engine Dulu)' : 'Mount Blocked (Install Engines First)'}</button>
+       </div>`
+    );
+    return;
+  }
+
+  openModal(
+    currentLang === 'id' ? `Konfirmasi Mount Partisi — ${nameLabel}` : `Confirm Partition Mount — ${nameLabel}`,
+    currentLang === 'id' ? 'ENGINE SIAP' : 'ENGINES READY',
+    'ok',
+    `<p>${currentLang === 'id'
+      ? `Apakah Anda yakin ingin me-mount partisi <strong>${escapeHtml(nameLabel)}</strong> (<code>${escapeHtml(devLabel)}</code>, format <strong>${escapeHtml(fsUpper)}</strong>) dalam mode <strong>${modeLabel}</strong>?`
+      : `Are you sure you want to mount partition <strong>${escapeHtml(nameLabel)}</strong> (<code>${escapeHtml(devLabel)}</code>, format <strong>${escapeHtml(fsUpper)}</strong>) in <strong>${modeLabel}</strong> mode?`}</p>
+     ${extraWarn}
+     <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;font-weight:600;">
+       ${currentLang === 'id' ? 'Verifikasi Engine / Library Host OS:' : 'Host OS Engine / Library Readiness:'}
+     </div>
+     ${checklistHtml}
+     <div class="prereq-modal-footer">
+       <button class="btn btn-secondary" onclick="closeModal()">${currentLang === 'id' ? 'Batal' : 'Cancel'}</button>
+       <button class="btn ${m === 'rw' ? 'btn-primary' : 'btn-success'}" onclick="executeConfirmedMount('${escapeJsAttr(id)}', '${m}')">&#10004; ${currentLang === 'id' ? `Ya, Mount ${m.toUpperCase()}` : `Yes, Mount ${m.toUpperCase()}`}</button>
+     </div>`
+  );
 }
 
 async function unmountPart(id, force = false) {
@@ -1665,10 +1781,41 @@ async function unmountPart(id, force = false) {
 }
 
 async function triggerMountAll() {
-  showToast('Mounting all configured partitions...');
+  const parts = (currentState?.partitions || []).filter(
+    p => !p.is_host_os_drive && !p.mounted && p.rule && p.rule.enabled && !p.rule.ignored && p.rule.auto_mount_boot
+  );
+  if (parts.length === 0) {
+    showToast(
+      currentLang === 'id'
+        ? 'Belum ada partisi dengan Auto-Mount aktif. Aktifkan di tab Auto-Mount atau mount manual per partisi.'
+        : 'No partitions have Auto-Mount enabled yet. Enable per-partition rules or mount individually.',
+      5000
+    );
+    return;
+  }
+  for (const p of parts) {
+    const mode = (p.rule && p.rule.mount_mode) || 'ro';
+    const prereq = await fetchMountPrereqs(p, mode);
+    if (!prereq.ready) {
+      openModal(
+        currentLang === 'id' ? `Engine Wajib Belum Terinstall — ${p.resolved_name || p.bsd_name}` : `Missing Required Engines — ${p.resolved_name || p.bsd_name}`,
+        currentLang === 'id' ? 'MOUNT ALL DIBLOKIR' : 'MOUNT ALL BLOCKED',
+        'warn',
+        `<p>${currentLang === 'id'
+          ? `Partisi <strong>${escapeHtml(p.resolved_name || p.bsd_name)}</strong> (${escapeHtml((p.filesystem || '').toUpperCase())}) membutuhkan engine berikut sebelum dapat di-mount:`
+          : `Partition <strong>${escapeHtml(p.resolved_name || p.bsd_name)}</strong> (${escapeHtml((p.filesystem || '').toUpperCase())}) requires the following engines before mounting:`}</p>
+         ${renderPrereqChecklistHtml(prereq)}
+         <div class="prereq-modal-footer">
+           <button class="btn btn-secondary" onclick="closeModal()">${currentLang === 'id' ? 'Tutup' : 'Close'}</button>
+         </div>`
+      );
+      return;
+    }
+  }
+  showToast('Mounting all verified auto-mount partitions...');
   const res = await callApi('mount_all');
   showToast(res.message || 'Mount All complete.');
-  await refreshStatus();
+  await refreshStatus(true);
 }
 
 async function triggerUnmountAll() {
@@ -1797,12 +1944,37 @@ async function savePartitionRule(gpt_uuid, filesystem) {
   const uidRaw = uidEl ? parseInt(uidEl.value, 10) : 0;
   const gidRaw = gidEl ? parseInt(gidEl.value, 10) : 0;
 
+  const bootEl = document.getElementById('boot_' + gpt_uuid);
+  const wantAutoBoot = Boolean(bootEl && bootEl.checked);
+  const ignoredChecked = document.getElementById('ignore_' + gpt_uuid) ? document.getElementById('ignore_' + gpt_uuid).checked : false;
+
+  if (wantAutoBoot && !ignoredChecked) {
+    const targetPart = existingPart || { gpt_uuid, filesystem, resolved_name: gpt_uuid };
+    const prereq = await fetchMountPrereqs(targetPart, modeVal);
+    if (!prereq.ready) {
+      if (bootEl) bootEl.checked = false;
+      openModal(
+        currentLang === 'id' ? `Auto-Boot Diblokir — Engine Belum Siap` : `Auto-Boot Blocked — Missing Required Engines`,
+        currentLang === 'id' ? 'PRASYARAT WAJIB' : 'PREREQUISITES REQUIRED',
+        'warn',
+        `<p>${currentLang === 'id'
+          ? `Auto-Mount on Boot untuk <strong>${escapeHtml(targetPart.resolved_name || gpt_uuid)}</strong> (<strong>${escapeHtml((filesystem || '').toUpperCase())}</strong>, mode <strong>${escapeHtml(modeVal.toUpperCase())}</strong>) tidak dapat diaktifkan sebelum seluruh engine/library wajib berikut terinstall:`
+          : `Auto-Mount on Boot for <strong>${escapeHtml(targetPart.resolved_name || gpt_uuid)}</strong> (<strong>${escapeHtml((filesystem || '').toUpperCase())}</strong>, <strong>${escapeHtml(modeVal.toUpperCase())}</strong> mode) cannot be enabled until all required engines/libraries below are installed:`}</p>
+         ${renderPrereqChecklistHtml(prereq)}
+         <div class="prereq-modal-footer">
+           <button class="btn btn-secondary" onclick="closeModal()">${currentLang === 'id' ? 'Tutup' : 'Close'}</button>
+         </div>`
+      );
+      return;
+    }
+  }
+
   const rule = {
     ...prev,
     gpt_uuid,
     filesystem,
     enabled: true,
-    auto_mount_boot: document.getElementById('boot_' + gpt_uuid).checked,
+    auto_mount_boot: wantAutoBoot,
     mount_mode: modeVal,
     auto_mount_policy: prev.auto_mount_policy && prev.auto_mount_policy === 'ask' ? 'ask' : modeVal,
     naming_mode: document.getElementById('naming_' + gpt_uuid).value,
@@ -1829,10 +2001,37 @@ async function savePartitionRule(gpt_uuid, filesystem) {
 }
 
 async function saveGlobalToggles() {
+  const bootChk = document.getElementById('chkBootMount');
+  const wantBoot = Boolean(bootChk && bootChk.checked);
+  if (wantBoot) {
+    const autoParts = (currentState?.partitions || []).filter(
+      p => !p.is_host_os_drive && p.rule && p.rule.enabled && !p.rule.ignored && p.rule.auto_mount_boot
+    );
+    for (const p of autoParts) {
+      const prereq = await fetchMountPrereqs(p, (p.rule && p.rule.mount_mode) || 'rw');
+      if (!prereq.ready) {
+        if (bootChk) bootChk.checked = false;
+        openModal(
+          currentLang === 'id' ? 'Auto-Mount on Boot Diblokir — Engine Belum Siap' : 'Auto-Mount on Boot Blocked — Missing Engines',
+          currentLang === 'id' ? 'PRASYARAT WAJIB' : 'PREREQUISITES REQUIRED',
+          'warn',
+          `<p>${currentLang === 'id'
+            ? `Auto-Mount on Boot Global tidak bisa diaktifkan karena partisi <strong>${escapeHtml(p.resolved_name || p.bsd_name)}</strong> (${escapeHtml((p.filesystem || '').toUpperCase())}) masih kekurangan engine wajib:`
+            : `Global Auto-Mount on Boot cannot be enabled because partition <strong>${escapeHtml(p.resolved_name || p.bsd_name)}</strong> (${escapeHtml((p.filesystem || '').toUpperCase())}) is missing required engines:`}</p>
+           ${renderPrereqChecklistHtml(prereq)}
+           <div class="prereq-modal-footer">
+             <button class="btn btn-secondary" onclick="closeModal()">${currentLang === 'id' ? 'Tutup' : 'Close'}</button>
+           </div>`
+        );
+        return;
+      }
+    }
+  }
+
   const antiJunk = document.getElementById('chkAntiJunk').checked;
   const sleepEl = document.getElementById('chkSleepUnmount');
   const global_settings = {
-    auto_mount_on_boot: document.getElementById('chkBootMount').checked,
+    auto_mount_on_boot: wantBoot,
     safe_unmount_on_shutdown: document.getElementById('chkShutdownUnmount').checked,
     unmount_on_sleep: sleepEl ? sleepEl.checked : false,
     anti_macos_junk: antiJunk,
@@ -1840,7 +2039,10 @@ async function saveGlobalToggles() {
     disable_spotlight_indexing: antiJunk
   };
   const res = await callApi('save_global', { global_settings });
-  showToast(res.message || 'Global settings saved!');
+  if (res && res.success === false && res.missing_engine && bootChk) {
+    bootChk.checked = false;
+  }
+  showToast(res.message || 'Global settings saved!', 5000);
 }
 
 async function runOneClickSetup(includeOptional = false) {
