@@ -75,6 +75,40 @@ fi
 GUEST_EOF
 chmod +x "${OUT_DIR}/guest-rc.local.sh"
 
+# Generate cloud-init NoCloud seed ISO (`freebsd-bridge-seed.iso`, label `cidata`) so the
+# official FreeBSD BASIC-CLOUDINIT VM automatically installs `/etc/rc.local` and exports
+# `/dev/vtbd1` over loopback NFSv4 on every boot without manual login.
+SEED_DIR="${WORK_DIR}/cidata"
+mkdir -p "$SEED_DIR"
+cat > "${SEED_DIR}/meta-data" <<'META_EOF'
+instance-id: unimount-freebsd-bridge-01
+local-hostname: unimount-bridge
+META_EOF
+
+cat > "${SEED_DIR}/user-data" <<'USER_EOF'
+#cloud-config
+runcmd:
+  - [ sh, -c, "mkdir -p /mnt" ]
+  - [ sh, -c, "if [ -c /dev/vtbd1 ]; then fsck_ufs -p /dev/vtbd1 || true; mount -t ufs -o rw,noatime /dev/vtbd1 /mnt 2>/dev/null || mount -t ufs -o ro,noatime /dev/vtbd1 /mnt; printf 'V4: / -sec=sys -network 10.0.2.0/24\\n/mnt -maproot=root -network 10.0.2.0/24\\n' > /etc/exports; sysrc nfs_server_enable=YES nfsv4_server_enable=YES mountd_enable=YES rpcbind_enable=YES >/dev/null; service rpcbind onestart || true; service mountd onestart || true; service nfsd onestart || true; fi" ]
+USER_EOF
+
+SEED_ISO="${OUT_DIR}/freebsd-bridge-seed.iso"
+if command -v genisoimage >/dev/null 2>&1; then
+  genisoimage -output "$SEED_ISO" -volid cidata -joliet -rock "${SEED_DIR}/user-data" "${SEED_DIR}/meta-data" >/dev/null 2>&1 || true
+elif command -v mkisofs >/dev/null 2>&1; then
+  mkisofs -output "$SEED_ISO" -volid cidata -joliet -rock "${SEED_DIR}/user-data" "${SEED_DIR}/meta-data" >/dev/null 2>&1 || true
+elif command -v xorriso >/dev/null 2>&1; then
+  xorriso -as mkisofs -o "$SEED_ISO" -V cidata -J -R "${SEED_DIR}/user-data" "${SEED_DIR}/meta-data" >/dev/null 2>&1 || true
+elif command -v hdiutil >/dev/null 2>&1; then
+  hdiutil makehybrid -o "$SEED_ISO" -hfs -joliet -iso -default-volume-name cidata "$SEED_DIR" >/dev/null 2>&1 || true
+else
+  echo "[freebsd-bridge] WARN: Neither genisoimage, mkisofs, nor xorriso found — skipping seed ISO creation." >&2
+fi
+if [[ -f "$SEED_ISO" ]]; then
+  chmod 0644 "$SEED_ISO"
+  echo "[freebsd-bridge] Seed ISO ready: ${SEED_ISO}"
+fi
+
 mv "${WORK_DIR}/${IMG_NAME}" "$OUT_IMG"
 chmod 0644 "$OUT_IMG"
 echo "[freebsd-bridge] Ready: ${OUT_IMG}"

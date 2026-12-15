@@ -74,6 +74,10 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "clone_jobs": crate::forensics::list_clone_jobs(),
         "remote_mounts": crate::remote::list_remote_mounts(),
         "virtiofs_bridges": crate::virtiofs::list_virtiofs_bridges(),
+        "capabilities": crate::engines::probe_platform_capabilities(),
+        "udev_guard": crate::udev_guard::udev_guard_status(),
+        "mutation_audit_count": crate::mutation_audit::mutation_event_count(),
+        "keyring": crate::keyring::keyring_status(),
         "recent_logs": recent_logs
     })
 }
@@ -92,12 +96,19 @@ pub fn is_readonly_action(action: &str) -> bool {
             | "lvm_list"
             | "btrfs_list"
             | "zfs_datasets"
+            | "zfs_importable_pools"
             | "oci_list"
             | "raid_list"
             | "ddrescue_jobs"
             | "storage_alerts"
             | "remote_list"
             | "virtiofs_list"
+            | "udev_guard_status"
+            | "ptable_list"
+            | "efi_list"
+            | "mutation_audit_list"
+            | "keyring_status"
+            | "platform_capabilities"
     )
 }
 
@@ -189,8 +200,104 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
         "set_mount_profile" => {
             let profile = payload["profile"].as_str().unwrap_or("normal");
             let res = set_mount_profile(profile);
+            let _ = crate::udev_guard::sync_udev_guard_from_config();
             invalidate_partition_cache();
             res
+        }
+        "udev_guard_sync" => crate::udev_guard::sync_udev_guard_from_config(),
+        "udev_guard_status" => crate::udev_guard::udev_guard_status(),
+        "zfs_importable_pools" => crate::zfs::list_importable_pools(),
+        "zfs_import_altroot" => {
+            let pool = payload["pool"].as_str().unwrap_or("");
+            let ro = payload["readonly"].as_bool().unwrap_or(true);
+            let rescue = payload["degraded_rescue"].as_bool().unwrap_or(false);
+            crate::zfs::import_pool_altroot(pool, ro, rescue)
+        }
+        "zfs_export_pool" => {
+            let pool = payload["pool"].as_str().unwrap_or("");
+            crate::zfs::export_pool(pool)
+        }
+        "zfs_checkpoint" => {
+            let pool = payload["pool"].as_str().unwrap_or("");
+            let op = payload["op"]
+                .as_str()
+                .or_else(|| payload["checkpoint_action"].as_str())
+                .unwrap_or("create");
+            crate::zfs::zfs_checkpoint(pool, op)
+        }
+        "ptable_backup" => {
+            let disk = payload["disk"]
+                .as_str()
+                .or_else(|| payload["device"].as_str())
+                .unwrap_or("");
+            crate::ptable_backup::backup_partition_table(disk)
+        }
+        "ptable_list" => crate::ptable_backup::list_partition_table_backups(),
+        "ptable_restore" => {
+            let backup = payload["backup"].as_str().unwrap_or("");
+            let disk = payload["disk"]
+                .as_str()
+                .or_else(|| payload["device"].as_str())
+                .unwrap_or("");
+            crate::ptable_backup::restore_partition_table(backup, disk)
+        }
+        "efi_list" => crate::hardware_linux::efi_list_boot_entries(),
+        "efi_set_next_boot" => {
+            let boot_num = payload["boot_num"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            crate::hardware_linux::efi_set_next_boot(boot_num)
+        }
+        "scsi_rescan" => crate::hardware_linux::scsi_rescan_all(),
+        "usb_reset" => {
+            let dev = payload["device"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            crate::hardware_linux::usb_reset_device(dev)
+        }
+        "attach_loop_4kn" => {
+            let img = payload["file_path"]
+                .as_str()
+                .or_else(|| payload["path"].as_str())
+                .unwrap_or("");
+            let ro = payload["readonly"].as_bool().unwrap_or(true);
+            crate::hardware_linux::attach_loop_4kn(img, ro)
+        }
+        "mutation_audit_list" => {
+            let lim = payload["limit"].as_u64().unwrap_or(100) as usize;
+            crate::mutation_audit::list_mutation_events(lim)
+        }
+        "mutation_audit_clear" => crate::mutation_audit::clear_mutation_events(),
+        "keyring_status" => crate::keyring::keyring_status(),
+        "keyring_store" => {
+            let uuid = payload["uuid"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            let label = payload["label"].as_str().unwrap_or("");
+            let secret = payload["password"]
+                .as_str()
+                .or_else(|| payload["secret"].as_str())
+                .unwrap_or("")
+                .to_string();
+            crate::keyring::keyring_store_secret(uuid, label, secret)
+        }
+        "keyring_clear" => {
+            let uuid = payload["uuid"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            crate::keyring::keyring_clear_secret(uuid)
+        }
+        "platform_capabilities" => crate::engines::probe_platform_capabilities(),
+        "ensure_kernel_module" => {
+            let module = payload["module"].as_str().unwrap_or("");
+            match crate::engines::ensure_kernel_module(module) {
+                Ok(loaded) => json!({ "success": loaded, "module": module, "loaded": loaded }),
+                Err(e) => json!({ "success": false, "message": e }),
+            }
         }
         "set_symlink_pin" => handle_set_symlink_pin(payload),
         "benchmark_partition" => {
@@ -653,6 +760,7 @@ fn handle_save_rule(payload: &Value) -> Value {
     });
 
     invalidate_partition_cache();
+    let _ = crate::udev_guard::sync_udev_guard_from_config();
     match res {
         Ok(new_rule) => {
             if validated_symlink.is_some() {
@@ -743,6 +851,7 @@ fn handle_set_symlink_pin(payload: &Value) -> Value {
     });
 
     invalidate_partition_cache();
+    let _ = crate::udev_guard::sync_udev_guard_from_config();
     match res {
         Ok(rule) => {
             if part.mounted && !part.mount_point.is_empty() && !raw_path.is_empty() {
@@ -822,41 +931,156 @@ fn handle_install_system(payload: &Value) -> Value {
     }
 }
 
-/// Strictly allowlisted package-manager mapping for 1-Click External Engine installation on Linux.
+/// Strictly allowlisted package-manager mapping for 1-Click External Engine installation on Linux
+/// across all 7 major distro package managers (`apt-get`, `dnf`, `yum`, `pacman`, `zypper`, `apk`, `xbps-install`).
 /// Zero shell interpolation: every command and package name is statically compiled.
 pub fn resolve_linux_engine_packages(engine: &str, pm: &str) -> Option<Vec<&'static str>> {
     match (engine, pm) {
-        ("ntfs", "apt-get") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs"]),
-        ("ntfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "ntfs-3g", "exfatprogs"]),
-        ("ntfs", "dnf") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs"]),
-        ("ntfs", "zypper") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs"]),
+        // 1. Windows NTFS & exFAT / FAT
+        ("ntfs", "apt-get") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs", "dosfstools"]),
+        ("ntfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "ntfs-3g", "exfatprogs", "dosfstools"]),
+        ("ntfs", "dnf") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs", "dosfstools"]),
+        ("ntfs", "yum") => Some(vec!["install", "-y", "ntfs-3g", "exfatprogs", "dosfstools"]),
+        ("ntfs", "zypper") => Some(vec!["--non-interactive", "install", "ntfs-3g", "exfatprogs", "dosfstools"]),
+        ("ntfs", "apk") => Some(vec!["add", "--no-cache", "ntfs-3g", "exfatprogs", "dosfstools"]),
+        ("ntfs", "xbps-install") => Some(vec!["-Sy", "ntfs-3g", "exfatprogs", "dosfstools"]),
 
-        ("apfs", "apt-get") => Some(vec!["install", "-y", "hfsprogs"]),
-        ("apfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "hfsprogs"]),
-        ("apfs", "dnf") => Some(vec!["install", "-y", "hfsplus-tools"]),
-        ("apfs", "zypper") => Some(vec!["install", "-y", "hfsutils"]),
+        // 2. Apple HFS+/HFSX Tools (apfs-fuse has its own 1-Click Source Builder `apfs_fuse`)
+        ("apfs" | "hfs" | "apfs_hfs", "apt-get") => Some(vec!["install", "-y", "hfsprogs"]),
+        ("apfs" | "hfs" | "apfs_hfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "hfsprogs"]),
+        ("apfs" | "hfs" | "apfs_hfs", "dnf") => Some(vec!["install", "-y", "hfsplus-tools"]),
+        ("apfs" | "hfs" | "apfs_hfs", "yum") => Some(vec!["install", "-y", "hfsplus-tools"]),
+        ("apfs" | "hfs" | "apfs_hfs", "zypper") => Some(vec!["--non-interactive", "install", "hfsutils"]),
+        ("apfs" | "hfs" | "apfs_hfs", "apk") => Some(vec!["add", "--no-cache", "hfsprogs"]),
+        ("apfs" | "hfs" | "apfs_hfs", "xbps-install") => Some(vec!["-Sy", "hfsprogs"]),
 
+        // 3. Cross-OS UID/GID Mapper (`bindfs` fallback for Kernel < 5.12 & non-idmap FS)
+        ("bindfs", "apt-get") => Some(vec!["install", "-y", "bindfs"]),
+        ("bindfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "bindfs"]),
+        ("bindfs", "dnf") => Some(vec!["install", "-y", "bindfs"]),
+        ("bindfs", "yum") => Some(vec!["install", "-y", "bindfs"]),
+        ("bindfs", "zypper") => Some(vec!["--non-interactive", "install", "bindfs"]),
+        ("bindfs", "apk") => Some(vec!["add", "--no-cache", "bindfs"]),
+        ("bindfs", "xbps-install") => Some(vec!["-Sy", "bindfs"]),
+
+        // 4. OpenZFS
         ("zfs", "apt-get") => Some(vec!["install", "-y", "zfsutils-linux"]),
         ("zfs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "zfs-utils"]),
         ("zfs", "dnf") => Some(vec!["install", "-y", "zfs"]),
-        ("zfs", "zypper") => Some(vec!["install", "-y", "zfs"]),
+        ("zfs", "yum") => Some(vec!["install", "-y", "zfs"]),
+        ("zfs", "zypper") => Some(vec!["--non-interactive", "install", "zfs"]),
+        ("zfs", "apk") => Some(vec!["add", "--no-cache", "zfs"]),
+        ("zfs", "xbps-install") => Some(vec!["-Sy", "zfs"]),
 
+        // 5. Unified Crypto (`cryptsetup` handles LUKS2 + native BitLocker `bitlk` + VeraCrypt `tcrypt`;
+        //    `dislocker` is added only on distros where it exists in official repos — omitted on Arch AUR!)
         ("crypto", "apt-get") => Some(vec!["install", "-y", "cryptsetup", "dislocker"]),
-        ("crypto", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "cryptsetup", "dislocker"]),
+        ("crypto", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "cryptsetup"]),
         ("crypto", "dnf") => Some(vec!["install", "-y", "cryptsetup", "dislocker"]),
-        ("crypto", "zypper") => Some(vec!["install", "-y", "cryptsetup", "dislocker"]),
+        ("crypto", "yum") => Some(vec!["install", "-y", "cryptsetup"]),
+        ("crypto", "zypper") => Some(vec!["--non-interactive", "install", "cryptsetup", "dislocker"]),
+        ("crypto", "apk") => Some(vec!["add", "--no-cache", "cryptsetup"]),
+        ("crypto", "xbps-install") => Some(vec!["-Sy", "cryptsetup"]),
 
-        ("qemu", "apt-get") => Some(vec!["install", "-y", "qemu-utils", "qemu-system-x86", "gddrescue", "smartmontools"]),
-        ("qemu", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "qemu-base", "ddrescue", "smartmontools"]),
-        ("qemu", "dnf") => Some(vec!["install", "-y", "qemu-img", "qemu-system-x86-core", "ddrescue", "smartmontools"]),
-        ("qemu", "zypper") => Some(vec!["install", "-y", "qemu-tools", "qemu-x86", "ddrescue", "smartmontools"]),
+        // 6. Virtual Disks, QEMU-NBD & Micro-FreeBSD Bridge Prerequisites (includes NFS client)
+        ("qemu", "apt-get") => Some(vec!["install", "-y", "qemu-utils", "qemu-system-x86", "nfs-common", "genisoimage", "gddrescue", "smartmontools"]),
+        ("qemu", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "qemu-base", "nfs-utils", "cdrtools", "ddrescue", "smartmontools"]),
+        ("qemu", "dnf") => Some(vec!["install", "-y", "qemu-img", "qemu-system-x86-core", "nfs-utils", "genisoimage", "ddrescue", "smartmontools"]),
+        ("qemu", "yum") => Some(vec!["install", "-y", "qemu-img", "qemu-kvm", "nfs-utils", "genisoimage", "ddrescue", "smartmontools"]),
+        ("qemu", "zypper") => Some(vec!["--non-interactive", "install", "qemu-tools", "qemu-x86", "nfs-client", "mkisofs", "ddrescue", "smartmontools"]),
+        ("qemu", "apk") => Some(vec!["add", "--no-cache", "qemu-img", "qemu-system-x86_64", "nfs-utils", "xorriso", "ddrescue", "smartmontools"]),
+        ("qemu", "xbps-install") => Some(vec!["-Sy", "qemu", "nfs-utils", "xorriso", "ddrescue", "smartmontools"]),
 
-        ("forensics", "apt-get") => Some(vec!["install", "-y", "gddrescue", "smartmontools"]),
+        // 7. Forensics Suite (`ddrescue`, `smartmontools`, `ewfmount` E01, `affuse` AFF)
+        ("forensics", "apt-get") => Some(vec!["install", "-y", "gddrescue", "smartmontools", "ewf-tools", "afflib-tools"]),
         ("forensics", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "ddrescue", "smartmontools"]),
-        ("forensics", "dnf") => Some(vec!["install", "-y", "ddrescue", "smartmontools"]),
-        ("forensics", "zypper") => Some(vec!["install", "-y", "ddrescue", "smartmontools"]),
+        ("forensics", "dnf") => Some(vec!["install", "-y", "ddrescue", "smartmontools", "ewftools", "afftools"]),
+        ("forensics", "yum") => Some(vec!["install", "-y", "ddrescue", "smartmontools"]),
+        ("forensics", "zypper") => Some(vec!["--non-interactive", "install", "ddrescue", "smartmontools", "libewf-tools"]),
+        ("forensics", "apk") => Some(vec!["add", "--no-cache", "ddrescue", "smartmontools"]),
+        ("forensics", "xbps-install") => Some(vec!["-Sy", "ddrescue", "smartmontools"]),
+
+        // 8. Disk Images & Archive Mounting (`squashfuse`, `erofs`, `wimtools`, `dmg2img`, `simg2img`, `iat`, `archivemount`)
+        ("images", "apt-get") => Some(vec!["install", "-y", "squashfuse", "erofs-utils", "wimtools", "dmg2img", "android-sdk-libsparse-utils", "iat", "archivemount", "libarchive-tools", "p7zip-full"]),
+        ("images", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "squashfuse", "erofs-utils", "wimlib", "libarchive", "7zip"]),
+        ("images", "dnf") => Some(vec!["install", "-y", "squashfuse", "erofs-utils", "wimlib-utils", "dmg2img", "android-tools", "bsdtar", "p7zip"]),
+        ("images", "yum") => Some(vec!["install", "-y", "squashfuse", "bsdtar", "p7zip"]),
+        ("images", "zypper") => Some(vec!["--non-interactive", "install", "squashfuse", "erofs-utils", "wimtools", "bsdtar", "7zip"]),
+        ("images", "apk") => Some(vec!["add", "--no-cache", "squashfuse", "erofs-utils", "libarchive-tools", "7zip"]),
+        ("images", "xbps-install") => Some(vec!["-Sy", "squashfuse", "erofs-utils", "bsdtar", "7zip"]),
+
+        // 9. Remote Storage Protocols (`sshfs`, `nbd-client`, `open-iscsi`, `cifs-utils`, `nfs`)
+        ("remote", "apt-get") => Some(vec!["install", "-y", "sshfs", "nbd-client", "open-iscsi", "cifs-utils", "nfs-common"]),
+        ("remote", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "sshfs", "nbd", "open-iscsi", "cifs-utils", "nfs-utils"]),
+        ("remote", "dnf") => Some(vec!["install", "-y", "fuse-sshfs", "nbd", "iscsi-initiator-utils", "cifs-utils", "nfs-utils"]),
+        ("remote", "yum") => Some(vec!["install", "-y", "fuse-sshfs", "iscsi-initiator-utils", "cifs-utils", "nfs-utils"]),
+        ("remote", "zypper") => Some(vec!["--non-interactive", "install", "sshfs", "nbd", "open-iscsi", "cifs-utils", "nfs-client"]),
+        ("remote", "apk") => Some(vec!["add", "--no-cache", "sshfs", "nbd-client", "open-iscsi", "cifs-utils", "nfs-utils"]),
+        ("remote", "xbps-install") => Some(vec!["-Sy", "fuse-sshfs", "nbd", "open-iscsi", "cifs-utils", "nfs-utils"]),
+
+        // 10. Linux Storage & Multi-Boot Utilities (`btrfs`, `xfs`, `f2fs`, `lvm2`, `mdadm`, `efibootmgr`, `sgdisk`, `secret-tool`)
+        ("linux_fs", "apt-get") => Some(vec!["install", "-y", "btrfs-progs", "xfsprogs", "f2fs-tools", "lvm2", "mdadm", "efibootmgr", "gdisk", "libsecret-tools"]),
+        ("linux_fs", "pacman") => Some(vec!["-S", "--noconfirm", "--needed", "btrfs-progs", "xfsprogs", "f2fs-tools", "lvm2", "mdadm", "efibootmgr", "gptfdisk", "libsecret"]),
+        ("linux_fs", "dnf") => Some(vec!["install", "-y", "btrfs-progs", "xfsprogs", "f2fs-tools", "lvm2", "mdadm", "efibootmgr", "gdisk", "libsecret"]),
+        ("linux_fs", "yum") => Some(vec!["install", "-y", "btrfs-progs", "xfsprogs", "lvm2", "mdadm", "efibootmgr", "gdisk", "libsecret"]),
+        ("linux_fs", "zypper") => Some(vec!["--non-interactive", "install", "btrfsprogs", "xfsprogs", "f2fs-tools", "lvm2", "mdadm", "efibootmgr", "gptfdisk", "libsecret-tools"]),
+        ("linux_fs", "apk") => Some(vec!["add", "--no-cache", "btrfs-progs", "xfsprogs", "f2fs-tools", "lvm2", "mdadm", "efibootmgr", "gptfdisk", "libsecret"]),
+        ("linux_fs", "xbps-install") => Some(vec!["-Sy", "btrfs-progs", "xfsprogs", "f2fs-tools", "lvm2", "mdadm", "efibootmgr", "gptfdisk", "libsecret"]),
 
         _ => None,
+    }
+}
+
+fn run_trusted_builder_script(
+    script_name: &str,
+    success_msg: &str,
+    manual_hint: &str,
+) -> Value {
+    let candidates = [
+        format!("/usr/share/unimount/scripts/{}", script_name),
+        format!("/usr/local/share/unimount/scripts/{}", script_name),
+    ];
+    let Some(script) = candidates
+        .iter()
+        .find(|p| crate::security::is_trusted_root_script(Path::new(p)))
+    else {
+        return json!({
+            "success": false,
+            "message": manual_hint
+        });
+    };
+    log(
+        "INFO",
+        &format!("[INSTALLER] Running trusted 1-Click builder script {}", script),
+    );
+    let output = if is_root() {
+        Command::new(script).output()
+    } else if let Some(pkexec) = find_binary("pkexec") {
+        Command::new(pkexec).arg(script).output()
+    } else {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": format!("Polkit (`pkexec`) not found. {}", manual_hint)
+        });
+    };
+    invalidate_engine_caches();
+    match output {
+        Ok(out) if out.status.success() => json!({
+            "success": true,
+            "output": String::from_utf8_lossy(&out.stdout).trim(),
+            "message": success_msg
+        }),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            json!({
+                "success": false,
+                "output": if err.is_empty() { stdout.clone() } else { err.clone() },
+                "message": if err.is_empty() { stdout } else { err }
+            })
+        }
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
     }
 }
 
@@ -864,53 +1088,35 @@ fn handle_install_engine(payload: &Value) -> Value {
     let engine = payload["engine"].as_str().unwrap_or("").trim();
 
     if engine == "freebsd_bridge" {
-        let candidates = [
-            "/usr/share/unimount/scripts/build-freebsd-bridge.sh",
-            "/usr/local/share/unimount/scripts/build-freebsd-bridge.sh",
-        ];
-        let Some(script) = candidates
-            .iter()
-            .find(|p| crate::security::is_trusted_root_script(Path::new(p)))
-        else {
-            return json!({
-                "success": false,
-                "message": "Run `sudo ./scripts/build-freebsd-bridge.sh` from the UniMount source directory to download & prepare the official FreeBSD 15.1 Micro-FreeBSD Bridge image for native FS_SUJ R/W."
-            });
-        };
-        let output = if is_root() {
-            Command::new(script).output()
-        } else if let Some(pkexec) = find_binary("pkexec") {
-            Command::new(pkexec).arg(script).output()
-        } else {
-            return json!({
-                "success": false,
-                "requires_root": true,
-                "message": "Polkit (`pkexec`) not found. Run `sudo ./scripts/build-freebsd-bridge.sh` in terminal."
-            });
-        };
-        invalidate_engine_caches();
-        return match output {
-            Ok(out) if out.status.success() => json!({
-                "success": true,
-                "output": String::from_utf8_lossy(&out.stdout).trim(),
-                "message": "SUKSES: Tier 2 Micro-FreeBSD Bridge image ready for native FreeBSD SU+J R/W!"
-            }),
-            Ok(out) => json!({
-                "success": false,
-                "message": String::from_utf8_lossy(&out.stderr).trim()
-            }),
-            Err(e) => json!({ "success": false, "message": e.to_string() }),
-        };
+        return run_trusted_builder_script(
+            "build-freebsd-bridge.sh",
+            "SUKSES: Tier 2 Micro-FreeBSD Bridge image + cloud-init seed ISO ready for native FreeBSD SU+J R/W!",
+            "Run `sudo ./scripts/build-freebsd-bridge.sh` from the UniMount source directory to download & prepare the official FreeBSD 15.1 Micro-FreeBSD Bridge image.",
+        );
+    }
+    if engine == "apfs_fuse" {
+        return run_trusted_builder_script(
+            "build-apfs-fuse-linux.sh",
+            "SUKSES: Compiled & installed `/usr/local/bin/apfs-fuse` for Apple APFS & FileVault Read-Only mounting!",
+            "Run `sudo ./scripts/build-apfs-fuse-linux.sh` from the UniMount source directory to build and install `apfs-fuse`.",
+        );
+    }
+    if engine == "fuse_ufs_ng" {
+        return run_trusted_builder_script(
+            "build-fuse-ufs2-ng-linux.sh",
+            "SUKSES: Compiled & installed hardened FreeBSD 12-15 CRC32C `fuse-ufs2-ng` at `/usr/local/bin/fuse-ufs`!",
+            "Run `sudo ./scripts/build-fuse-ufs2-ng-linux.sh` from the UniMount source directory to build hardened `fuse-ufs2-ng`.",
+        );
     }
 
-    let pm_candidates = ["apt-get", "pacman", "dnf", "zypper"];
+    let pm_candidates = ["apt-get", "dnf", "yum", "pacman", "zypper", "apk", "xbps-install"];
     let Some((pm_name, pm_bin)) = pm_candidates
         .iter()
         .find_map(|name| find_binary(name).map(|b| (*name, b)))
     else {
         return json!({
             "success": false,
-            "message": "No supported Linux package manager (apt-get/pacman/dnf/zypper) detected."
+            "message": "No supported Linux package manager (apt-get/dnf/yum/pacman/zypper/apk/xbps-install) detected."
         });
     };
 
@@ -927,7 +1133,11 @@ fn handle_install_engine(payload: &Value) -> Value {
     );
 
     let output = if is_root() {
-        Command::new(&pm_bin).args(&args).output()
+        let mut cmd = Command::new(&pm_bin);
+        if pm_name == "apt-get" {
+            cmd.env("DEBIAN_FRONTEND", "noninteractive");
+        }
+        cmd.args(&args).output()
     } else if let Some(pkexec) = find_binary("pkexec") {
         let mut pk_args = vec![pm_bin.as_str()];
         pk_args.extend(args.iter().copied());
@@ -968,12 +1178,17 @@ mod tests {
     fn test_install_engine_allowlist_and_command_plan() {
         assert_eq!(
             resolve_linux_engine_packages("ntfs", "apt-get").unwrap(),
-            vec!["install", "-y", "ntfs-3g", "exfatprogs"]
+            vec!["install", "-y", "ntfs-3g", "exfatprogs", "dosfstools"]
         );
+        // Arch pacman omits AUR-only `dislocker` because cryptsetup natively handles BitLocker `bitlk`
         assert_eq!(
             resolve_linux_engine_packages("crypto", "pacman").unwrap(),
-            vec!["-S", "--noconfirm", "--needed", "cryptsetup", "dislocker"]
+            vec!["-S", "--noconfirm", "--needed", "cryptsetup"]
         );
+        assert!(resolve_linux_engine_packages("bindfs", "apk").is_some());
+        assert!(resolve_linux_engine_packages("images", "xbps-install").is_some());
+        assert!(resolve_linux_engine_packages("remote", "yum").is_some());
+        assert!(resolve_linux_engine_packages("forensics", "apt-get").unwrap().contains(&"ewf-tools"));
         assert!(resolve_linux_engine_packages("qemu", "dnf").is_some());
         assert!(resolve_linux_engine_packages("zfs", "zypper").is_some());
         // Injection attempts MUST be strictly rejected

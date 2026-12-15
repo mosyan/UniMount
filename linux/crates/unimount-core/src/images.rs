@@ -546,7 +546,31 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
                         .map(|s| s.success())
                         .unwrap_or(false)
                 })
-                .unwrap_or(false)
+                .filter(|&ok| ok)
+                .unwrap_or_else(|| {
+                    // Fallback to `bchunk` when matching `.cue` sheet sits next to `.bin`
+                    let cue_path = Path::new(file_path).with_extension("cue");
+                    if fmt == "bin" && cue_path.is_file() {
+                        if let Some(bc) = find_binary("bchunk") {
+                            let prefix = stage_dir.join("track");
+                            let ok = Command::new(bc)
+                                .args([
+                                    file_path,
+                                    &cue_path.to_string_lossy(),
+                                    &prefix.to_string_lossy(),
+                                ])
+                                .status()
+                                .map(|s| s.success())
+                                .unwrap_or(false);
+                            let track1 = stage_dir.join("track01.iso");
+                            if ok && track1.is_file() {
+                                let _ = fs::rename(&track1, &iso_out);
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                })
         };
         if converted && iso_out.is_file() {
             if let Ok(o) = Command::new("losetup")
@@ -581,7 +605,10 @@ pub fn mount_image(file_path: &str, requested_mode: &str) -> Value {
     }
 
     // 5. Archives & Compound Packages (zip, tar*, 7z, rar, dmg, ipsw, ova, wim)
-    if let Some(fa) = find_binary("fuse-archive").or_else(|| find_binary("archivemount")) {
+    if let Some(fa) = find_binary("fuse-archive")
+        .or_else(|| find_binary("ratarmount"))
+        .or_else(|| find_binary("archivemount"))
+    {
         let out = Command::new(&fa)
             .args([file_path, &mount_dir.to_string_lossy()])
             .output();

@@ -99,7 +99,12 @@ pub fn probe_freebsd_bridge() -> FreebsdBridgeStatus {
     let img_path = freebsd_bridge_dir().join(img_name);
     let image_exists = img_path.is_file();
 
-    let accel = if Path::new("/dev/kvm").exists() {
+    let accel = if fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok()
+    {
         "kvm".to_string()
     } else {
         "tcg,thread=multi".to_string()
@@ -153,7 +158,7 @@ pub fn build_single_partition_qemu_args(
     };
     let ro_opt = if read_only { ",readonly=on" } else { "" };
 
-    vec![
+    let mut args = vec![
         "-machine".to_string(),
         machine,
         "-m".to_string(),
@@ -178,7 +183,21 @@ pub fn build_single_partition_qemu_args(
         "virtio-net-pci,netdev=n0".to_string(),
         "-monitor".to_string(),
         format!("unix:{},server,nowait", monitor_sock),
-    ]
+    ];
+
+    // Automatically attach cloud-init NoCloud seed ISO (`cidata`) if built alongside the image
+    if let Some(parent) = Path::new(bridge_image).parent() {
+        let seed_iso = parent.join("freebsd-bridge-seed.iso");
+        if seed_iso.is_file() {
+            let seed_str = seed_iso.to_string_lossy().to_string();
+            if is_safe_qemu_path(&seed_str) {
+                args.push("-drive".to_string());
+                args.push(format!("file={},media=cdrom,readonly=on", seed_str));
+            }
+        }
+    }
+
+    args
 }
 
 fn pick_ephemeral_loopback_port() -> Option<u16> {
@@ -263,9 +282,10 @@ pub fn mount_ufs2_via_freebsd_bridge(
     };
 
     let pid = child.id();
-    // Wait up to 8s for guest FreeBSD NFSv4 daemon on 127.0.0.1:nfs_port
+    // Adaptive boot readiness timeout: 30s on KVM (120 * 250ms), 75s on TCG fallback (300 * 250ms)
+    let max_polls: usize = if status.accel == "kvm" { 120 } else { 300 };
     let mut ready_net = false;
-    for _ in 0..32 {
+    for _ in 0..max_polls {
         if let Ok(Some(_)) = child.try_wait() {
             return json!({
                 "success": false,
@@ -397,6 +417,18 @@ pub fn stop_freebsd_bridge_for_mount(mount_point: &str) -> bool {
         save_active_bridges(&remaining);
     }
     stopped_any
+}
+
+/// Gracefully shut down ALL active Micro-FreeBSD Bridge VMs (used during daemon shutdown / unmount-all).
+pub fn stop_all_freebsd_bridges() -> usize {
+    let active = list_active_bridges();
+    let mut count = 0usize;
+    for b in active {
+        if stop_freebsd_bridge_for_mount(&b.mount_point) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Analyze a read-only `fsck_ufs -n -f` transcript before permitting any automated repair.
