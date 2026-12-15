@@ -17,8 +17,8 @@ fi
 
 echo "[apfs-fuse] Installing build dependencies..."
 if command -v apt-get >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
-  DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq || true
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y \
     git cmake g++ pkg-config libfuse3-dev bzip2 libbz2-dev zlib1g-dev libattr1-dev
 elif command -v dnf >/dev/null 2>&1; then
   dnf install -y git cmake gcc-c++ pkgconf-pkg-config fuse3-devel bzip2-devel zlib-devel libattr-devel

@@ -78,6 +78,7 @@ pub fn build_status_snapshot(refresh_engines: bool) -> Value {
         "udev_guard": crate::udev_guard::udev_guard_status(),
         "mutation_audit_count": crate::mutation_audit::mutation_event_count(),
         "keyring": crate::keyring::keyring_status(),
+        "install_jobs": crate::installer_jobs::list_install_jobs(),
         "recent_logs": recent_logs
     })
 }
@@ -109,6 +110,8 @@ pub fn is_readonly_action(action: &str) -> bool {
             | "mutation_audit_list"
             | "keyring_status"
             | "platform_capabilities"
+            | "install_job_status"
+            | "install_jobs_list"
     )
 }
 
@@ -599,7 +602,34 @@ pub fn handle_action(action: &str, payload: &Value) -> Value {
             }
         }
         "install_system" | "install_drivers" => handle_install_system(payload),
-        "install_engine" => handle_install_engine(payload),
+        "install_engine" => {
+            if payload["async_job"].as_bool().unwrap_or(true) {
+                let engine = payload["engine"].as_str().unwrap_or("");
+                let label = payload["label"].as_str().unwrap_or(engine);
+                crate::installer_jobs::start_install_engine_job(engine, label)
+            } else {
+                handle_install_engine(payload)
+            }
+        }
+        "install_job_status" => {
+            let job_id = payload["job_id"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            let since = payload["since_line"].as_u64().unwrap_or(0) as usize;
+            crate::installer_jobs::get_install_job(job_id, since)
+        }
+        "install_jobs_list" => json!({
+            "success": true,
+            "jobs": crate::installer_jobs::list_install_jobs()
+        }),
+        "cancel_install_job" => {
+            let job_id = payload["job_id"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or("");
+            crate::installer_jobs::cancel_install_job(job_id)
+        }
         other => json!({
             "success": false,
             "message": format!("Unknown action '{}'", other)

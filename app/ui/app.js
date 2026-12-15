@@ -187,6 +187,7 @@ window.__UNIMOUNT_RECEIVE_STATE__ = function(data) {
   renderRules(data);
   renderEngines(data);
   renderGuardAndLogs(data);
+  syncInstallJobsDock(data.install_jobs || []);
 
   if (data.last_event && data.last_event.req_id && data.last_event.req_id !== _lastSeenEventId) {
     _lastSeenEventId = data.last_event.req_id;
@@ -1889,22 +1890,333 @@ async function installOpenZFS() {
   await refreshStatus();
 }
 
+// ============================================================================
+// Live Streaming 1-Click Engine Installer Console + Minimizable Background Dock
+// ============================================================================
+const _installConsole = {
+  activeJobId: null,
+  open: false,
+  autoScroll: true,
+  cursor: 0,
+  lines: [],
+  pollTimer: null,
+  jobsMap: {},
+  dismissedFinished: new Set(),
+};
+
+function formatElapsedMMSS(secs) {
+  const s = Math.max(0, Math.floor(Number(secs) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function ensureInstallConsoleDom() {
+  if (!document.getElementById('installConsoleOverlay')) {
+    const ov = document.createElement('div');
+    ov.id = 'installConsoleOverlay';
+    ov.className = 'install-console-overlay';
+    ov.innerHTML = `
+      <div class="install-console-sheet" onclick="event.stopPropagation()">
+        <div class="install-console-header">
+          <div class="install-console-title-wrap">
+            <span id="icSpinner" class="install-spinner"></span>
+            <span id="icTitle" class="install-console-title">1-Click Engine Installer</span>
+            <span id="icBadge" class="install-status-badge running">RUNNING</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button class="btn btn-secondary btn-sm" id="icMinBtn" onclick="minimizeInstallConsole()">&#8211; ${currentLang === 'id' ? 'Minimize (Background)' : 'Minimize (Background)'}</button>
+            <button class="btn btn-secondary btn-sm" id="icCloseXBtn" onclick="closeInstallConsole()" title="Close">&times;</button>
+          </div>
+        </div>
+        <div class="install-console-meta">
+          <span id="icCmd" class="install-console-cmd">Preparing installer...</span>
+          <span><strong id="icElapsed">00:00</strong> &bull; <span id="icLineCount">0 lines</span></span>
+        </div>
+        <pre id="icLogBox" class="install-console-log"></pre>
+        <div class="install-console-footer">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+            <input type="checkbox" id="icAutoScroll" checked onchange="_installConsole.autoScroll = this.checked" />
+            ${currentLang === 'id' ? 'Auto-scroll log' : 'Auto-scroll logs'}
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-secondary btn-sm" onclick="copyInstallConsoleLogs()">📋 ${currentLang === 'id' ? 'Salin Log' : 'Copy Logs'}</button>
+            <button class="btn btn-danger btn-sm" id="icCancelBtn" onclick="cancelActiveInstallJob()">⛔ ${currentLang === 'id' ? 'Batalkan' : 'Cancel Job'}</button>
+            <button class="btn btn-primary btn-sm" id="icDoneBtn" style="display:none;" onclick="closeInstallConsole()">&#10003; ${currentLang === 'id' ? 'Selesai & Tutup' : 'Done & Close'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    ov.addEventListener('click', () => minimizeInstallConsole());
+    document.body.appendChild(ov);
+  }
+  if (!document.getElementById('installBgDock')) {
+    const dock = document.createElement('div');
+    dock.id = 'installBgDock';
+    dock.className = 'install-bg-dock';
+    document.body.appendChild(dock);
+  }
+}
+
+function updateInstallConsoleHeader(job) {
+  ensureInstallConsoleDom();
+  const st = (job && job.status) || 'running';
+  const isActive = st === 'running' || st === 'queued';
+  const titleEl = document.getElementById('icTitle');
+  const badgeEl = document.getElementById('icBadge');
+  const spinEl = document.getElementById('icSpinner');
+  const cmdEl = document.getElementById('icCmd');
+  const elEl = document.getElementById('icElapsed');
+  const lcEl = document.getElementById('icLineCount');
+  const cancelBtn = document.getElementById('icCancelBtn');
+  const doneBtn = document.getElementById('icDoneBtn');
+  const minBtn = document.getElementById('icMinBtn');
+
+  if (titleEl) titleEl.textContent = `${job.label || job.engine || 'Engine'} — 1-Click Installer`;
+  if (badgeEl) {
+    badgeEl.textContent = st.toUpperCase();
+    badgeEl.className = `install-status-badge ${st}`;
+  }
+  if (spinEl) spinEl.style.display = isActive ? 'inline-block' : 'none';
+  if (cmdEl) cmdEl.textContent = job.command_preview || '';
+  if (elEl) elEl.textContent = formatElapsedMMSS(job.elapsed_secs || 0);
+  if (lcEl) lcEl.textContent = `${_installConsole.lines.length} line(s)`;
+  if (cancelBtn) cancelBtn.style.display = (isActive && job.id && !String(job.id).startsWith('sync_')) ? '' : 'none';
+  if (doneBtn) doneBtn.style.display = isActive ? 'none' : '';
+  if (minBtn) minBtn.style.display = isActive ? '' : 'none';
+}
+
+function appendInstallConsoleLines(newLines) {
+  if (!newLines || newLines.length === 0) return;
+  const logBox = document.getElementById('icLogBox');
+  for (const l of newLines) {
+    _installConsole.lines.push(l);
+  }
+  if (_installConsole.lines.length > 2500) {
+    _installConsole.lines = _installConsole.lines.slice(-2500);
+  }
+  if (logBox) {
+    logBox.textContent = _installConsole.lines.join('\n');
+    if (_installConsole.autoScroll) {
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+  }
+}
+
+async function pollInstallJobOnce() {
+  const jid = _installConsole.activeJobId;
+  if (!jid || String(jid).startsWith('sync_')) return;
+  const res = await callApi('install_job_status', { job_id: jid, since_line: _installConsole.cursor });
+  if (!res || !res.success || !res.job) return;
+
+  const job = res.job;
+  _installConsole.jobsMap[job.id] = job;
+  if (Array.isArray(res.logs) && res.logs.length > 0) {
+    appendInstallConsoleLines(res.logs);
+  }
+  if (typeof res.next_line === 'number') {
+    _installConsole.cursor = res.next_line;
+  }
+  updateInstallConsoleHeader(job);
+  renderInstallJobsDock();
+
+  const isActive = job.status === 'running' || job.status === 'queued';
+  if (!isActive) {
+    stopInstallJobPoller();
+    showToast(
+      job.status === 'succeeded'
+        ? `✅ ${job.label} installed successfully!`
+        : (job.status === 'cancelled' ? `⛔ ${job.label} cancelled.` : `❌ ${job.label} failed — check installer logs.`),
+      6000
+    );
+    await refreshStatus(true);
+  }
+}
+
+function startInstallJobPoller() {
+  stopInstallJobPoller();
+  _installConsole.pollTimer = setInterval(() => {
+    pollInstallJobOnce().catch(() => {});
+  }, 750);
+}
+
+function stopInstallJobPoller() {
+  if (_installConsole.pollTimer) {
+    clearInterval(_installConsole.pollTimer);
+    _installConsole.pollTimer = null;
+  }
+}
+
+async function openInstallJobConsole(jobId) {
+  ensureInstallConsoleDom();
+  const switching = _installConsole.activeJobId !== jobId;
+  _installConsole.activeJobId = jobId;
+  _installConsole.open = true;
+  if (switching) {
+    _installConsole.cursor = 0;
+    _installConsole.lines = [];
+    const logBox = document.getElementById('icLogBox');
+    if (logBox) logBox.textContent = '';
+  }
+  const job = _installConsole.jobsMap[jobId] || { id: jobId, label: jobId, status: 'running', elapsed_secs: 0 };
+  updateInstallConsoleHeader(job);
+  const ov = document.getElementById('installConsoleOverlay');
+  if (ov) ov.classList.add('open');
+  renderInstallJobsDock();
+  await pollInstallJobOnce();
+  const latest = _installConsole.jobsMap[jobId];
+  if (latest && (latest.status === 'running' || latest.status === 'queued')) {
+    startInstallJobPoller();
+  }
+}
+
+function minimizeInstallConsole() {
+  _installConsole.open = false;
+  const ov = document.getElementById('installConsoleOverlay');
+  if (ov) ov.classList.remove('open');
+  renderInstallJobsDock();
+}
+
+function closeInstallConsole() {
+  const jid = _installConsole.activeJobId;
+  const job = jid ? _installConsole.jobsMap[jid] : null;
+  if (job && (job.status === 'running' || job.status === 'queued')) {
+    // Never silently kill a running job on X — minimize it to the floating background dock!
+    minimizeInstallConsole();
+    return;
+  }
+  if (jid) _installConsole.dismissedFinished.add(jid);
+  _installConsole.open = false;
+  stopInstallJobPoller();
+  const ov = document.getElementById('installConsoleOverlay');
+  if (ov) ov.classList.remove('open');
+  renderInstallJobsDock();
+}
+
+async function cancelActiveInstallJob() {
+  const jid = _installConsole.activeJobId;
+  if (!jid || String(jid).startsWith('sync_')) return;
+  const res = await callApi('cancel_install_job', { job_id: jid });
+  if (res && res.message) showToast(res.message, 4000);
+  await pollInstallJobOnce();
+}
+
+function copyInstallConsoleLogs() {
+  const txt = _installConsole.lines.join('\n');
+  if (navigator.clipboard && txt) {
+    navigator.clipboard.writeText(txt).then(() => showToast('Installer logs copied!')).catch(() => {});
+  }
+}
+
+function dismissDockJob(jobId, ev) {
+  if (ev) ev.stopPropagation();
+  _installConsole.dismissedFinished.add(jobId);
+  renderInstallJobsDock();
+}
+
+function syncInstallJobsDock(jobsList) {
+  if (!Array.isArray(jobsList)) return;
+  for (const j of jobsList) {
+    if (j && j.id) {
+      _installConsole.jobsMap[j.id] = j;
+    }
+  }
+  renderInstallJobsDock();
+}
+
+function renderInstallJobsDock() {
+  ensureInstallConsoleDom();
+  const dock = document.getElementById('installBgDock');
+  if (!dock) return;
+  const jobs = Object.values(_installConsole.jobsMap).filter(j => {
+    if (!j || !j.id) return false;
+    const isActive = j.status === 'running' || j.status === 'queued';
+    if (_installConsole.open && _installConsole.activeJobId === j.id) return false;
+    if (!isActive && _installConsole.dismissedFinished.has(j.id)) return false;
+    return isActive || (!_installConsole.dismissedFinished.has(j.id));
+  });
+  if (jobs.length === 0) {
+    dock.innerHTML = '';
+    return;
+  }
+  dock.innerHTML = jobs.slice(0, 4).map(j => {
+    const isActive = j.status === 'running' || j.status === 'queued';
+    const icon = isActive
+      ? '<span class="install-spinner"></span>'
+      : (j.status === 'succeeded' ? '<span>✅</span>' : (j.status === 'cancelled' ? '<span>⛔</span>' : '<span>❌</span>'));
+    const dismissBtn = isActive
+      ? ''
+      : `<button class="btn btn-secondary btn-sm" style="padding:2px 6px;font-size:11px;" onclick="dismissDockJob('${escapeJsAttr(j.id)}', event)">&times;</button>`;
+    return `
+      <div class="install-bg-pill" onclick="openInstallJobConsole('${escapeJsAttr(j.id)}')">
+        ${icon}
+        <div class="install-bg-pill-info">
+          <div class="install-bg-pill-title">
+            <span>${escapeHtml(j.label || j.engine)}</span>
+            <span class="install-status-badge ${escapeHtml(j.status)}" style="font-size:9.5px;padding:1px 6px;">${escapeHtml(j.status)} ${formatElapsedMMSS(j.elapsed_secs)}</span>
+          </div>
+          <div class="install-bg-pill-sub">${escapeHtml(j.last_line || j.command_preview || 'Click to view live logs...')}</div>
+        </div>
+        ${dismissBtn}
+      </div>
+    `;
+  }).join('');
+}
+
 async function installEngine(engineId, label) {
   const title = label || engineId;
-  showToast(
-    currentLang === 'id'
-      ? `Memasang ${title} via package manager resmi...`
-      : `Installing ${title} via official package manager...`,
-    10000
-  );
-  const res = await callApi('install_engine', { engine: engineId });
+  ensureInstallConsoleDom();
+  const tempId = `sync_${engineId}_${Date.now()}`;
+  _installConsole.activeJobId = tempId;
+  _installConsole.open = true;
+  _installConsole.cursor = 0;
+  _installConsole.lines = [];
+  const logBox = document.getElementById('icLogBox');
+  if (logBox) logBox.textContent = '';
+
+  updateInstallConsoleHeader({
+    id: tempId,
+    engine: engineId,
+    label: title,
+    status: 'running',
+    command_preview: `Requesting daemon 1-Click installer for '${engineId}'...`,
+    elapsed_secs: 0,
+  });
+  appendInstallConsoleLines([
+    `[ui] Starting 1-Click install for ${title} (${engineId})...`,
+    '[ui] You can click "Minimize (Background)" at any time to keep using UniMount while this runs.'
+  ]);
+  const ov = document.getElementById('installConsoleOverlay');
+  if (ov) ov.classList.add('open');
+
+  const res = await callApi('install_engine', { engine: engineId, label: title, async_job: true });
+  if (res && res.async && res.job_id) {
+    _installConsole.activeJobId = res.job_id;
+    _installConsole.cursor = 0;
+    _installConsole.lines = [];
+    if (logBox) logBox.textContent = '';
+    if (res.job) _installConsole.jobsMap[res.job_id] = res.job;
+    _installConsole.dismissedFinished.delete(res.job_id);
+    await pollInstallJobOnce();
+    const latest = _installConsole.jobsMap[res.job_id];
+    if (latest && (latest.status === 'running' || latest.status === 'queued')) {
+      startInstallJobPoller();
+    }
+    return;
+  }
+
+  // Fallback for synchronous daemons (macOS / Windows / BSD)
+  const ok = Boolean(res && res.success);
   const detail = (res && (res.output || res.message)) || 'Done.';
-  openModal(
-    `${title} — 1-Click Installer`,
-    res && res.success ? 'SUCCESS' : 'INFO',
-    res && res.success ? 'ok' : 'warn',
-    `<div class="modal-pre">${escapeHtml(detail)}</div>`
-  );
+  appendInstallConsoleLines(String(detail).split(/\r?\n/));
+  updateInstallConsoleHeader({
+    id: tempId,
+    engine: engineId,
+    label: title,
+    status: ok ? 'succeeded' : 'failed',
+    command_preview: `1-Click ${engineId}`,
+    elapsed_secs: 0,
+  });
   await refreshStatus(true);
 }
 

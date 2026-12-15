@@ -192,7 +192,7 @@ pub fn build_single_partition_qemu_args(
             let seed_str = seed_iso.to_string_lossy().to_string();
             if is_safe_qemu_path(&seed_str) {
                 args.push("-drive".to_string());
-                args.push(format!("file={},media=cdrom,readonly=on", seed_str));
+                args.push(format!("file={},media=cdrom,format=raw", seed_str));
             }
         }
     }

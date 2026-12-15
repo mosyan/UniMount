@@ -18,8 +18,8 @@ fi
 
 echo "[fuse-ufs2-ng] Installing build dependencies..."
 if command -v apt-get >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
-  DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq || true
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y \
     git autoconf automake libtool gcc make pkg-config libfuse-dev
 elif command -v dnf >/dev/null 2>&1; then
   dnf install -y git autoconf automake libtool gcc make pkgconf-pkg-config fuse-devel

@@ -962,8 +962,39 @@ fn main() {
                 eprintln!("Usage: unimount install-engine <ntfs|hfs|apfs_fuse|fuse_ufs_ng|freebsd_bridge|bindfs|zfs|crypto|qemu|forensics|images|remote|linux_fs>");
                 exit(EXIT_INVALID_ARGS);
             };
-            let res = call_api("install_engine", json!({ "engine": engine }));
-            print_result(&opts, &res)
+            let res = call_api(
+                "install_engine",
+                json!({ "engine": engine, "label": engine, "async_job": true }),
+            );
+            if res["async"].as_bool() == Some(true) {
+                if let Some(job_id) = res["job_id"].as_str() {
+                    let mut cursor = 0usize;
+                    loop {
+                        let poll = call_api(
+                            "install_job_status",
+                            json!({ "job_id": job_id, "since_line": cursor }),
+                        );
+                        if let Some(lines) = poll["logs"].as_array() {
+                            for l in lines {
+                                if let Some(s) = l.as_str() {
+                                    println!("{}", s);
+                                }
+                            }
+                        }
+                        cursor = poll["next_line"].as_u64().unwrap_or(cursor as u64) as usize;
+                        let st = poll["job"]["status"].as_str().unwrap_or("failed");
+                        match st {
+                            "succeeded" => break EXIT_OK,
+                            "failed" | "cancelled" => break EXIT_ERROR,
+                            _ => std::thread::sleep(Duration::from_millis(500)),
+                        }
+                    }
+                } else {
+                    print_result(&opts, &res)
+                }
+            } else {
+                print_result(&opts, &res)
+            }
         }
         "efi" => {
             let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");

@@ -20,6 +20,7 @@ pub mod fstab;
 pub mod gaming;
 pub mod hardware_linux;
 pub mod images;
+pub mod installer_jobs;
 pub mod keyring;
 pub mod linux_disk;
 pub mod locks;

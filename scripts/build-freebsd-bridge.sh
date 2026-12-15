@@ -45,7 +45,7 @@ else
   RAW_XZ="FreeBSD-${FBSD_VER}-${FBSD_ARCH}-BASIC-CLOUDINIT-ufs.raw.xz"
   echo "[freebsd-bridge] Downloading official FreeBSD ${FBSD_VER} (${FBSD_ARCH}) VM image..."
   echo "[freebsd-bridge] URL: ${BASE_URL}/${RAW_XZ}"
-  curl -fL --progress-bar "${BASE_URL}/${RAW_XZ}" -o "${WORK_DIR}/${RAW_XZ}"
+  curl -fL --connect-timeout 30 --retry 3 --retry-delay 2 --progress-bar "${BASE_URL}/${RAW_XZ}" -o "${WORK_DIR}/${RAW_XZ}"
   echo "[freebsd-bridge] Decompressing image..."
   xz -dc "${WORK_DIR}/${RAW_XZ}" > "${WORK_DIR}/${IMG_NAME}"
 fi
