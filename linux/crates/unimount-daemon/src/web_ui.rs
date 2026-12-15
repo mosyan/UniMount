@@ -80,9 +80,28 @@ fn random_hex_256() -> String {
     hex
 }
 
-/// Generate a fresh per-boot 256-bit random hex secret dedicated to browser Web UI sessions.
+fn web_session_file_path() -> std::path::PathBuf {
+    unimount_core::logging::runtime_dir().join("web.session")
+}
+
+/// Load or generate a persistent 256-bit random hex secret stored at `/run/unimount/web.session` (`0600`)
+/// so open browser / WebView tabs survive `unimountd` restarts without false `401 Session Expired` errors.
 pub fn generate_web_session_secret() -> String {
-    random_hex_256()
+    let path = web_session_file_path();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim();
+        if trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            return trimmed.to_string();
+        }
+    }
+    let fresh = random_hex_256();
+    let _ = unimount_core::config::atomic_write_mode(&path, &fresh, 0o600);
+    fresh
 }
 
 /// Issue a single-use, 30-second TTL ticket for browser launch (`unimount web`).

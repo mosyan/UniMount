@@ -171,6 +171,7 @@ pub fn call_daemon_api(action: &str, mut payload: Value) -> Value {
             | "repair"
             | "install_system"
             | "install_drivers"
+            | "install_engine"
             | "benchmark_partition"
             | "ddrescue_clone"
     );
