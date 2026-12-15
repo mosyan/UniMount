@@ -3,8 +3,19 @@
 //! Maintains 100% JSON schema parity with macOS & Windows UniMount so the
 //! shared `app/ui/` Control Center and `unimount` CLI work seamlessly across OSes.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+
+/// Tolerate `null` values in legacy `config.json` files by deserializing to `T::default()`
+/// instead of failing deserialization and resetting user rules.
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    let opt = Option::<T>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UniMountConfig {
@@ -114,9 +125,9 @@ impl Default for GlobalSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartitionRule {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub gpt_uuid: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub filesystem: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -128,7 +139,7 @@ pub struct PartitionRule {
     pub auto_mount_policy: Option<String>,
     #[serde(default = "default_naming_mode")]
     pub naming_mode: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub custom_name: String,
     #[serde(default)]
     pub drive_letter: Option<String>,
@@ -140,9 +151,9 @@ pub struct PartitionRule {
     pub disable_spotlight: bool,
     #[serde(default)]
     pub run_fsck_premount: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub linux_uid: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub linux_gid: u32,
     #[serde(default)]
     pub idmap_current_user: bool,
@@ -156,9 +167,9 @@ pub struct PartitionRule {
     pub ignored: bool,
     #[serde(default)]
     pub write_blocker: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub symlink_path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub notes: String,
 }
 

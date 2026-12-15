@@ -29,25 +29,7 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
         };
     }
 
-    let mut head = vec![0u8; 65_536];
-    let mut tail = Vec::new();
-
-    let head_len = match File::open(path) {
-        Ok(mut f) => {
-            let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-            let n = read_full_or_eof(&mut f, &mut head).unwrap_or(0);
-            if size >= 512 && f.seek(SeekFrom::Start(size - 512)).is_ok() {
-                let mut t = vec![0u8; 512];
-                if let Ok(tn) = read_full_or_eof(&mut f, &mut t) {
-                    t.truncate(tn);
-                    tail = t;
-                }
-            }
-            n
-        }
-        Err(_) => 0,
-    };
-    head.truncate(head_len);
+    let (head, tail) = read_image_head_tail_sandboxed(path);
 
     let low = path.to_string_lossy().to_lowercase();
     let ext = path
@@ -88,7 +70,10 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
     if slice_eq(&head, 0, b"vhdxfile") {
         return magic("vhdx", "Microsoft Hyper-V VHDX (vhdxfile)");
     }
-    if slice_eq(&head, 0, b"conectix") || slice_eq(&tail, 0, b"conectix") {
+    if slice_eq(&head, 0, b"conectix")
+        || slice_eq(&tail, 0, b"conectix")
+        || slice_eq(&tail, 1, b"conectix")
+    {
         return magic("vhd", "Microsoft Virtual Hard Disk (conectix)");
     }
     if slice_eq(&head, 0, b"sprs") {
@@ -123,18 +108,47 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
         return magic("wim", "Microsoft Windows Imaging Format (MSWIM)");
     }
 
-    // 4. Optical Discs (ISO 9660 & Raw Mode-2 BIN)
+    // 4. Optical Discs (ISO 9660, UDF & Raw Mode-2 BIN)
     if slice_eq(&head, 0x8001, b"CD001")
         || slice_eq(&head, 0x8801, b"CD001")
         || slice_eq(&head, 0x9001, b"CD001")
     {
         return magic("iso", "ISO 9660 Optical Disc Image (CD001)");
     }
+    if slice_eq(&head, 0x8001, b"BEA01")
+        || slice_eq(&head, 0x8801, b"NSR02")
+        || slice_eq(&head, 0x8801, b"NSR03")
+        || slice_eq(&head, 0x9001, b"NSR02")
+        || slice_eq(&head, 0x9001, b"NSR03")
+    {
+        return magic("iso", "UDF Optical Disc Image (BEA01/NSR)");
+    }
     if slice_eq(&head, 0, b"\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00") {
         return magic("bin", "Raw Mode-2 Optical BIN Image");
     }
 
     // 5. Archives & Compound Packages
+    if slice_eq(&head, 0, b"MSCF\x00\x00\x00\x00") {
+        return magic("cab", "Microsoft Cabinet Archive (MSCF)");
+    }
+    if slice_eq(&head, 0, b"070701")
+        || slice_eq(&head, 0, b"070702")
+        || slice_eq(&head, 0, b"070707")
+    {
+        return magic("cpio", "POSIX CPIO Archive");
+    }
+    if slice_eq(&head, 0, b"xar!") {
+        return magic("xar", "Extensible Archive (XAR / macOS .pkg)");
+    }
+    if slice_eq(&head, 0, b"!<arch>\n") {
+        if head.len() >= 24 && head[8..].windows(13).any(|w| w == b"debian-binary") {
+            return magic("deb", "Debian Package Archive (AR/DEB)");
+        }
+        return magic("ar", "Unix AR Archive (!<arch>)");
+    }
+    if slice_eq(&head, 0, b"\x04\x22\x4D\x18") {
+        return magic("lz4", "LZ4 Compressed Stream");
+    }
     if slice_eq(&head, 0x101, b"ustar") {
         if ext == "ova" {
             return magic("ova", "Open Virtual Appliance (OVA TAR Archive)");
@@ -217,6 +231,12 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
     {
         return magic("raw", "Raw FAT12/16/32 Filesystem Image");
     }
+    if slice_eq(&head, 0x20, b"NXSB") {
+        return magic("raw", "Raw Apple APFS Container Image (NXSB)");
+    }
+    if slice_eq(&head, 0x400, b"H+") || slice_eq(&head, 0x400, b"HX") {
+        return magic("raw", "Raw Apple HFS+/HFSX Filesystem Image");
+    }
     if slice_eq(&head, 0x1FE, b"\x55\xAA") {
         return magic("raw", "Raw MBR Partitioned Disk Image (0x55AA)");
     }
@@ -245,6 +265,167 @@ pub fn detect_image_magic(path: &Path) -> MagicResult {
 
 pub fn detect_image_format(path: &Path) -> String {
     detect_image_magic(path).format
+}
+
+fn read_image_head_tail_direct(path: &Path) -> (Vec<u8>, Vec<u8>) {
+    let mut head = vec![0u8; 65_536];
+    let mut tail = Vec::new();
+    let head_len = match File::open(path) {
+        Ok(mut f) => {
+            let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+            let n = read_full_or_eof(&mut f, &mut head).unwrap_or(0);
+            if size >= 512 && f.seek(SeekFrom::Start(size - 512)).is_ok() {
+                let mut t = vec![0u8; 512];
+                if let Ok(tn) = read_full_or_eof(&mut f, &mut t) {
+                    t.truncate(tn);
+                    tail = t;
+                }
+            }
+            n
+        }
+        Err(_) => 0,
+    };
+    head.truncate(head_len);
+    (head, tail)
+}
+
+/// Read up to 64 KiB header + 512 B trailer inside an isolated forked worker locked down with
+/// `PR_SET_NO_NEW_PRIVS` + `SECCOMP_MODE_STRICT` (Linux kernel equivalent of FreeBSD Capsicum
+/// `cap_enter(2)`): the child executes ONLY raw async-signal-safe `read`/`write`/`_exit` on
+/// pre-opened FDs with zero heap allocation or ambient filesystem/network syscalls.
+/// Falls back cleanly to bounded direct read if `fork`/`seccomp` is restricted by container policy.
+pub fn read_image_head_tail_sandboxed(path: &Path) -> (Vec<u8>, Vec<u8>) {
+    use std::os::unix::io::AsRawFd;
+
+    let Ok(head_file) = File::open(path) else {
+        return (Vec::new(), Vec::new());
+    };
+    let size = head_file.metadata().map(|m| m.len()).unwrap_or(0);
+    let tail_file = if size >= 512 {
+        File::open(path).ok().and_then(|mut tf| {
+            tf.seek(SeekFrom::Start(size - 512)).ok()?;
+            Some(tf)
+        })
+    } else {
+        None
+    };
+
+    let mut pipe_fds = [-1i32; 2];
+    if unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return read_image_head_tail_direct(path);
+    }
+
+    let head_fd = head_file.as_raw_fd();
+    let tail_fd = tail_file.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
+    let write_fd = pipe_fds[1];
+    let read_fd = pipe_fds[0];
+
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            libc::close(read_fd);
+            libc::close(write_fd);
+        }
+        return read_image_head_tail_direct(path);
+    }
+
+    if pid == 0 {
+        // Child: strictly async-signal-safe syscalls only; lock down with SECCOMP_MODE_STRICT!
+        unsafe {
+            libc::close(read_fd);
+            let _ = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            let _ = libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_STRICT, 0, 0, 0);
+
+            let mut hbuf = [0u8; 65_536];
+            let mut hlen: usize = 0;
+            while hlen < hbuf.len() {
+                let n = libc::read(
+                    head_fd,
+                    hbuf.as_mut_ptr().add(hlen).cast::<libc::c_void>(),
+                    hbuf.len() - hlen,
+                );
+                if n <= 0 {
+                    break;
+                }
+                hlen += n as usize;
+            }
+
+            let mut tbuf = [0u8; 512];
+            let mut tlen: usize = 0;
+            if tail_fd >= 0 {
+                while tlen < tbuf.len() {
+                    let n = libc::read(
+                        tail_fd,
+                        tbuf.as_mut_ptr().add(tlen).cast::<libc::c_void>(),
+                        tbuf.len() - tlen,
+                    );
+                    if n <= 0 {
+                        break;
+                    }
+                    tlen += n as usize;
+                }
+            }
+
+            let mut hdr = [0u8; 8];
+            hdr[0..4].copy_from_slice(&(hlen as u32).to_le_bytes());
+            hdr[4..8].copy_from_slice(&(tlen as u32).to_le_bytes());
+            let _ = write_all_raw(write_fd, &hdr);
+            if hlen > 0 {
+                let _ = write_all_raw(write_fd, &hbuf[..hlen]);
+            }
+            if tlen > 0 {
+                let _ = write_all_raw(write_fd, &tbuf[..tlen]);
+            }
+            libc::_exit(0);
+        }
+    }
+
+    // Parent: close write end, read framed payload, and reap child cleanly
+    unsafe { libc::close(write_fd) };
+    let mut payload = Vec::with_capacity(66_100);
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = unsafe { libc::read(read_fd, chunk.as_mut_ptr().cast::<libc::c_void>(), chunk.len()) };
+        if n > 0 {
+            payload.extend_from_slice(&chunk[..(n as usize)]);
+            if payload.len() > 70_000 {
+                break;
+            }
+        } else if n == 0 {
+            break;
+        } else if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        } else {
+            break;
+        }
+    }
+    unsafe { libc::close(read_fd) };
+    let mut status = 0i32;
+    unsafe { libc::waitpid(pid, &mut status, 0) };
+
+    if payload.len() >= 8 {
+        let hlen = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+        let tlen = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+        if hlen <= 65_536 && tlen <= 512 && payload.len() >= 8 + hlen + tlen {
+            let head = payload[8..8 + hlen].to_vec();
+            let tail = payload[8 + hlen..8 + hlen + tlen].to_vec();
+            return (head, tail);
+        }
+    }
+
+    read_image_head_tail_direct(path)
+}
+
+unsafe fn write_all_raw(fd: i32, data: &[u8]) -> bool {
+    let mut off = 0usize;
+    while off < data.len() {
+        let n = libc::write(fd, data.as_ptr().add(off).cast::<libc::c_void>(), data.len() - off);
+        if n <= 0 {
+            return false;
+        }
+        off += n as usize;
+    }
+    true
 }
 
 fn read_full_or_eof(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -314,6 +495,33 @@ mod tests {
             ("renamed_zip.dat", b"PK\x03\x04\x14\x00".to_vec(), "zip"),
             ("renamed_wim.bin", b"MSWIM\x00\x00\x00\x01".to_vec(), "wim"),
             ("renamed_luks.bin", b"LUKS\xBA\xBE\x00\x02".to_vec(), "luks"),
+            ("renamed_cab.bin", b"MSCF\x00\x00\x00\x00\x01\x00".to_vec(), "cab"),
+            ("renamed_cpio.bin", b"07070100000000".to_vec(), "cpio"),
+            ("renamed_xar.bin", b"xar!\x00\x1C\x00\x01".to_vec(), "xar"),
+            ("renamed_deb.bin", b"!<arch>\ndebian-binary   ".to_vec(), "deb"),
+            ("renamed_lz4.bin", b"\x04\x22\x4D\x18\x64\x40".to_vec(), "lz4"),
+            ("renamed_apfs.bin", {
+                let mut b = vec![0u8; 64];
+                b[0x20..0x24].copy_from_slice(b"NXSB");
+                b
+            }, "raw"),
+            ("renamed_hfsplus.bin", {
+                let mut b = vec![0u8; 2048];
+                b[0x400..0x402].copy_from_slice(b"H+");
+                b
+            }, "raw"),
+            ("renamed_udf.bin", {
+                let mut b = vec![0u8; 0x9010];
+                b[0x8001..0x8006].copy_from_slice(b"BEA01");
+                b
+            }, "iso"),
+            ("renamed_vhd511.bin", {
+                let mut b = vec![0u8; 1024];
+                // 511-byte legacy VHD footer starts at len - 511 => tail offset 1
+                let start = b.len() - 511;
+                b[start..start + 8].copy_from_slice(b"conectix");
+                b
+            }, "vhd"),
         ];
 
         for (filename, payload, expected) in cases {

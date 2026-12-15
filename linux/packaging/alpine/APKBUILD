@@ -36,6 +36,9 @@ package() {
 	install -Dm755 "${bindir}/unimountd" "${pkgdir}/usr/bin/unimountd"
 	install -Dm755 "${root}/linux/system/bin/unimount-webui" "${pkgdir}/usr/bin/unimount-webui"
 	install -Dm755 "${root}/linux/packaging/install-deps.sh" "${pkgdir}/usr/share/unimount/install-deps.sh"
+	for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+		install -Dm755 "${root}/scripts/${s}" "${pkgdir}/usr/share/unimount/scripts/${s}"
+	done
 	install -Dm644 "${root}/linux/system/polkit/com.mosyans.unimount.policy" "${pkgdir}/usr/share/polkit-1/actions/com.mosyans.unimount.policy"
 	install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/usr/lib/udev/rules.d/99-unimount.rules"
 }

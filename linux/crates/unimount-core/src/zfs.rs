@@ -104,6 +104,352 @@ fn is_valid_zfs_dataset(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':'))
 }
 
+pub fn is_valid_zfs_pool_name(name: &str) -> bool {
+    let s = name.trim();
+    !s.is_empty()
+        && !s.contains('/')
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+}
+
+/// Detect the ZFS pool currently backing `/` on the live Host OS (if root is on ZFS).
+pub fn detect_host_root_zfs_pool() -> Option<String> {
+    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    for line in mounts.lines() {
+        let parts: Vec<&str> = line.split(" - ").collect();
+        if parts.len() != 2 {
+            continue;
+        }
+        let left: Vec<&str> = parts[0].split_whitespace().collect();
+        let right: Vec<&str> = parts[1].split_whitespace().collect();
+        if left.len() >= 5 && right.len() >= 2 && left[4] == "/" && right[0] == "zfs" {
+            if let Some(pool) = right[1].split('/').next() {
+                if !pool.is_empty() {
+                    return Some(pool.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Build hardened `zpool import` arguments that ALWAYS isolate foreign pools under `altroot`,
+/// disable auto-mounting over Host OS `/` (`-N`), and avoid mutating `/etc/zfs/zpool.cache`
+/// (`-o cachefile=none`).
+pub fn build_zfs_import_args(
+    pool_name: &str,
+    altroot: &str,
+    readonly: bool,
+    degraded_rescue: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "import".to_string(),
+        "-R".to_string(),
+        altroot.to_string(),
+        "-N".to_string(),
+        "-o".to_string(),
+        "cachefile=none".to_string(),
+        "-f".to_string(),
+    ];
+    if degraded_rescue {
+        args.push("-F".to_string());
+        args.push("-X".to_string());
+        args.push("-m".to_string());
+        args.push("-o".to_string());
+        args.push("readonly=on".to_string());
+    } else if readonly {
+        args.push("-o".to_string());
+        args.push("readonly=on".to_string());
+    }
+    args.push(pool_name.to_string());
+    args
+}
+
+/// Safely import a foreign OpenZFS pool under `/run/unimount/zfs/<pool>` with `-N` (no-auto-mount)
+/// and `-o cachefile=none`, preventing foreign FreeBSD/Linux root pools (`zroot`/`rpool`) from
+/// colliding with the live Host OS root filesystem.
+pub fn import_pool_altroot(pool_name: &str, readonly: bool, degraded_rescue: bool) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required for OpenZFS altroot pool import."
+        });
+    }
+    let pool = pool_name.trim();
+    if !is_valid_zfs_pool_name(pool) {
+        return json!({
+            "success": false,
+            "message": format!("Invalid OpenZFS pool name '{}'.", pool)
+        });
+    }
+    if detect_host_root_zfs_pool().as_deref() == Some(pool) {
+        return json!({
+            "success": false,
+            "protected": true,
+            "message": format!("SECURITY GUARD: Refused re-importing live Host OS ZFS root pool '{}'.", pool)
+        });
+    }
+    let Some(zpool) = find_binary("zpool") else {
+        return json!({
+            "success": false,
+            "missing_engine": true,
+            "message": "OpenZFS (`zpool`) is not installed."
+        });
+    };
+
+    let cfg = crate::config::load_config();
+    let effective_ro = readonly || degraded_rescue || cfg.global_settings.mount_profile == "forensic";
+    let safe_dir_name = sanitize_volume_name(pool);
+    let altroot_path = crate::logging::runtime_dir().join("zfs").join(&safe_dir_name);
+    if let Err(e) = fs::create_dir_all(&altroot_path) {
+        return json!({
+            "success": false,
+            "message": format!("Failed creating ZFS altroot {}: {}", altroot_path.display(), e)
+        });
+    }
+    let altroot = altroot_path.to_string_lossy().to_string();
+    let args = build_zfs_import_args(pool, &altroot, effective_ro, degraded_rescue);
+
+    match Command::new(&zpool).args(&args).output() {
+        Ok(out) if out.status.success() => {
+            invalidate_partition_cache();
+            let mode_label = if degraded_rescue {
+                "Degraded Rescue R/O"
+            } else if effective_ro {
+                "Safe R/O"
+            } else {
+                "R/W"
+            };
+            log(
+                "INFO",
+                &format!(
+                    "[ZFS] Imported pool '{}' safely with altroot={} -N -o cachefile=none ({})",
+                    pool, altroot, mode_label
+                ),
+            );
+            json!({
+                "success": true,
+                "pool": pool,
+                "altroot": altroot,
+                "readonly": effective_ro,
+                "degraded_rescue": degraded_rescue,
+                "message": format!(
+                    "SUKSES: Safely imported OpenZFS pool '{}' ({}) with isolated altroot={} (-N, cachefile=none). Use ZFS Inspector to mount individual datasets.",
+                    pool, mode_label, altroot
+                )
+            })
+        }
+        Ok(out) => json!({
+            "success": false,
+            "message": format!(
+                "zpool import '{}' failed: {}",
+                pool,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        }),
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}
+
+/// Export an imported foreign OpenZFS pool safely (strictly refuses Host OS root pool).
+pub fn export_pool(pool_name: &str) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required to export an OpenZFS pool."
+        });
+    }
+    let pool = pool_name.trim();
+    if !is_valid_zfs_pool_name(pool) {
+        return json!({ "success": false, "message": format!("Invalid OpenZFS pool name '{}'.", pool) });
+    }
+    if detect_host_root_zfs_pool().as_deref() == Some(pool) {
+        return json!({
+            "success": false,
+            "protected": true,
+            "message": format!("SECURITY GUARD: Refused exporting live Host OS ZFS root pool '{}'.", pool)
+        });
+    }
+    let Some(zpool) = find_binary("zpool") else {
+        return json!({ "success": false, "missing_engine": true, "message": "OpenZFS (`zpool`) is not installed." });
+    };
+    match Command::new(&zpool).args(["export", pool]).output() {
+        Ok(out) if out.status.success() => {
+            invalidate_partition_cache();
+            log("INFO", &format!("[ZFS] Exported pool '{}'.", pool));
+            json!({
+                "success": true,
+                "pool": pool,
+                "message": format!("SUKSES: Exported OpenZFS pool '{}' cleanly.", pool)
+            })
+        }
+        Ok(out) => json!({
+            "success": false,
+            "message": format!("zpool export '{}' failed: {}", pool, String::from_utf8_lossy(&out.stderr).trim())
+        }),
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
+    }
+}
+
+/// Manage OpenZFS pool-wide safety checkpoints (`create`, `discard`, `rewind`) before risky R/W work.
+pub fn zfs_checkpoint(pool_name: &str, action: &str) -> Value {
+    if !is_root() {
+        return json!({
+            "success": false,
+            "requires_root": true,
+            "message": "Root privileges required for zpool checkpoint."
+        });
+    }
+    let pool = pool_name.trim();
+    if !is_valid_zfs_pool_name(pool) {
+        return json!({ "success": false, "message": format!("Invalid OpenZFS pool name '{}'.", pool) });
+    }
+    let cfg = crate::config::load_config();
+    if cfg.global_settings.mount_profile == "forensic" {
+        return json!({
+            "success": false,
+            "write_blocked": true,
+            "message": "FORENSIC GUARD: zpool checkpoint mutations are disabled in Forensic Write-Blocker Mode."
+        });
+    }
+    let Some(zpool) = find_binary("zpool") else {
+        return json!({ "success": false, "missing_engine": true, "message": "OpenZFS (`zpool`) is not installed." });
+    };
+
+    match action.trim().to_ascii_lowercase().as_str() {
+        "create" => match Command::new(&zpool).args(["checkpoint", pool]).output() {
+            Ok(out) if out.status.success() => {
+                log("INFO", &format!("[ZFS] Created zpool checkpoint on '{}'.", pool));
+                json!({
+                    "success": true,
+                    "pool": pool,
+                    "action": "create",
+                    "message": format!("SUKSES: Created OpenZFS pool checkpoint on '{}'. You can rewind if R/W changes fail.", pool)
+                })
+            }
+            Ok(out) => json!({
+                "success": false,
+                "message": format!("zpool checkpoint '{}' failed: {}", pool, String::from_utf8_lossy(&out.stderr).trim())
+            }),
+            Err(e) => json!({ "success": false, "message": e.to_string() }),
+        },
+        "discard" => match Command::new(&zpool).args(["checkpoint", "-d", pool]).output() {
+            Ok(out) if out.status.success() => {
+                log("INFO", &format!("[ZFS] Discarded zpool checkpoint on '{}'.", pool));
+                json!({
+                    "success": true,
+                    "pool": pool,
+                    "action": "discard",
+                    "message": format!("SUKSES: Discarded OpenZFS pool checkpoint on '{}'.", pool)
+                })
+            }
+            Ok(out) => json!({
+                "success": false,
+                "message": format!("zpool checkpoint -d '{}' failed: {}", pool, String::from_utf8_lossy(&out.stderr).trim())
+            }),
+            Err(e) => json!({ "success": false, "message": e.to_string() }),
+        },
+        "rewind" => {
+            if detect_host_root_zfs_pool().as_deref() == Some(pool) {
+                return json!({
+                    "success": false,
+                    "protected": true,
+                    "message": format!("SECURITY GUARD: Cannot rewind live Host OS ZFS root pool '{}' while booted.", pool)
+                });
+            }
+            let _ = Command::new(&zpool).args(["export", pool]).output();
+            let altroot = crate::logging::runtime_dir()
+                .join("zfs")
+                .join(sanitize_volume_name(pool));
+            let _ = fs::create_dir_all(&altroot);
+            let altroot_str = altroot.to_string_lossy().to_string();
+            match Command::new(&zpool)
+                .args([
+                    "import",
+                    "--rewind-to-checkpoint",
+                    "-R",
+                    &altroot_str,
+                    "-N",
+                    "-o",
+                    "cachefile=none",
+                    pool,
+                ])
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    invalidate_partition_cache();
+                    log("INFO", &format!("[ZFS] Rewound pool '{}' to checkpoint (altroot={}).", pool, altroot_str));
+                    json!({
+                        "success": true,
+                        "pool": pool,
+                        "action": "rewind",
+                        "altroot": altroot_str,
+                        "message": format!("SUKSES: Rewound OpenZFS pool '{}' to checkpoint safely under altroot={}.", pool, altroot_str)
+                    })
+                }
+                Ok(out) => json!({
+                    "success": false,
+                    "message": format!("zpool import --rewind-to-checkpoint '{}' failed: {}", pool, String::from_utf8_lossy(&out.stderr).trim())
+                }),
+                Err(e) => json!({ "success": false, "message": e.to_string() }),
+            }
+        }
+        other => json!({
+            "success": false,
+            "message": format!("Unsupported zpool checkpoint action '{}'. Use create, discard, or rewind.", other)
+        }),
+    }
+}
+
+/// Scan unimported foreign OpenZFS pools visible on attached block devices (dry-run `zpool import`).
+pub fn list_importable_pools() -> Value {
+    let Some(zpool) = find_binary("zpool") else {
+        return json!({
+            "success": true,
+            "installed": false,
+            "pools": [],
+            "message": "OpenZFS (`zpool`) is not installed."
+        });
+    };
+    let Ok(out) = Command::new(&zpool).args(["import"]).output() else {
+        return json!({ "success": false, "pools": [], "message": "Failed executing zpool import scan." });
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut pools = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_id = String::new();
+    let mut cur_state = String::new();
+
+    for line in stdout.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("pool:") {
+            if let Some(name) = cur_name.take() {
+                pools.push(json!({ "pool": name, "id": cur_id, "state": cur_state }));
+            }
+            cur_name = Some(rest.trim().to_string());
+            cur_id = String::new();
+            cur_state = String::new();
+        } else if let Some(rest) = t.strip_prefix("id:") {
+            cur_id = rest.trim().to_string();
+        } else if let Some(rest) = t.strip_prefix("state:") {
+            cur_state = rest.trim().to_string();
+        }
+    }
+    if let Some(name) = cur_name.take() {
+        pools.push(json!({ "pool": name, "id": cur_id, "state": cur_state }));
+    }
+
+    json!({
+        "success": true,
+        "installed": true,
+        "pools": pools,
+        "message": format!("Found {} importable OpenZFS pool(s).", pools.len())
+    })
+}
+
 fn load_zfs_key_stdin(zfs_bin: &str, dataset: &str, passphrase: &str) -> Result<(), String> {
     let mut child = Command::new(zfs_bin)
         .args(["load-key", dataset])
@@ -287,5 +633,21 @@ tank/data\tyes\t/tank/data\ton\toff\t-
         assert!(ds[0].locked);
         assert!(!ds[2].locked);
         assert!(ds[2].mounted);
+    }
+
+    #[test]
+    fn test_build_zfs_import_args_always_isolates_altroot() {
+        let args = build_zfs_import_args("zroot", "/run/unimount/zfs/zroot", false, false);
+        assert!(args.contains(&"-R".to_string()));
+        assert!(args.contains(&"/run/unimount/zfs/zroot".to_string()));
+        assert!(args.contains(&"-N".to_string()));
+        assert!(args.contains(&"cachefile=none".to_string()));
+        assert!(!args.contains(&"readonly=on".to_string()));
+
+        let rescue = build_zfs_import_args("zroot", "/run/unimount/zfs/zroot", false, true);
+        assert!(rescue.contains(&"-F".to_string()));
+        assert!(rescue.contains(&"-X".to_string()));
+        assert!(rescue.contains(&"-m".to_string()));
+        assert!(rescue.contains(&"readonly=on".to_string()));
     }
 }

@@ -329,6 +329,11 @@ pub fn resolve_engine_badge(fs: &str, driver_used: Option<&str>) -> String {
         Some("ntfs-3g") | Some("fuseblk") => return "FUSE NTFS-3G".to_string(),
         Some("fuse-ufs") => return "FUSE-UFS".to_string(),
         Some("apfs-fuse") | Some("fuse.apfs-fuse") => return "APFS-FUSE".to_string(),
+        Some("fsapfsmount") | Some("fuse.fsapfsmount") => return "libfsapfs (R/O)".to_string(),
+        Some("nfs") | Some("nfs4") | Some("freebsd-bridge") => {
+            return "Micro-FreeBSD Bridge".to_string()
+        }
+        Some("bindfs") | Some("fuse.bindfs") => return "bindfs UID-Map".to_string(),
         Some("zfs") => return "OpenZFS".to_string(),
         Some("cryptsetup") => return "dm-crypt".to_string(),
         Some("dislocker") => return "Dislocker".to_string(),

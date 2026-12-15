@@ -57,7 +57,42 @@ pub fn system_doctor() -> Value {
     checks.push(json!({
         "name": "Apple APFS / HFS+ Support",
         "ok": engines["apfs_engine"]["installed"].as_bool().unwrap_or(false) || engines["hfs_engine"]["installed"].as_bool().unwrap_or(false),
-        "detail": format!("apfs={}, hfs+={}", engines["apfs_engine"]["installed"], engines["hfs_engine"]["installed"])
+        "detail": format!(
+            "apfs-fuse={}, libfsapfs={}, hfsprogs={}",
+            engines["apfs_engine"]["apfs_fuse_installed"],
+            engines["apfs_engine"]["fsapfsmount_installed"],
+            engines["hfs_engine"]["hfsprogs_installed"]
+        )
+    }));
+    checks.push(json!({
+        "name": "FreeBSD UFS2 Dual-Tier Safe-RW (CRC32C + Micro-FreeBSD Bridge)",
+        "ok": engines["ufs_engine"]["installed"].as_bool().unwrap_or(false),
+        "detail": format!(
+            "tier1_crc32c={}, tier2_bridge={}, accel={}",
+            engines["ufs_engine"]["fuse_ufs_ng_capable"],
+            engines["ufs_engine"]["freebsd_bridge"]["ready"],
+            engines["ufs_engine"]["freebsd_bridge"]["accel"].as_str().unwrap_or("none")
+        )
+    }));
+    checks.push(json!({
+        "name": "Cross-OS UID/GID Mapper (Kernel idmap + bindfs)",
+        "ok": engines["bindfs_engine"]["idmap_kernel"].as_bool().unwrap_or(false)
+            || engines["bindfs_engine"]["installed"].as_bool().unwrap_or(false),
+        "detail": format!(
+            "kernel_idmap={}, bindfs={}",
+            engines["bindfs_engine"]["idmap_kernel"],
+            engines["bindfs_engine"]["installed"]
+        )
+    }));
+    let udev_guard = crate::udev_guard::udev_guard_status();
+    checks.push(json!({
+        "name": "Host udisks2/udev Auto-Mount Guard",
+        "ok": udev_guard["udevadm_available"].as_bool().unwrap_or(false),
+        "detail": format!(
+            "active={}, forensic={}",
+            udev_guard["active"],
+            udev_guard["forensic_active"]
+        )
     }));
     checks.push(json!({
         "name": "Zero-Copy Virtual Disks (losetup + qemu-nbd + qemu-img)",

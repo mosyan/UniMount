@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=UniMount: Mount Read-Only (Forensic Safe)
+Comment=Mount disk image safely in Read-Only mode via UniMount
+Exec=unimount image mount %F --ro
+Icon-Name=unimount-disk-ro
+Selection=s
+Extensions=iso;img;raw;dd;qcow2;vmdk;vdi;vhd;vhdx;dmg;squashfs;erofs;e01;ex01;aff;wim;
+Quote=double

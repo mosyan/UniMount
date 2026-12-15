@@ -348,7 +348,9 @@ pub fn is_protected_from_bulk_ops(p: &PartitionInfo) -> bool {
     p.is_host_os_drive || p.is_system_partition
 }
 
-/// Probe NTFS hibernation / dirty volume state using `ntfs-3g.probe --readwrite`.
+/// Probe NTFS hibernation / dirty volume state using `ntfs-3g.probe --readwrite`,
+/// with a fail-closed pure-Rust `$Volume` MFT / `hiberfil.sys` fallback when `ntfs-3g.probe`
+/// is not installed (e.g., kernel `ntfs3`-only hosts).
 /// Exit 14 specifically indicates Windows Fast Startup / Hibernation!
 pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
     if let Some(probe) = find_binary("ntfs-3g.probe") {
@@ -379,7 +381,7 @@ pub fn probe_ntfs_rw_safety(device_node: &str) -> (bool, bool, String) {
             }
         }
     }
-    (true, false, String::new())
+    crate::superblock::inspect_ntfs_dirty_or_hibernated(Path::new(device_node))
 }
 
 /// Inspect FreeBSD UFS2 superblock + cylinder groups prior to R/W mount via `fuse-ufs`,
@@ -455,18 +457,17 @@ fn apply_post_mount_hygiene(mount_point: &str, rule: &PartitionRule, global_anti
             if !dot_dir.exists() {
                 let _ = fs::write(&dot_dir, format!("[Desktop Entry]\nIcon={}\n", safe_icon));
             }
-            if let Some(gio) = find_binary("gio") {
-                let _ = Command::new(gio)
-                    .args(["set", "-t", "string", mount_point, "metadata::custom-icon-name", &safe_icon])
-                    .output();
-            }
         }
     }
 }
 
 /// Clean cross-OS junk files (`.Trash-*`, `Thumbs.db`, `desktop.ini`, `.DS_Store`) at root before unmount.
+/// Never touches root-directory files on a sibling OS root partition.
 fn clean_pre_unmount_junk(mount_point: &str, rule: &PartitionRule, global_anti_junk: bool) {
     if rule.write_blocker || !global_anti_junk || !rule.anti_macos_junk {
+        return;
+    }
+    if crate::ufs2::detect_sibling_os_root(mount_point).is_some() {
         return;
     }
     let mp = Path::new(mount_point);
@@ -537,7 +538,7 @@ pub fn remove_symlink_pin(rule: &PartitionRule) {
 /// Scan non-active Linux swap partitions on the machine for active `swsusp` hibernation images
 /// (`S1SUSPEND`, `S2SUSPEND`, `ULSUSPEND` at `page_size - 10`, checking both dynamic system page
 /// size for 16K/64K ARM64 kernels and standard 4096-byte x86/ARM pages).
-fn detect_hibernated_linux_swap() -> Option<String> {
+pub fn detect_hibernated_linux_swap() -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let active_swaps: HashSet<String> = fs::read_to_string("/proc/swaps")
         .unwrap_or_default()
@@ -779,6 +780,14 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                     );
                     if res["success"] == true {
                         record_mount_sentinel(&part, &part.target_mount_point, "rw");
+                        apply_symlink_pin(&part.rule, &part.target_mount_point);
+                        crate::desktop_integration::apply_desktop_mount_presentation(
+                            &part.target_mount_point,
+                            &part.resolved_name,
+                            false,
+                            false,
+                            &part.rule.custom_icon,
+                        );
                         invalidate_partition_cache();
                         return res;
                     }
@@ -794,6 +803,27 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
                         "message": reason
                     });
                 }
+            }
+        } else if matches!(part.filesystem.as_str(), "hfs+" | "hfsx")
+            && matches!(
+                part.superblock_state.as_str(),
+                "journaled" | "dirty_journaled" | "dirty"
+            )
+        {
+            let reason = format!(
+                "macOS HFS+ volume header state is '{}' — Linux kernel hfsplus forbids safe R/W without disabling journaling in macOS",
+                part.superblock_state
+            );
+            if safe_ro {
+                effective_mode = "ro".to_string();
+                ro_fallback = true;
+                fallback_reason = reason;
+            } else {
+                return json!({
+                    "success": false,
+                    "dirty": true,
+                    "message": format!("Aborted R/W HFS+ mount: {}", reason)
+                });
             }
         }
 
@@ -874,8 +904,21 @@ pub fn mount_partition(id: &str, requested_mode: Option<&str>) -> Value {
             record_mount_sentinel(&part, &mount_point, &effective_mode);
             if !actual_ro {
                 apply_post_mount_hygiene(&mount_point, &part.rule, cfg.global_settings.anti_macos_junk);
+                if matches!(
+                    part.filesystem.as_str(),
+                    "ntfs" | "apfs" | "hfs+" | "hfsx" | "ufs" | "exfat" | "fat32" | "fat16"
+                ) {
+                    crate::mutation_audit::watch_mount_point(&mount_point);
+                }
             }
             apply_symlink_pin(&part.rule, &mount_point);
+            crate::desktop_integration::apply_desktop_mount_presentation(
+                &mount_point,
+                &part.resolved_name,
+                actual_ro,
+                false,
+                &part.rule.custom_icon,
+            );
             invalidate_partition_cache();
 
             let msg = if ro_fallback {
@@ -947,8 +990,30 @@ fn execute_linux_mount(
             if out.status.success() {
                 return Ok(("apfs-fuse (R/O)".to_string(), true));
             }
+            if let Some(fsapfs) = find_binary("fsapfsmount") {
+                let out_fb = Command::new(fsapfs)
+                    .args(["-X", "allow_other", dev, mount_point])
+                    .output();
+                if let Ok(o) = out_fb {
+                    if o.status.success() {
+                        return Ok(("fsapfsmount (R/O)".to_string(), true));
+                    }
+                }
+            }
             return Err(format!(
                 "apfs-fuse failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        } else if let Some(fsapfs) = find_binary("fsapfsmount") {
+            let out = Command::new(fsapfs)
+                .args(["-X", "allow_other", dev, mount_point])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                return Ok(("fsapfsmount (R/O)".to_string(), true));
+            }
+            return Err(format!(
+                "fsapfsmount failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         } else if kernel_fs_available("apfs") {
@@ -956,10 +1021,10 @@ fn execute_linux_mount(
             run_mount_cmd("apfs", opts, dev, mount_point)?;
             return Ok(("kernel:apfs".to_string(), is_ro || write_blocked));
         }
-        return Err("missing engine: Install `apfs-fuse` or `linux-apfs-rw` to mount Apple APFS volumes.".to_string());
+        return Err("missing engine: Install `apfs-fuse` (1-Click Build in Engines), `fsapfsmount`, or `linux-apfs-rw` to mount Apple APFS volumes.".to_string());
     }
 
-    // 2. FreeBSD UFS2 -> `fuse-ufs` (RW) or kernel `ufs` (strict R/O)
+    // 2. FreeBSD UFS1/UFS2 -> `fuse-ufs` (RW) or kernel `ufs` (strict R/O with UFS2 -> UFS1 44bsd fallback)
     if fs == "ufs" {
         if !is_ro && !write_blocked {
             if let Some(fuse_ufs) = find_binary("fuse-ufs") {
@@ -977,8 +1042,11 @@ fn execute_linux_mount(
             }
         }
         if kernel_fs_available("ufs") {
-            run_mount_cmd("ufs", "ro,ufstype=ufs2,noatime", dev, mount_point)?;
-            return Ok(("kernel:ufs (R/O)".to_string(), true));
+            if run_mount_cmd("ufs", "ro,ufstype=ufs2,noatime", dev, mount_point).is_ok() {
+                return Ok(("kernel:ufs (R/O UFS2)".to_string(), true));
+            }
+            run_mount_cmd("ufs", "ro,ufstype=44bsd,noatime", dev, mount_point)?;
+            return Ok(("kernel:ufs (R/O UFS1)".to_string(), true));
         }
         return Err("missing engine: Kernel `ufs` module or `fuse-ufs` is not installed.".to_string());
     }
@@ -1118,6 +1186,56 @@ fn execute_linux_mount(
         }
     }
 
+    // Automatic non-destructive `bindfs` UID/GID mapping fallback when `idmap_current_user` is enabled
+    // and kernel `X-mount.idmap` is unavailable/unsupported (Kernel < 5.12, util-linux < 2.39, F2FS, etc.).
+    if part.rule.idmap_current_user && target_uid >= 1000 && matches!(kernel_type, "ext4" | "ext3" | "ext2" | "btrfs" | "xfs" | "f2fs") {
+        if let Some(bindfs_bin) = find_binary("bindfs") {
+            let backing_dir = crate::logging::runtime_dir()
+                .join("backing")
+                .join(sanitize_mount_option_value(&part.bsd_name));
+            if fs::create_dir_all(&backing_dir).is_ok() {
+                let backing_str = backing_dir.to_string_lossy().to_string();
+                if run_mount_cmd(kernel_type, &opts.join(","), dev, &backing_str).is_ok() {
+                    let src_uid = if part.rule.linux_uid > 0 && part.rule.linux_uid != target_uid {
+                        part.rule.linux_uid
+                    } else {
+                        1000
+                    };
+                    let src_gid = if part.rule.linux_gid > 0 && part.rule.linux_gid != target_gid {
+                        part.rule.linux_gid
+                    } else {
+                        1000
+                    };
+                    let map_arg = format!(
+                        "--map={}/{}:@{}/@{}",
+                        src_uid, target_uid, src_gid, target_gid
+                    );
+                    let mut b_args = vec![map_arg, "-o".to_string()];
+                    if forced_ro {
+                        b_args.push("allow_other,ro".to_string());
+                    } else {
+                        b_args.push("allow_other".to_string());
+                    }
+                    b_args.push(backing_str.clone());
+                    b_args.push(mount_point.to_string());
+                    let ok = Command::new(&bindfs_bin)
+                        .args(&b_args)
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false);
+                    if ok {
+                        return Ok((
+                            format!("bindfs+kernel:{} ({}->{})", kernel_type, src_uid, target_uid),
+                            forced_ro,
+                        ));
+                    }
+                    let _ = Command::new("umount").arg(&backing_str).status();
+                    let _ = fs::remove_dir(&backing_dir);
+                }
+            }
+        }
+    }
+
     match run_mount_cmd(kernel_type, &opts.join(","), dev, mount_point) {
         Ok(()) => Ok((format!("kernel:{}", kernel_type), forced_ro)),
         Err(first_err) => {
@@ -1206,13 +1324,6 @@ fn detect_zfs_pool_name(part: &PartitionInfo) -> Option<String> {
 }
 
 fn mount_zfs_partition(part: &PartitionInfo, readonly: bool) -> Value {
-    let Some(zpool) = find_binary("zpool") else {
-        return json!({
-            "success": false,
-            "missing_engine": true,
-            "message": "OpenZFS (`zpool`) is not installed."
-        });
-    };
     let Some(pool_name) = detect_zfs_pool_name(part) else {
         return json!({
             "success": false,
@@ -1222,27 +1333,15 @@ fn mount_zfs_partition(part: &PartitionInfo, readonly: bool) -> Value {
             )
         });
     };
-    let mut args = vec!["import", "-f"];
-    if readonly {
-        args.extend(["-o", "readonly=on"]);
+    let res = crate::zfs::import_pool_altroot(&pool_name, readonly, false);
+    if res["success"] == true {
+        let altroot = res["altroot"]
+            .as_str()
+            .unwrap_or(&format!("/run/unimount/zfs/{}", pool_name))
+            .to_string();
+        record_mount_sentinel(part, &altroot, if readonly { "ro" } else { "rw" });
     }
-    args.push(&pool_name);
-    match Command::new(zpool).args(&args).output() {
-        Ok(out) if out.status.success() => {
-            record_mount_sentinel(part, &format!("/{}", pool_name), if readonly { "ro" } else { "rw" });
-            invalidate_partition_cache();
-            json!({
-                "success": true,
-                "pool": pool_name,
-                "message": format!("SUKSES: Imported OpenZFS pool '{}' ({})", pool_name, if readonly { "R/O" } else { "R/W" })
-            })
-        }
-        Ok(out) => json!({
-            "success": false,
-            "message": format!("zpool import '{}' failed: {}", pool_name, String::from_utf8_lossy(&out.stderr).trim())
-        }),
-        Err(e) => json!({ "success": false, "message": e.to_string() }),
-    }
+    res
 }
 
 /// Safely unmount a partition: junk cleanup (RW non-forensic) -> syncfs -> umount ->
@@ -1328,6 +1427,9 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         };
     }
 
+    // Stop any fanotify mutation watcher on this mount point BEFORE umount so fd does not hold mount busy
+    crate::mutation_audit::unwatch_mount_point(&part.mount_point);
+
     let mut umount_ok = Command::new("umount")
         .arg(&part.mount_point)
         .output()
@@ -1368,6 +1470,15 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
 
     // Wait briefly for FUSE helper exit & stop any Tier 2 Micro-FreeBSD Bridge VM cleanly
     crate::freebsd_bridge::stop_freebsd_bridge_for_mount(&part.mount_point);
+    // Tear down any private `/run/unimount/backing/<bsd_name>` backing mount used by `bindfs` UID mapping
+    let backing_dir = crate::logging::runtime_dir()
+        .join("backing")
+        .join(sanitize_mount_option_value(&part.bsd_name));
+    if backing_dir.is_dir() {
+        let backing_str = backing_dir.to_string_lossy().to_string();
+        let _ = Command::new("umount").arg(&backing_str).status();
+        let _ = fs::remove_dir(&backing_dir);
+    }
     thread::sleep(Duration::from_millis(120));
     unsafe { libc::sync() };
 
@@ -1377,6 +1488,7 @@ pub fn unmount_partition(id: &str, force: bool) -> Value {
         let _ = fs::remove_dir(&part.mount_point);
     }
     remove_symlink_pin(&part.rule);
+    crate::desktop_integration::remove_desktop_mount_presentation(&part.mount_point);
     clear_mount_sentinel(&part.gpt_uuid);
 
     // If this was a UniMount-unlocked dm-crypt mapper device (either /dev/mapper/unimount_* or /dev/dm-*), close it cleanly
@@ -1784,8 +1896,9 @@ pub fn unmount_all_managed(shutdown_mode: bool) -> Value {
     );
     let _ = flush_active_rw_volumes();
 
-    // 0. Tear down active QEMU/KVM virtiofs bridges & OS Rescue chroots first
+    // 0. Tear down active QEMU/KVM virtiofs bridges, Micro-FreeBSD Bridges & OS Rescue chroots first
     let _ = crate::virtiofs::stop_all_virtiofs_bridges();
+    let _ = crate::freebsd_bridge::stop_all_freebsd_bridges();
     let _ = crate::rescue::cleanup_all_rescue_sessions();
 
     // 1. Unmount all mounted images and tracked Btrfs subvolume mounts

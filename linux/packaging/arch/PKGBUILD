@@ -39,6 +39,18 @@ package() {
   install -Dm644 "${root}/linux/system/mime/unimount-images.xml" "${pkgdir}/usr/share/mime/packages/unimount-images.xml"
   install -Dm644 "${root}/linux/system/udev/99-unimount.rules" "${pkgdir}/usr/lib/udev/rules.d/99-unimount.rules"
   install -Dm755 "${root}/linux/packaging/install-deps.sh" "${pkgdir}/usr/share/unimount/install-deps.sh"
+  for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+    install -Dm755 "${root}/scripts/${s}" "${pkgdir}/usr/share/unimount/scripts/${s}"
+  done
+  for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
+    install -Dm644 "${root}/linux/system/icons/${ic}" "${pkgdir}/usr/share/icons/hicolor/scalable/devices/${ic}"
+  done
+  for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
+    install -Dm644 "${root}/linux/system/icons/${em}" "${pkgdir}/usr/share/icons/hicolor/scalable/emblems/${em}"
+  done
+  install -Dm644 "${root}/linux/system/filemanager/unimount-dolphin.desktop" "${pkgdir}/usr/share/kio/servicemenus/unimount-dolphin.desktop"
+  install -Dm644 "${root}/linux/system/filemanager/unimount-mount-ro.nemo_action" "${pkgdir}/usr/share/nemo/actions/unimount-mount-ro.nemo_action"
+  install -Dm644 "${root}/linux/system/filemanager/unimount-mount-cow.nemo_action" "${pkgdir}/usr/share/nemo/actions/unimount-mount-cow.nemo_action"
   install -Dm644 "${root}/linux/crates/unimount-app/icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png"
   install -Dm644 "${root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 

@@ -41,4 +41,40 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/unimount</annotate>
   </action>
+
+  <action id="com.mosyans.unimount.build-freebsd-bridge">
+    <description>Download &amp; prepare official FreeBSD 15.1 Micro-FreeBSD Bridge image</description>
+    <message>Authentication is required to prepare the Micro-FreeBSD Bridge image for native FreeBSD UFS2 SU+J Read-Write.</message>
+    <icon_name>com.mosyans.UniMount</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/share/unimount/scripts/build-freebsd-bridge.sh</annotate>
+  </action>
+
+  <action id="com.mosyans.unimount.build-apfs-fuse">
+    <description>Build &amp; install apfs-fuse for Apple APFS Read-Only mounting</description>
+    <message>Authentication is required to build and install apfs-fuse to /usr/local/bin/apfs-fuse.</message>
+    <icon_name>com.mosyans.UniMount</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/share/unimount/scripts/build-apfs-fuse-linux.sh</annotate>
+  </action>
+
+  <action id="com.mosyans.unimount.build-fuse-ufs2-ng">
+    <description>Build &amp; install hardened FreeBSD 12-15 CRC32C fuse-ufs2-ng</description>
+    <message>Authentication is required to build and install hardened fuse-ufs2-ng to /usr/local/bin/fuse-ufs.</message>
+    <icon_name>com.mosyans.UniMount</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/share/unimount/scripts/build-fuse-ufs2-ng-linux.sh</annotate>
+  </action>
 </policyconfig>

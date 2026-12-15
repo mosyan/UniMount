@@ -8,6 +8,7 @@
 
 mod http_api;
 mod kmsg_watcher;
+mod netlink_hotplug;
 mod power_guard;
 mod watchdog;
 mod web_ui;
@@ -64,12 +65,17 @@ fn run_daemon() {
     power_guard::install_signal_handlers(shutdown.clone());
     power_guard::spawn_logind_power_monitor(shutdown.clone());
 
-    // 1. Run Write-Ahead Crash Sentinel recovery BEFORE boot auto-mount
+    // 1. Run Write-Ahead Crash Sentinel recovery & synchronize dynamic udev/udisks2 guard BEFORE boot auto-mount
     recover_from_unclean_shutdown();
+    if is_root() {
+        let _ = unimount_core::udev_guard::sync_udev_guard_from_config();
+    }
 
-    // 2. Start 15s RW flush & zombie FUSE watchdog + real-time kernel /dev/kmsg panic watcher
+    // 2. Start 15s RW flush & zombie FUSE watchdog + /dev/kmsg panic watcher + Netlink hotplug + fanotify audit
     watchdog::spawn_watchdog(shutdown.clone());
     kmsg_watcher::spawn_kmsg_watcher(shutdown.clone());
+    netlink_hotplug::spawn_netlink_hotplug_listener(shutdown.clone());
+    unimount_core::mutation_audit::spawn_fanotify_auditor(shutdown.clone());
 
     // 3. Boot auto-mount (2s delay after daemon start, only when root)
     if is_root() {
@@ -105,6 +111,7 @@ fn run_daemon() {
     // 5. Graceful teardown on shutdown (idempotent via AtomicBool guard)
     power_guard::execute_shutdown_unmount_once();
     power_guard::cleanup_power_guard_children();
+    unimount_core::udev_guard::clear_udev_guard();
 
     clear_api_token();
     remove_pid_file();

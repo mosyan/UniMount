@@ -197,23 +197,52 @@ pub fn probe_engines(force_refresh: bool) -> Value {
     let f2fs_kernel = kernel_fs_available("f2fs");
 
     let apfs_fuse_bin = find_binary("apfs-fuse");
+    let fsapfsmount_bin = find_binary("fsapfsmount");
     let apfs_kernel = kernel_fs_available("apfs");
     let hfs_kernel = kernel_fs_available("hfsplus");
     let fsck_hfs_bin = find_binary("fsck.hfsplus");
 
     let ufs_kernel = kernel_fs_available("ufs");
     let fuse_ufs_bin = find_binary("fuse-ufs");
+    let fuse_ufs_ng_capable = fuse_ufs_bin
+        .as_deref()
+        .map(|p| crate::ufs2::detect_fuse_ufs_ng_capabilities(Path::new(p)))
+        .unwrap_or(false);
+    let freebsd_bridge = crate::freebsd_bridge::probe_freebsd_bridge();
     let befs_kernel = kernel_fs_available("befs");
     let zpool_bin = find_binary("zpool");
     let zfs_kernel = kernel_fs_available("zfs");
 
+    let bindfs_bin = find_binary("bindfs");
     let cryptsetup_bin = find_binary("cryptsetup");
     let dislocker_bin = find_binary("dislocker");
     let veracrypt_bin = find_binary("veracrypt");
     let losetup_bin = find_binary("losetup");
     let qemu_nbd_bin = find_binary("qemu-nbd");
     let qemu_img_bin = find_binary("qemu-img");
-    let kvm_ready = Path::new("/dev/kvm").exists();
+    let qemu_sys_bin = find_binary("qemu-system-x86_64").or_else(|| find_binary("qemu-system-aarch64"));
+    let kvm_ready = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok();
+
+    let ddrescue_bin = find_binary("ddrescue");
+    let smartctl_bin = find_binary("smartctl");
+    let ewfmount_bin = find_binary("ewfmount");
+    let affuse_bin = find_binary("affuse");
+
+    let sshfs_bin = find_binary("sshfs");
+    let nbd_client_bin = find_binary("nbd-client");
+    let iscsiadm_bin = find_binary("iscsiadm");
+    let cifs_bin = find_binary("mount.cifs");
+    let nfs_bin = find_binary("mount.nfs").or_else(|| find_binary("mount.nfs4"));
+
+    let efibootmgr_bin = find_binary("efibootmgr");
+    let sgdisk_bin = find_binary("sgdisk");
+    let sfdisk_bin = find_binary("sfdisk");
+    let secret_tool_bin = find_binary("secret-tool");
+    let img_tools = probe_image_engines(force_refresh);
 
     let (distro_id, distro_name) = detect_distro_id();
 
@@ -246,6 +275,8 @@ pub fn probe_engines(force_refresh: bool) -> Value {
         "ntfs_engine": {
             "installed": ntfs3_kernel || ntfs3g_bin.is_some(),
             "kernel_ntfs3": ntfs3_kernel,
+            "ntfs3g_installed": ntfs3g_bin.is_some(),
+            "ntfs3g_binary": ntfs3g_bin.clone().unwrap_or_default(),
             "binary": ntfs3g_bin.clone().unwrap_or_else(|| if ntfs3_kernel { "kernel:ntfs3".to_string() } else { String::new() }),
             "ntfsfix_binary": ntfsfix_bin.unwrap_or_default(),
             "description": "Windows NTFS (Kernel ntfs3 + ntfs-3g fallback) & exFAT"
@@ -262,28 +293,43 @@ pub fn probe_engines(force_refresh: bool) -> Value {
             "description": "Native Linux Kernel Btrfs"
         },
         "apfs_engine": {
-            "installed": apfs_kernel || apfs_fuse_bin.is_some(),
+            "installed": apfs_kernel || apfs_fuse_bin.is_some() || fsapfsmount_bin.is_some(),
             "rw_capable": apfs_kernel,
-            "binary": apfs_fuse_bin.unwrap_or_else(|| if apfs_kernel { "kernel:apfs".to_string() } else { String::new() }),
-            "description": "Apple APFS (apfs-fuse R/O or linux-apfs-rw kernel module)"
+            "apfs_fuse_installed": apfs_fuse_bin.is_some(),
+            "fsapfsmount_installed": fsapfsmount_bin.is_some(),
+            "fsapfsmount_binary": fsapfsmount_bin.clone().unwrap_or_default(),
+            "binary": apfs_fuse_bin
+                .or(fsapfsmount_bin)
+                .unwrap_or_else(|| if apfs_kernel { "kernel:apfs".to_string() } else { String::new() }),
+            "description": "Apple APFS (apfs-fuse / libfsapfs R/O or linux-apfs-rw kernel module)"
         },
         "hfs_engine": {
             "installed": hfs_kernel,
             "rw_capable": hfs_kernel,
+            "hfsprogs_installed": fsck_hfs_bin.is_some(),
             "binary": fsck_hfs_bin.unwrap_or_else(|| if hfs_kernel { "kernel:hfsplus".to_string() } else { String::new() }),
             "description": "Apple HFS+/HFSX (Kernel hfsplus + hfsprogs)"
         },
         "ufs_engine": {
-            "installed": ufs_kernel || fuse_ufs_bin.is_some(),
-            "rw_capable": fuse_ufs_bin.is_some(),
+            "installed": ufs_kernel || fuse_ufs_bin.is_some() || freebsd_bridge.ready,
+            "rw_capable": fuse_ufs_ng_capable || freebsd_bridge.ready,
+            "fuse_ufs_installed": fuse_ufs_bin.is_some(),
+            "fuse_ufs_ng_capable": fuse_ufs_ng_capable,
+            "freebsd_bridge": freebsd_bridge,
             "binary": fuse_ufs_bin.unwrap_or_else(|| if ufs_kernel { "kernel:ufs (R/O)".to_string() } else { String::new() }),
             "befs_kernel": befs_kernel,
-            "description": "FreeBSD UFS2 (kernel ufs / fuse-ufs) & Haiku BeFS"
+            "description": "FreeBSD UFS2 Dual-Tier Safe-RW (Tier 1 fuse-ufs2-ng CRC32C + Tier 2 Micro-FreeBSD Bridge) & Haiku BeFS"
         },
         "zfs_engine": {
             "installed": zpool_bin.is_some() && zfs_kernel,
             "binary": zpool_bin.unwrap_or_default(),
-            "description": "OpenZFS on Linux (zpool / zfs)"
+            "description": "OpenZFS on Linux (zpool / zfs — isolated altroot + checkpoints)"
+        },
+        "bindfs_engine": {
+            "installed": bindfs_bin.is_some(),
+            "binary": bindfs_bin.unwrap_or_default(),
+            "idmap_kernel": crate::gaming::kernel_supports_idmap(),
+            "description": "Cross-OS UID/GID Mapper (Kernel 5.12+ idmap with automatic bindfs FUSE fallback)"
         },
         "crypto_engine": {
             "installed": cryptsetup_bin.is_some() || dislocker_bin.is_some() || veracrypt_bin.is_some(),
@@ -293,10 +339,36 @@ pub fn probe_engines(force_refresh: bool) -> Value {
             "bitlocker_native": cryptsetup_bin.is_some(),
             "description": "Unified Native Crypto: cryptsetup (LUKS2/BitLocker/VeraCrypt) + dislocker/veracrypt"
         },
+        "forensics_engine": {
+            "installed": ddrescue_bin.is_some() && smartctl_bin.is_some(),
+            "ddrescue_binary": ddrescue_bin.unwrap_or_default(),
+            "smartctl_binary": smartctl_bin.unwrap_or_default(),
+            "ewfmount_binary": ewfmount_bin.unwrap_or_default(),
+            "affuse_binary": affuse_bin.unwrap_or_default(),
+            "description": "Forensic Disk Imaging & Health (ddrescue, smartmontools, ewfmount E01, affuse AFF)"
+        },
+        "remote_engine": {
+            "installed": sshfs_bin.is_some() || nbd_client_bin.is_some() || iscsiadm_bin.is_some(),
+            "sshfs_binary": sshfs_bin.unwrap_or_default(),
+            "nbd_client_binary": nbd_client_bin.unwrap_or_default(),
+            "iscsiadm_binary": iscsiadm_bin.unwrap_or_default(),
+            "cifs_binary": cifs_bin.unwrap_or_default(),
+            "nfs_binary": nfs_bin.unwrap_or_default(),
+            "description": "Remote Storage Protocols (SSHFS, NBD, iSCSI, SMB/CIFS, NFSv4)"
+        },
+        "images_tools": img_tools,
+        "system_tools": {
+            "efibootmgr": efibootmgr_bin.is_some(),
+            "sgdisk": sgdisk_bin.is_some(),
+            "sfdisk": sfdisk_bin.is_some(),
+            "secret_tool": secret_tool_bin.is_some(),
+        },
         "hvf_bridge_engine": {
             "installed": losetup_bin.is_some() || qemu_nbd_bin.is_some(),
             "hv_hardware_ready": kvm_ready,
             "qemu_installed": qemu_img_bin.is_some() || qemu_nbd_bin.is_some(),
+            "qemu_system_installed": qemu_sys_bin.is_some(),
+            "qemu_system_binary": qemu_sys_bin.unwrap_or_default(),
             "qemu_binary": qemu_nbd_bin.or(qemu_img_bin).unwrap_or_default(),
             "losetup_binary": losetup_bin.unwrap_or_default(),
             "dislocker_binary": dislocker_bin.unwrap_or_default(),
@@ -386,4 +458,80 @@ pub fn probe_image_engines(force_refresh: bool) -> Value {
 
 pub fn staging_base_dir(sub: &str) -> PathBuf {
     crate::logging::system_data_dir().join(sub)
+}
+
+/// Strictly allowlisted kernel module loader (`modprobe`), matching BSD Phase 6 `ensure_kld_module`.
+pub fn ensure_kernel_module(module: &str) -> Result<bool, String> {
+    const ALLOWED: &[&str] = &[
+        "ntfs3", "fuse", "nbd", "loop", "dm_crypt", "dm_mod", "overlay", "zfs", "btrfs",
+        "hfsplus", "ufs", "befs", "apfs", "exfat", "f2fs", "xfs", "squashfs", "erofs", "cifs",
+        "nfs",
+    ];
+    let name = module.trim();
+    if !ALLOWED.contains(&name) {
+        return Err(format!("SECURITY GUARD: Kernel module '{}' is not in UniMount's allowlist.", name));
+    }
+    if kernel_fs_available(name) {
+        return Ok(true);
+    }
+    let Some(mp) = find_binary("modprobe") else {
+        return Ok(false);
+    };
+    let ok = Command::new(mp)
+        .arg(name)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    Ok(ok)
+}
+
+/// Runtime Linux host hardware, kernel, virtualization, security, and display capability audit.
+pub fn probe_platform_capabilities() -> Value {
+    let kernel_release = fs::read_to_string("/proc/sys/kernel/osrelease")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let uefi = Path::new("/sys/firmware/efi").is_dir();
+    let secure_boot = fs::read("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+        .ok()
+        .and_then(|b| b.last().copied())
+        .map(|v| v == 1)
+        .unwrap_or(false);
+    let kvm_ready = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok();
+    let apparmor = fs::read_to_string("/sys/module/apparmor/parameters/enabled")
+        .map(|s| s.trim() == "Y")
+        .unwrap_or(false);
+    let selinux_enforcing = crate::gaming::is_selinux_enforcing();
+    let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            "wayland".to_string()
+        } else if std::env::var_os("DISPLAY").is_some() {
+            "x11".to_string()
+        } else {
+            "headless".to_string()
+        }
+    });
+    let (distro_id, distro_name) = detect_distro_id();
+
+    json!({
+        "platform": "linux",
+        "arch": std::env::consts::ARCH,
+        "kernel_release": kernel_release,
+        "distro_id": distro_id,
+        "distro_name": distro_name,
+        "init_system": detect_init_system(),
+        "session_type": session_type,
+        "uefi": uefi,
+        "secure_boot": secure_boot,
+        "kvm_ready": kvm_ready,
+        "idmap_supported": crate::gaming::kernel_supports_idmap(),
+        "bindfs_installed": find_binary("bindfs").is_some(),
+        "selinux_enforcing": selinux_enforcing,
+        "apparmor_enabled": apparmor,
+        "udev_guard": crate::udev_guard::udev_guard_status(),
+    })
 }

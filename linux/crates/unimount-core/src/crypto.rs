@@ -707,9 +707,15 @@ fn mount_unlocked_mapper(
 ) -> Value {
     let mapper_dev = format!("/dev/mapper/{}", mapper_name);
     let (uid, gid, _, _) = resolve_desktop_user();
-    let opts = if readonly { "ro,noatime" } else { "rw" };
+    let cfg = crate::config::load_config();
+    let safe_ro = part.map(|p| p.rule.safe_ro_fallback).unwrap_or(true);
+    let mut effective_ro = readonly || cfg.global_settings.mount_profile == "forensic";
+    let mut ro_fallback = false;
+    let mut fallback_reason = String::new();
 
-    // Probe unlocked mapper filesystem FIRST so NTFS/exFAT/vfat get desktop uid/gid/iocharset=utf8!
+    // Probe unlocked mapper filesystem + raw superblock FIRST so all Multi-Boot Safety Guards apply
+    // identically to encrypted BitLocker/LUKS2/VeraCrypt volumes!
+    let sb_info = crate::superblock::inspect_block_device(Path::new(&mapper_dev));
     let probed_fs = Command::new("blkid")
         .args(["-o", "value", "-s", "TYPE", &mapper_dev])
         .output()
@@ -717,22 +723,119 @@ fn mount_unlocked_mapper(
         .filter(|o| o.status.success())
         .map(|o| normalize_fs_name(&String::from_utf8_lossy(&o.stdout)))
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            crate::superblock::inspect_block_device(Path::new(&mapper_dev)).map(|s| s.fs)
-        })
+        .or_else(|| sb_info.as_ref().map(|s| s.fs.clone()))
         .unwrap_or_default();
 
+    if !effective_ro {
+        if probed_fs == "ntfs" {
+            let (clean, hibernated, msg) = crate::mount::probe_ntfs_rw_safety(&mapper_dev);
+            if !clean {
+                if safe_ro {
+                    effective_ro = true;
+                    ro_fallback = true;
+                    fallback_reason = msg;
+                } else {
+                    if let Some(cs) = find_binary("cryptsetup") {
+                        let _ = Command::new(cs).args(["close", mapper_name]).status();
+                    }
+                    let _ = fs::remove_dir(mount_point);
+                    return json!({
+                        "success": false,
+                        "hibernated": hibernated,
+                        "dirty": !hibernated,
+                        "message": format!("Aborted R/W encrypted NTFS mount: {}", msg)
+                    });
+                }
+            }
+        } else if probed_fs == "ufs" {
+            let (safe_rw, msg) = crate::mount::probe_ufs2_rw_safety(&mapper_dev);
+            if !safe_rw {
+                if safe_ro {
+                    effective_ro = true;
+                    ro_fallback = true;
+                    fallback_reason = msg;
+                } else {
+                    if let Some(cs) = find_binary("cryptsetup") {
+                        let _ = Command::new(cs).args(["close", mapper_name]).status();
+                    }
+                    let _ = fs::remove_dir(mount_point);
+                    return json!({ "success": false, "dirty": true, "message": msg });
+                }
+            }
+        } else if matches!(probed_fs.as_str(), "hfs+" | "hfsx")
+            && sb_info
+                .as_ref()
+                .map(|s| matches!(s.state.as_str(), "journaled" | "dirty_journaled" | "dirty"))
+                .unwrap_or(false)
+        {
+            let st = sb_info.as_ref().map(|s| s.state.as_str()).unwrap_or("dirty");
+            let msg = format!(
+                "Unlocked HFS+ volume is '{}' — forcing Safe Read-Only.",
+                st
+            );
+            if safe_ro {
+                effective_ro = true;
+                ro_fallback = true;
+                fallback_reason = msg;
+            } else {
+                if let Some(cs) = find_binary("cryptsetup") {
+                    let _ = Command::new(cs).args(["close", mapper_name]).status();
+                }
+                let _ = fs::remove_dir(mount_point);
+                return json!({ "success": false, "dirty": true, "message": msg });
+            }
+        } else if matches!(
+            probed_fs.as_str(),
+            "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs"
+        ) {
+            if let Some(hib_swap) = crate::mount::detect_hibernated_linux_swap() {
+                let msg = format!(
+                    "Active Linux hibernation image (swsusp) on {} — forcing Safe Read-Only on unlocked {}",
+                    hib_swap, probed_fs
+                );
+                if safe_ro {
+                    effective_ro = true;
+                    ro_fallback = true;
+                    fallback_reason = msg;
+                } else {
+                    if let Some(cs) = find_binary("cryptsetup") {
+                        let _ = Command::new(cs).args(["close", mapper_name]).status();
+                    }
+                    let _ = fs::remove_dir(mount_point);
+                    return json!({ "success": false, "hibernated": true, "message": msg });
+                }
+            }
+        }
+    }
+
+    let opts = if effective_ro { "ro,noatime" } else { "rw" };
     let mut ok = false;
     if probed_fs == "ntfs" {
-        let ntfs_opts = format!("{},uid={},gid={},iocharset=utf8", opts, uid, gid);
+        let base_ntfs = format!("{},uid={},gid={},iocharset=utf8", opts, uid, gid);
+        let rw_ntfs = if effective_ro {
+            base_ntfs.clone()
+        } else {
+            format!("{},windows_names", base_ntfs)
+        };
         ok = Command::new("mount")
-            .args(["-t", "ntfs3", "-o", &ntfs_opts, &mapper_dev, mount_point])
+            .args(["-t", "ntfs3", "-o", &rw_ntfs, &mapper_dev, mount_point])
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
+        if !ok && !effective_ro {
+            ok = Command::new("mount")
+                .args(["-t", "ntfs3", "-o", &base_ntfs, &mapper_dev, mount_point])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+        }
         if !ok {
             if let Some(ntfs3g) = find_binary("ntfs-3g") {
-                let n_opts = format!("{},uid={},gid={}", opts, uid, gid);
+                let n_opts = if effective_ro {
+                    format!("ro,norecover,noatime,uid={},gid={}", uid, gid)
+                } else {
+                    format!("rw,windows_names,uid={},gid={}", uid, gid)
+                };
                 ok = Command::new(ntfs3g)
                     .args(["-o", &n_opts, &mapper_dev, mount_point])
                     .output()
@@ -748,6 +851,31 @@ fn mount_unlocked_mapper(
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
+    } else if matches!(probed_fs.as_str(), "ext3" | "ext4" | "xfs") && effective_ro {
+        ok = Command::new("mount")
+            .args(["-t", &probed_fs, "-o", "ro,noatime,norecovery", &mapper_dev, mount_point])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    } else if probed_fs == "btrfs" && effective_ro {
+        ok = Command::new("mount")
+            .args(["-t", "btrfs", "-o", "ro,noatime,nologreplay", &mapper_dev, mount_point])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    } else if probed_fs == "ufs" && effective_ro {
+        ok = Command::new("mount")
+            .args(["-t", "ufs", "-o", "ro,ufstype=ufs2,noatime", &mapper_dev, mount_point])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok {
+            ok = Command::new("mount")
+                .args(["-t", "ufs", "-o", "ro,ufstype=44bsd,noatime", &mapper_dev, mount_point])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+        }
     }
 
     if !ok {
@@ -771,20 +899,34 @@ fn mount_unlocked_mapper(
     }
 
     if let Some(p) = part {
-        crate::mount::record_mount_sentinel(p, mount_point, if readonly { "ro" } else { "rw" });
+        crate::mount::record_mount_sentinel(p, mount_point, if effective_ro { "ro" } else { "rw" });
     }
     invalidate_partition_cache();
+    let msg = if ro_fallback {
+        format!(
+            "SUKSES: Unlocked via {} and mounted SAFE READ-ONLY at {}. Reason: {}",
+            engine, mount_point, fallback_reason
+        )
+    } else {
+        format!(
+            "SUKSES: Unlocked via {} ({}) and mounted at {}",
+            engine,
+            if effective_ro { "R/O" } else { "R/W" },
+            mount_point
+        )
+    };
     log(
         "INFO",
-        &format!("[CRYPTO] SUKSES: Unlocked via {} -> {} at {}", engine, mapper_dev, mount_point),
+        &format!("[CRYPTO] {} -> {}", msg, mapper_dev),
     );
     json!({
         "success": true,
         "mapper_device": mapper_dev,
         "mount_point": mount_point,
-        "mode": if readonly { "ro" } else { "rw" },
+        "mode": if effective_ro { "ro" } else { "rw" },
+        "ro_fallback": ro_fallback,
         "engine": engine,
-        "message": format!("SUKSES: Unlocked via {} and mounted at {}", engine, mount_point)
+        "message": msg
     })
 }
 

@@ -48,7 +48,11 @@ build_deb_variant() {
     "${WORK_DIR}/usr/share/mime/packages" \
     "${WORK_DIR}/usr/share/icons/hicolor/128x128/apps" \
     "${WORK_DIR}/usr/share/icons/hicolor/32x32/apps" \
-    "${WORK_DIR}/usr/share/unimount" \
+    "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices" \
+    "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems" \
+    "${WORK_DIR}/usr/share/kio/servicemenus" \
+    "${WORK_DIR}/usr/share/nemo/actions" \
+    "${WORK_DIR}/usr/share/unimount/scripts" \
     "${WORK_DIR}/usr/share/man/man1" \
     "${WORK_DIR}/usr/share/bash-completion/completions" \
     "${WORK_DIR}/usr/share/zsh/site-functions" \
@@ -79,6 +83,19 @@ build_deb_variant() {
   install -m644 "${LINUX_DIR}/system/mime/unimount-images.xml" "${WORK_DIR}/usr/share/mime/packages/unimount-images.xml"
   install -m644 "${LINUX_DIR}/system/udev/99-unimount.rules" "${WORK_DIR}/usr/lib/udev/rules.d/99-unimount.rules"
   install -m755 "${LINUX_DIR}/packaging/install-deps.sh" "${WORK_DIR}/usr/share/unimount/install-deps.sh"
+  for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+    [[ -f "${REPO_ROOT}/scripts/${s}" ]] && install -m755 "${REPO_ROOT}/scripts/${s}" "${WORK_DIR}/usr/share/unimount/scripts/${s}"
+  done
+  for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
+    [[ -f "${LINUX_DIR}/system/icons/${ic}" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}" "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices/${ic}"
+  done
+  for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
+    [[ -f "${LINUX_DIR}/system/icons/${em}" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}" "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems/${em}"
+  done
+  [[ -f "${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop" ]] && install -m644 "${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop" "${WORK_DIR}/usr/share/kio/servicemenus/unimount-dolphin.desktop"
+  for na in unimount-mount-ro.nemo_action unimount-mount-cow.nemo_action; do
+    [[ -f "${LINUX_DIR}/system/filemanager/${na}" ]] && install -m644 "${LINUX_DIR}/system/filemanager/${na}" "${WORK_DIR}/usr/share/nemo/actions/${na}"
+  done
 
   install -m644 "${LINUX_DIR}/crates/unimount-app/icons/128x128.png" "${WORK_DIR}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png"
   install -m644 "${LINUX_DIR}/crates/unimount-app/icons/32x32.png" "${WORK_DIR}/usr/share/icons/hicolor/32x32/apps/com.mosyans.UniMount.png"
@@ -178,7 +195,7 @@ EOF
   chmod 755 "${WORK_DIR}/DEBIAN/postrm"
 
   local OUT_DEB="${OUT_DIR}/${PKG_NAME}_${VERSION}_${DEB_ARCH}.deb"
-  chmod 0755 "${WORK_DIR}" "${WORK_DIR}/DEBIAN"
+  find "${WORK_DIR}" -type d -exec chmod 0755 {} +
   chmod 0644 "${WORK_DIR}/DEBIAN/control"
   dpkg-deb --root-owner-group --build "${WORK_DIR}" "${OUT_DEB}"
   echo "[DEB] Built ${OUT_DEB}"

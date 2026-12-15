@@ -88,9 +88,15 @@ fn load_config_unlocked() -> UniMountConfig {
 
     match fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
+            let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+            let bak = path.with_extension(format!("json.bak.{}", ts));
+            let _ = fs::copy(&path, &bak);
             log(
                 "WARN",
-                &format!("Failed parsing config {:?}: {}, using defaults", path, e),
+                &format!(
+                    "Failed parsing config {:?}: {} — backed up corrupt config to {:?} and loaded defaults",
+                    path, e, bak
+                ),
             );
             UniMountConfig::default()
         }),

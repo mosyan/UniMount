@@ -54,6 +54,7 @@ fn call_api(action: &str, mut payload: Value) -> Value {
             | "repair"
             | "install_system"
             | "install_drivers"
+            | "install_engine"
             | "benchmark_partition"
             | "ddrescue_clone"
     );
@@ -243,6 +244,12 @@ COMMANDS:
   guard [--boot on|off] [--shutdown on|off] [--sleep on|off] [--junk on|off]
   logs [--tail N] [-f | --follow]        Show or follow daemon audit logs
   engines                                Show kernel modules, FUSE3 & userspace drivers
+  install-engine <name>                  1-Click install engine (ntfs|hfs|apfs_fuse|fuse_ufs_ng|freebsd_bridge|bindfs|zfs|crypto|qemu|forensics|images|remote|linux_fs)
+  efi [ls | next <BootXXXX>]             List UEFI boot entries or arm one-shot BootNext
+  ptable <backup <disk>|ls|restore <file> <disk>> Partition Table Time-Machine (sfdisk/sgdisk)
+  mutation-audit [clear]                 Show/clear real-time fanotify Foreign-OS mutation ring buffer
+  scsi-rescan                            Zero-reboot SCSI/SATA host bus rescan
+  usb-reset <dev>                        Software USB port reset (external USB enclosures only)
   web [--print-url]                      Open Embedded Modern Web Control Center (0-WebKit UI)
   setup [--optional]                     Install Linux filesystem tools & enable unimountd
   completions <bash|zsh|fish|powershell> Print shell completion script
@@ -948,6 +955,91 @@ fn main() {
         "setup" => {
             let include_optional = rest.iter().any(|a| a == "--optional");
             let res = call_api("install_system", json!({ "include_optional": include_optional }));
+            print_result(&opts, &res)
+        }
+        "install-engine" => {
+            let Some(engine) = rest.first() else {
+                eprintln!("Usage: unimount install-engine <ntfs|hfs|apfs_fuse|fuse_ufs_ng|freebsd_bridge|bindfs|zfs|crypto|qemu|forensics|images|remote|linux_fs>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("install_engine", json!({ "engine": engine }));
+            print_result(&opts, &res)
+        }
+        "efi" => {
+            let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+            match sub {
+                "ls" | "list" => {
+                    let res = call_api("efi_list", json!({}));
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    exit_code_for_response(&res)
+                }
+                "next" => {
+                    let Some(num) = rest.get(1) else {
+                        eprintln!("Usage: unimount efi next <BootXXXX>");
+                        exit(EXIT_INVALID_ARGS);
+                    };
+                    let res = call_api("efi_set_next_boot", json!({ "boot_num": num }));
+                    print_result(&opts, &res)
+                }
+                _ => {
+                    eprintln!("Usage: unimount efi [ls | next <BootXXXX>]");
+                    EXIT_INVALID_ARGS
+                }
+            }
+        }
+        "ptable" => {
+            let sub = rest.first().map(|s| s.as_str()).unwrap_or("ls");
+            match sub {
+                "ls" | "list" => {
+                    let res = call_api("ptable_list", json!({}));
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    exit_code_for_response(&res)
+                }
+                "backup" => {
+                    let Some(disk) = rest.get(1) else {
+                        eprintln!("Usage: unimount ptable backup <disk>");
+                        exit(EXIT_INVALID_ARGS);
+                    };
+                    let res = call_api("ptable_backup", json!({ "disk": disk }));
+                    print_result(&opts, &res)
+                }
+                "restore" => {
+                    if rest.len() < 3 {
+                        eprintln!("Usage: unimount ptable restore <backup_file> <disk>");
+                        exit(EXIT_INVALID_ARGS);
+                    }
+                    let res = call_api(
+                        "ptable_restore",
+                        json!({ "backup": rest[1], "disk": rest[2] }),
+                    );
+                    print_result(&opts, &res)
+                }
+                _ => {
+                    eprintln!("Usage: unimount ptable <backup <disk> | ls | restore <file> <disk>>");
+                    EXIT_INVALID_ARGS
+                }
+            }
+        }
+        "mutation-audit" => {
+            if rest.first().map(|s| s.as_str()) == Some("clear") {
+                let res = call_api("mutation_audit_clear", json!({}));
+                print_result(&opts, &res)
+            } else {
+                let res = call_api("mutation_audit_list", json!({ "limit": 100 }));
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                exit_code_for_response(&res)
+            }
+        }
+        "scsi-rescan" => {
+            let res = call_api("scsi_rescan", json!({}));
+            print_result(&opts, &res)
+        }
+        "usb-reset" => {
+            let Some(dev) = rest.first() else {
+                eprintln!("Usage: unimount usb-reset </dev/sdX>");
+                exit(EXIT_INVALID_ARGS);
+            };
+            let res = call_api("usb_reset", json!({ "device": dev }));
             print_result(&opts, &res)
         }
         other => {

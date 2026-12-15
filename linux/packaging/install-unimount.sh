@@ -220,6 +220,21 @@ if [ -n "$SYS_SRC" ]; then
       install -Dm644 "${SYS_SRC}/mime/unimount-images.xml" /usr/share/mime/packages/unimount-images.xml
       command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime >/dev/null 2>&1 || true
     fi
+    if [ -d "${SYS_SRC}/icons" ]; then
+      for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
+        [ -f "${SYS_SRC}/icons/${ic}" ] && install -Dm644 "${SYS_SRC}/icons/${ic}" "/usr/share/icons/hicolor/scalable/devices/${ic}"
+      done
+      for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
+        [ -f "${SYS_SRC}/icons/${em}" ] && install -Dm644 "${SYS_SRC}/icons/${em}" "/usr/share/icons/hicolor/scalable/emblems/${em}"
+      done
+      command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+    if [ -d "${SYS_SRC}/filemanager" ]; then
+      [ -f "${SYS_SRC}/filemanager/unimount-dolphin.desktop" ] && install -Dm644 "${SYS_SRC}/filemanager/unimount-dolphin.desktop" /usr/share/kio/servicemenus/unimount-dolphin.desktop
+      for na in unimount-mount-ro.nemo_action unimount-mount-cow.nemo_action; do
+        [ -f "${SYS_SRC}/filemanager/${na}" ] && install -Dm644 "${SYS_SRC}/filemanager/${na}" "/usr/share/nemo/actions/${na}"
+      done
+    fi
     if [ -f "${SYS_SRC}/udev/99-unimount.rules" ]; then
       if [ -d /usr/lib/udev/rules.d ]; then
         install -Dm644 "${SYS_SRC}/udev/99-unimount.rules" /usr/lib/udev/rules.d/99-unimount.rules
@@ -229,6 +244,14 @@ if [ -n "$SYS_SRC" ]; then
     fi
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
   fi
+  for sdir in "${SCRIPT_DIR}/share/unimount/scripts" "${SCRIPT_DIR}/../../scripts"; do
+    if [ -d "$sdir" ]; then
+      for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+        [ -f "${sdir}/${s}" ] && install -Dm755 "${sdir}/${s}" "/usr/share/unimount/scripts/${s}"
+      done
+      break
+    fi
+  done
 fi
 
 if [ -f "${SCRIPT_DIR}/share/icons/com.mosyans.UniMount.png" ]; then

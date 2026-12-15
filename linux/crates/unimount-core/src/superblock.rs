@@ -87,10 +87,11 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
 
     // 4. NTFS ("NTFS    " at offset 3) & ReFS ("ReFS\0" at offset 3)
     if buf0.len() >= 64 && &buf0[3..11] == b"NTFS    " {
+        let ntfs_state = inspect_ntfs_volume_state(reader, &buf0);
         return Some(SuperblockInfo {
             fs: "ntfs".to_string(),
             label: None,
-            state: "clean".to_string(),
+            state: ntfs_state,
             family: "kernel_ntfs3".to_string(),
             encrypted: false,
             encryption_type: None,
@@ -184,11 +185,23 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
     }
 
     // 9. Apple HFS+ / HFSX ("H+" or "HX" at offset 1024)
-    if buf0.len() >= 1030 && (&buf0[1024..1026] == b"H+" || &buf0[1024..1026] == b"HX") {
+    //    Volume Header attributes (`u32` BE at offset 1024 + 4):
+    //      bit 8  (0x0000_0100) = kHFSVolumeUnmountedBit (0 => unclean / dirty!)
+    //      bit 13 (0x0000_2000) = kHFSVolumeJournaledBit (1 => journaled HFS+, unsafe for Linux RW)
+    if buf0.len() >= 1032 && (&buf0[1024..1026] == b"H+" || &buf0[1024..1026] == b"HX") {
+        let attrs = u32::from_be_bytes([buf0[1028], buf0[1029], buf0[1030], buf0[1031]]);
+        let cleanly_unmounted = (attrs & 0x0000_0100) != 0;
+        let journaled = (attrs & 0x0000_2000) != 0;
+        let state = match (cleanly_unmounted, journaled) {
+            (false, true) => "dirty_journaled",
+            (false, false) => "dirty",
+            (true, true) => "journaled",
+            (true, false) => "clean",
+        };
         return Some(SuperblockInfo {
             fs: "hfs+".to_string(),
             label: None,
-            state: "clean".to_string(),
+            state: state.to_string(),
             family: "kernel_hfsplus".to_string(),
             encrypted: false,
             encryption_type: None,
@@ -370,6 +383,249 @@ pub fn inspect_superblock_reader<R: Read + Seek>(reader: &mut R) -> Option<Super
     None
 }
 
+/// Parse NTFS BIOS Parameter Block + MFT Record #3 (`$Volume`) attribute `0x70` (`$VOLUME_INFORMATION`)
+/// to check `VOLUME_IS_DIRTY` (`0x0001`) directly in pure Rust.
+fn inspect_ntfs_volume_state<R: Read + Seek>(reader: &mut R, boot_sector: &[u8]) -> String {
+    if let Some((dirty, hibernated)) = inspect_ntfs_mft_flags(reader, boot_sector) {
+        if hibernated {
+            return "hibernated".to_string();
+        }
+        if dirty {
+            return "dirty".to_string();
+        }
+        return "clean".to_string();
+    }
+    "clean".to_string()
+}
+
+fn parse_ntfs_bpb(boot_sector: &[u8]) -> Option<(u64, u64, usize)> {
+    if boot_sector.len() < 72 || &boot_sector[3..11] != b"NTFS    " {
+        return None;
+    }
+    let bytes_per_sector = u16::from_le_bytes([boot_sector[11], boot_sector[12]]) as u64;
+    let spc_raw = boot_sector[13];
+    if !(512..=65536).contains(&bytes_per_sector) || !bytes_per_sector.is_power_of_two() {
+        return None;
+    }
+    let cluster_size = if spc_raw == 0 {
+        return None;
+    } else if spc_raw <= 128 {
+        bytes_per_sector.checked_mul(spc_raw as u64)?
+    } else {
+        let shift = 256u32.saturating_sub(spc_raw as u32);
+        if shift > 24 {
+            return None;
+        }
+        1u64 << shift
+    };
+    let mft_lcn = u64::from_le_bytes(boot_sector[48..56].try_into().ok()?);
+    let mft_rec_raw = boot_sector[64] as i8;
+    let mft_rec_size: usize = if mft_rec_raw < 0 {
+        let shift = (-mft_rec_raw) as u32;
+        if !(8..=16).contains(&shift) {
+            return None;
+        }
+        1usize << shift
+    } else if mft_rec_raw > 0 {
+        (mft_rec_raw as usize).checked_mul(cluster_size as usize)?
+    } else {
+        return None;
+    };
+    if !(512..=16384).contains(&mft_rec_size) {
+        return None;
+    }
+    let mft_offset = mft_lcn.checked_mul(cluster_size)?;
+    Some((cluster_size, mft_offset, mft_rec_size))
+}
+
+fn parse_ntfs_volume_dirty_bit(mft_rec: &[u8]) -> Option<bool> {
+    if mft_rec.len() < 48 || &mft_rec[0..4] != b"FILE" {
+        return None;
+    }
+    let mut off = u16::from_le_bytes([mft_rec[20], mft_rec[21]]) as usize;
+    while off + 16 <= mft_rec.len() {
+        let attr_type = u32::from_le_bytes(mft_rec[off..off + 4].try_into().ok()?);
+        if attr_type == 0xFFFF_FFFF {
+            break;
+        }
+        let attr_len = u32::from_le_bytes(mft_rec[off + 4..off + 8].try_into().ok()?) as usize;
+        if attr_len < 16 || off + attr_len > mft_rec.len() {
+            break;
+        }
+        if attr_type == 0x70 && mft_rec[off + 8] == 0 && off + 24 <= mft_rec.len() {
+            let val_len = u32::from_le_bytes(mft_rec[off + 16..off + 20].try_into().ok()?) as usize;
+            let val_off = u16::from_le_bytes(mft_rec[off + 20..off + 22].try_into().ok()?) as usize;
+            if val_len >= 12 && off + val_off + 12 <= mft_rec.len() {
+                let flags = u16::from_le_bytes([
+                    mft_rec[off + val_off + 10],
+                    mft_rec[off + val_off + 11],
+                ]);
+                return Some((flags & 0x0001) != 0);
+            }
+        }
+        off += attr_len;
+    }
+    None
+}
+
+fn contains_hiberfil_name_utf16(rec: &[u8]) -> bool {
+    const TARGET: &[u8] = b"hiberfil.sys";
+    if rec.len() < TARGET.len() * 2 {
+        return false;
+    }
+    for i in 0..=rec.len() - TARGET.len() * 2 {
+        let mut matched = true;
+        for (j, &ch) in TARGET.iter().enumerate() {
+            let lo = rec[i + j * 2].to_ascii_lowercase();
+            let hi = rec[i + j * 2 + 1];
+            if lo != ch || hi != 0 {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_first_nonresident_data_lcn(mft_rec: &[u8]) -> Option<u64> {
+    if mft_rec.len() < 48 || &mft_rec[0..4] != b"FILE" {
+        return None;
+    }
+    let mut off = u16::from_le_bytes([mft_rec[20], mft_rec[21]]) as usize;
+    while off + 16 <= mft_rec.len() {
+        let attr_type = u32::from_le_bytes(mft_rec[off..off + 4].try_into().ok()?);
+        if attr_type == 0xFFFF_FFFF {
+            break;
+        }
+        let attr_len = u32::from_le_bytes(mft_rec[off + 4..off + 8].try_into().ok()?) as usize;
+        if attr_len < 16 || off + attr_len > mft_rec.len() {
+            break;
+        }
+        // $DATA (0x80), non-resident (flag == 1), unnamed (name_len == 0)
+        if attr_type == 0x80 && mft_rec[off + 8] == 1 && mft_rec[off + 9] == 0 && off + 34 <= mft_rec.len() {
+            let run_off = u16::from_le_bytes([mft_rec[off + 32], mft_rec[off + 33]]) as usize;
+            let pos = off + run_off;
+            if pos < off + attr_len {
+                let hdr = mft_rec[pos];
+                let len_sz = (hdr & 0x0F) as usize;
+                let off_sz = ((hdr >> 4) & 0x0F) as usize;
+                if off_sz > 0 && off_sz <= 8 && pos + 1 + len_sz + off_sz <= off + attr_len {
+                    let slice = &mft_rec[pos + 1 + len_sz..pos + 1 + len_sz + off_sz];
+                    let mut val = 0i64;
+                    for (idx, &b) in slice.iter().enumerate() {
+                        val |= (b as i64) << (idx * 8);
+                    }
+                    // Sign-extend
+                    if off_sz < 8 && (slice[off_sz - 1] & 0x80) != 0 {
+                        val |= !0i64 << (off_sz * 8);
+                    }
+                    if val > 0 {
+                        return Some(val as u64);
+                    }
+                }
+            }
+        }
+        off += attr_len;
+    }
+    None
+}
+
+fn inspect_ntfs_mft_flags<R: Read + Seek>(reader: &mut R, boot_sector: &[u8]) -> Option<(bool, bool)> {
+    let (cluster_size, mft_offset, mft_rec_size) = parse_ntfs_bpb(boot_sector)?;
+    let vol_offset = mft_offset.checked_add(3u64.checked_mul(mft_rec_size as u64)?)?;
+    reader.seek(SeekFrom::Start(vol_offset)).ok()?;
+    let mut vol_rec = vec![0u8; mft_rec_size];
+    let n = read_some(reader, &mut vol_rec)?;
+    if n < mft_rec_size {
+        return None;
+    }
+    let dirty = parse_ntfs_volume_dirty_bit(&vol_rec)?;
+
+    // Scan early MFT records (16..96) for active `hiberfil.sys` signature (`hibr`/`HIBR`/`wake`/`WAKE`)
+    let mut hibernated = false;
+    let scan_start = mft_offset.checked_add(16u64.checked_mul(mft_rec_size as u64)?)?;
+    if reader.seek(SeekFrom::Start(scan_start)).is_ok() {
+        let max_records = 80usize;
+        let mut rec = vec![0u8; mft_rec_size];
+        for _ in 0..max_records {
+            if read_some(reader, &mut rec) != Some(mft_rec_size) {
+                break;
+            }
+            if &rec[0..4] != b"FILE" {
+                continue;
+            }
+            // Bit 0 of flags at offset 22 means record is in-use
+            let rec_flags = u16::from_le_bytes([rec[22], rec[23]]);
+            if (rec_flags & 0x0001) == 0 {
+                continue;
+            }
+            if contains_hiberfil_name_utf16(&rec) {
+                if let Some(lcn) = parse_first_nonresident_data_lcn(&rec) {
+                    if let Some(byte_off) = lcn.checked_mul(cluster_size) {
+                        if reader.seek(SeekFrom::Start(byte_off)).is_ok() {
+                            let mut sig = [0u8; 4];
+                            if read_some(reader, &mut sig) == Some(4)
+                                && matches!(&sig, b"hibr" | b"HIBR" | b"wake" | b"WAKE")
+                            {
+                                hibernated = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some((dirty, hibernated))
+}
+
+/// Fail-closed pure-Rust NTFS safety probe used when `ntfs-3g.probe` is not installed
+/// (e.g., kernel `ntfs3`-only hosts). Returns `(safe_for_rw, hibernated, message)`.
+pub fn inspect_ntfs_dirty_or_hibernated(path: &Path) -> (bool, bool, String) {
+    let Ok(mut f) = File::open(path) else {
+        return (
+            false,
+            false,
+            "NTFS fail-closed guard: unable to open raw volume to verify Windows Fast Startup / dirty state (install `ntfs-3g` for full probe).".to_string(),
+        );
+    };
+    let mut boot = vec![0u8; 4096];
+    let Some(n) = read_some(&mut f, &mut boot) else {
+        return (
+            false,
+            false,
+            "NTFS fail-closed guard: failed reading NTFS boot sector.".to_string(),
+        );
+    };
+    boot.truncate(n);
+    match inspect_ntfs_mft_flags(&mut f, &boot) {
+        Some((_, true)) => (
+            false,
+            true,
+            "Windows Fast Startup / Hibernation detected via native NTFS MFT scan (`hiberfil.sys` active)!".to_string(),
+        ),
+        Some((true, false)) => (
+            false,
+            false,
+            "NTFS VOLUME_IS_DIRTY flag is set in `$Volume` MFT record #3 — forcing Safe Read-Only.".to_string(),
+        ),
+        Some((false, false)) => (
+            true,
+            false,
+            "NTFS `$Volume` clean & no active `hiberfil.sys` signature detected (native probe).".to_string(),
+        ),
+        None => (
+            false,
+            false,
+            "NTFS fail-closed guard: `$Volume` MFT record unreadable without `ntfs-3g.probe` — forcing Safe Read-Only to protect Windows.".to_string(),
+        ),
+    }
+}
+
 fn read_some<R: Read>(reader: &mut R, buf: &mut [u8]) -> Option<usize> {
     let mut total = 0;
     while total < buf.len() {
@@ -478,5 +734,56 @@ mod tests {
         let mut bad_img = img.clone();
         bad_img[65_536 + 1304] ^= 0x01;
         assert_eq!(inspect_superblock_reader(&mut Cursor::new(&bad_img)).unwrap().state, "corrupted");
+    }
+
+    #[test]
+    fn test_hfsplus_journaled_and_dirty_states() {
+        let mut hfs = vec![0u8; 4096];
+        hfs[1024..1026].copy_from_slice(b"H+");
+        // Unmounted bit (0x0100) set + Journaled bit (0x2000) set => "journaled"
+        hfs[1028..1032].copy_from_slice(&0x0000_2100u32.to_be_bytes());
+        let sb = inspect_superblock_reader(&mut Cursor::new(&hfs)).unwrap();
+        assert_eq!(sb.fs, "hfs+");
+        assert_eq!(sb.state, "journaled");
+
+        // Unmounted bit clear + Journaled bit set => "dirty_journaled"
+        hfs[1028..1032].copy_from_slice(&0x0000_2000u32.to_be_bytes());
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(&hfs)).unwrap().state, "dirty_journaled");
+
+        // Unmounted bit set + Journaled bit clear => "clean"
+        hfs[1028..1032].copy_from_slice(&0x0000_0100u32.to_be_bytes());
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(&hfs)).unwrap().state, "clean");
+    }
+
+    #[test]
+    fn test_ntfs_volume_dirty_bit_detection() {
+        // Construct minimal NTFS image with cluster_size=4096, mft_lcn=1, mft_rec_size=1024
+        let mut img = vec![0u8; 32 * 1024];
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[11..13].copy_from_slice(&512u16.to_le_bytes()); // bytes/sector
+        img[13] = 8; // sectors/cluster => 4096
+        img[48..56].copy_from_slice(&1u64.to_le_bytes()); // mft_lcn = 1 (offset 4096)
+        img[64] = (-10i8) as u8; // mft record = 1024 bytes
+
+        // MFT record #3 ($Volume) at offset 4096 + 3*1024 = 7168
+        let v_off = 4096 + 3 * 1024;
+        img[v_off..v_off + 4].copy_from_slice(b"FILE");
+        img[v_off + 20..v_off + 22].copy_from_slice(&56u16.to_le_bytes()); // first_attr_offset = 56
+        // Attribute 0x70 ($VOLUME_INFORMATION), resident, len=40, val_len=12, val_off=24
+        let a_off = v_off + 56;
+        img[a_off..a_off + 4].copy_from_slice(&0x70u32.to_le_bytes());
+        img[a_off + 4..a_off + 8].copy_from_slice(&40u32.to_le_bytes());
+        img[a_off + 8] = 0; // resident
+        img[a_off + 16..a_off + 20].copy_from_slice(&12u32.to_le_bytes());
+        img[a_off + 20..a_off + 22].copy_from_slice(&24u16.to_le_bytes());
+        // Clean flags = 0x0000
+        img[a_off + 24 + 10..a_off + 24 + 12].copy_from_slice(&0x0000u16.to_le_bytes());
+        img[a_off + 40..a_off + 44].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(&img)).unwrap().state, "clean");
+
+        // Set VOLUME_IS_DIRTY (0x0001)
+        img[a_off + 24 + 10..a_off + 24 + 12].copy_from_slice(&0x0001u16.to_le_bytes());
+        assert_eq!(inspect_superblock_reader(&mut Cursor::new(&img)).unwrap().state, "dirty");
     }
 }

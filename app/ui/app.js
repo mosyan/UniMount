@@ -1276,65 +1276,104 @@ function renderEngines(data) {
     }
   ] : isLinuxPlatform(data) ? [
     {
-      title: '1. Native Linux Kernel Filesystems + FUSE3',
+      title: '1. Native Linux Kernel Filesystems + FUSE3 + Storage Utilities',
       ok: Boolean((eng.kernel_fs && eng.kernel_fs.installed) && (eng.fuse3 && eng.fuse3.installed)),
       badge: (eng.fuse3 && eng.fuse3.installed) ? (currentLang === 'id' ? 'Kernel + FUSE3 Aktif' : 'Kernel + FUSE3 Active') : 'FUSE3 Missing',
-      binary: `EXT4/Btrfs/XFS/F2FS: native | FUSE3: ${eng.fuse3?.binary || 'missing'}`,
+      binary: `EXT4/Btrfs/XFS/F2FS: native | FUSE3: ${eng.fuse3?.binary || 'missing'} | efibootmgr: ${eng.system_tools?.efibootmgr ? 'ok' : 'opt'}`,
       desc: currentLang === 'id'
-        ? 'Mount langsung di kernel Linux (zero micro-VM overhead) untuk EXT2/3/4, Btrfs, XFS, F2FS, exFAT, FAT32 dengan dukungan FUSE3 dan kernel BLKROSET 0-bit write-blocker.'
-        : 'Direct Linux kernel mounting (zero micro-VM overhead) for EXT2/3/4, Btrfs, XFS, F2FS, exFAT, FAT32 paired with FUSE3 and kernel BLKROSET 0-bit write-blocker.',
-      actionBtn: (eng.fuse3 && eng.fuse3.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install FUSE3 & Core Tools' : 'Install FUSE3 & Core Tools'}</button>`
+        ? 'Mount langsung di kernel Linux (zero micro-VM overhead) untuk EXT2/3/4, Btrfs, XFS, F2FS, exFAT, FAT32 dengan FUSE3, kernel BLKROSET 0-bit write-blocker, dan utilitas LVM2/mdadm/efibootmgr/sgdisk.'
+        : 'Direct Linux kernel mounting (zero micro-VM overhead) for EXT2/3/4, Btrfs, XFS, F2FS, exFAT, FAT32 with FUSE3, kernel BLKROSET 0-bit write-blocker, and LVM2/mdadm/efibootmgr/sgdisk utilities.',
+      actionBtn: [
+        (eng.fuse3 && eng.fuse3.installed) ? '' : `<button class="btn btn-primary btn-sm" onclick="runOneClickSetup(false)">${currentLang === 'id' ? 'Install FUSE3 &amp; Core Tools' : 'Install FUSE3 &amp; Core Tools'}</button>`,
+        `<button class="btn btn-secondary btn-sm" onclick="installEngine('linux_fs', 'Linux FS &amp; Multi-Boot Tools')">${currentLang === 'id' ? '1-Click Install Btrfs/XFS/LVM/UEFI Tools' : '1-Click Install Btrfs/XFS/LVM/UEFI Tools'}</button>`
+      ].filter(Boolean).join(' ')
     },
     {
       title: '2. Windows NTFS & exFAT Engine (ntfs3 / ntfs-3g)',
       ok: Boolean(eng.ntfs_engine && eng.ntfs_engine.installed),
-      badge: eng.ntfs_engine && eng.ntfs_engine.installed ? (eng.ntfs_engine.kernel_ntfs3 ? 'Kernel NTFS3 + FUSE' : 'ntfs-3g Ready') : 'Missing',
+      badge: eng.ntfs_engine && eng.ntfs_engine.installed
+        ? (eng.ntfs_engine.ntfs3g_installed ? 'Kernel NTFS3 + ntfs-3g' : 'Kernel NTFS3 (ntfs-3g Optional)')
+        : 'Missing',
       binary: [
         eng.ntfs_engine?.kernel_ntfs3 ? 'kernel:ntfs3' : 'ntfs3: off',
-        eng.ntfs_engine?.binary ? `ntfs: ${eng.ntfs_engine.binary}` : 'ntfs-3g: missing',
+        eng.ntfs_engine?.ntfs3g_installed ? `ntfs-3g: ${eng.ntfs_engine.ntfs3g_binary}` : 'ntfs-3g: missing',
         eng.ntfs_engine?.ntfsfix_binary ? `ntfsfix: ${eng.ntfs_engine.ntfsfix_binary}` : 'ntfsfix: optional'
       ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Menggunakan driver kernel ntfs3 dengan fallback ntfs-3g otomatis, proteksi Windows Fast Startup (ntfs-3g.probe), dan repair aman ntfsfix.'
-        : 'Uses kernel ntfs3 with automatic ntfs-3g fallback, Windows Fast Startup hibernation probing (ntfs-3g.probe), and safe ntfsfix repair.',
-      actionBtn: (eng.ntfs_engine && eng.ntfs_engine.binary) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('ntfs', 'NTFS-3G &amp; exFAT')">${currentLang === 'id' ? '1-Click Install ntfs-3g &amp; exfatprogs' : '1-Click Install ntfs-3g &amp; exfatprogs'}</button>`
+        ? 'Driver kernel ntfs3 + fallback ntfs-3g otomatis, proteksi fail-closed Windows Fast Startup ($Volume MFT + ntfs-3g.probe), dan repair aman ntfsfix.'
+        : 'Kernel ntfs3 with automatic ntfs-3g fallback, fail-closed Windows Fast Startup guard ($Volume MFT + ntfs-3g.probe), and safe ntfsfix repair.',
+      actionBtn: (eng.ntfs_engine && eng.ntfs_engine.ntfs3g_installed)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'ntfs-3g Terinstall' : 'ntfs-3g Installed'}</button>`
+        : `<button class="btn btn-primary btn-sm" onclick="installEngine('ntfs', 'NTFS-3G, exFAT &amp; DOS Tools')">${currentLang === 'id' ? '1-Click Install ntfs-3g &amp; exfatprogs' : '1-Click Install ntfs-3g &amp; exfatprogs'}</button>`
     },
     {
-      title: '3. Apple APFS & HFS+/HFSX Engine',
+      title: '3. Apple APFS & HFS+/HFSX Engine (apfs-fuse / libfsapfs / hfsplus)',
       ok: Boolean((eng.apfs_engine && eng.apfs_engine.installed) || (eng.hfs_engine && eng.hfs_engine.installed)),
-      badge: (eng.apfs_engine && eng.apfs_engine.installed) ? 'APFS + HFS+ Ready' : ((eng.hfs_engine && eng.hfs_engine.installed) ? 'HFS+ Kernel Ready' : 'Optional'),
+      badge: (eng.apfs_engine && eng.apfs_engine.apfs_fuse_installed)
+        ? 'apfs-fuse + HFS+ Ready'
+        : ((eng.apfs_engine && eng.apfs_engine.installed) ? 'APFS + HFS+ Ready' : ((eng.hfs_engine && eng.hfs_engine.installed) ? 'HFS+ Kernel Only' : 'Optional')),
       binary: [
-        eng.apfs_engine?.binary ? `APFS: ${eng.apfs_engine.binary}` : 'APFS: apfs-fuse optional',
-        eng.hfs_engine?.binary ? `HFS+: ${eng.hfs_engine.binary}` : 'HFS+: hfsprogs optional'
+        eng.apfs_engine?.apfs_fuse_installed ? `apfs-fuse: ${eng.apfs_engine.binary}` : 'apfs-fuse: not built',
+        eng.apfs_engine?.fsapfsmount_installed ? `libfsapfs: ${eng.apfs_engine.fsapfsmount_binary}` : 'libfsapfs: opt',
+        eng.hfs_engine?.hfsprogs_installed ? `hfsprogs: ${eng.hfs_engine.binary}` : 'hfsprogs: missing'
       ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Mount drive macOS APFS (via apfs-fuse / linux-apfs-rw, termasuk FileVault) dan HFS+/HFSX native kernel hfsplus + fsck.hfsplus.'
-        : 'Mount macOS APFS drives (via apfs-fuse / linux-apfs-rw, including FileVault) and HFS+/HFSX via native kernel hfsplus + fsck.hfsplus.',
+        ? 'Mount drive macOS APFS & FileVault via apfs-fuse / libfsapfs (R/O aman) atau linux-apfs-rw, plus HFS+/HFSX dengan deteksi journal otomatis.'
+        : 'Mount macOS APFS & FileVault via apfs-fuse / libfsapfs (Safe R/O) or linux-apfs-rw, plus HFS+/HFSX with pre-mount journal state detection.',
       actionBtn: [
-        (eng.hfs_engine && eng.hfs_engine.binary) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('apfs', 'HFS+ Tools')">${currentLang === 'id' ? '1-Click Install hfsprogs' : '1-Click Install hfsprogs'}</button>`,
-        (eng.apfs_engine && eng.apfs_engine.rw_capable) ? '' : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('apfs')">APFS R/W Guide</button>`
+        (eng.apfs_engine && eng.apfs_engine.apfs_fuse_installed)
+          ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; apfs-fuse</button>`
+          : `<button class="btn btn-primary btn-sm" onclick="installEngine('apfs_fuse', 'Build &amp; Install apfs-fuse')">${currentLang === 'id' ? '1-Click Build apfs-fuse' : '1-Click Build apfs-fuse'}</button>`,
+        (eng.hfs_engine && eng.hfs_engine.hfsprogs_installed)
+          ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; hfsprogs</button>`
+          : `<button class="btn btn-secondary btn-sm" onclick="installEngine('hfs', 'HFS+ Tools (hfsprogs)')">${currentLang === 'id' ? '1-Click Install hfsprogs' : '1-Click Install hfsprogs'}</button>`,
+        (eng.apfs_engine && eng.apfs_engine.rw_capable) ? '' : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('apfs')">APFS Guide</button>`
       ].filter(Boolean).join(' ')
     },
     {
       title: '4. FreeBSD UFS2 (Dual-Tier Safe-RW), Haiku BeFS & OpenZFS',
       ok: Boolean((eng.ufs_engine && eng.ufs_engine.installed) || (eng.zfs_engine && eng.zfs_engine.installed)),
-      badge: (eng.zfs_engine && eng.zfs_engine.installed) ? 'UFS2 + ZFS Ready' : ((eng.ufs_engine && eng.ufs_engine.installed) ? 'UFS2 / BeFS Ready' : 'Optional'),
+      badge: (eng.ufs_engine?.freebsd_bridge?.ready && eng.ufs_engine?.fuse_ufs_ng_capable)
+        ? 'Dual-Tier UFS2 Ready'
+        : (eng.ufs_engine?.freebsd_bridge?.ready ? 'Tier 2 Bridge Ready' : (eng.ufs_engine?.fuse_ufs_ng_capable ? 'Tier 1 CRC32C Ready' : ((eng.ufs_engine && eng.ufs_engine.installed) ? 'Kernel UFS R/O' : 'Optional'))),
       binary: [
-        eng.ufs_engine?.binary ? `UFS: ${eng.ufs_engine.binary}` : 'UFS: optional',
-        eng.ufs_engine?.befs_kernel ? 'BeFS: kernel:befs' : 'BeFS: optional',
+        eng.ufs_engine?.fuse_ufs_ng_capable ? 'Tier 1: fuse-ufs2-ng (CRC32C)' : (eng.ufs_engine?.fuse_ufs_installed ? 'Tier 1: legacy fuse-ufs (RO-gated)' : 'Tier 1: not built'),
+        eng.ufs_engine?.freebsd_bridge?.ready ? `Tier 2: Bridge Ready (${eng.ufs_engine.freebsd_bridge.accel})` : 'Tier 2: Bridge not built',
         eng.zfs_engine?.binary ? `ZFS: ${eng.zfs_engine.binary}` : 'ZFS: optional'
       ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Proteksi CRC32C FreeBSD 12-15 penuh: Tier 1 fuse-ufs2-ng (non-SU+J R/W), Tier 2 Micro-FreeBSD Bridge (SU+J native R/W), Haiku BeFS, dan OpenZFS.'
-        : 'Full FreeBSD 12-15 CRC32C protection: Tier 1 fuse-ufs2-ng (non-SU+J R/W), Tier 2 Micro-FreeBSD Bridge (native SU+J R/W), Haiku BeFS, and OpenZFS.',
+        ? 'Proteksi CRC32C FreeBSD 12-15 penuh: Tier 1 fuse-ufs2-ng (non-SU+J R/W), Tier 2 Micro-FreeBSD Bridge (SU+J native R/W), OpenZFS (isolated altroot + checkpoint), dan Haiku BeFS.'
+        : 'Full FreeBSD 12-15 CRC32C protection: Tier 1 fuse-ufs2-ng (non-SU+J R/W), Tier 2 Micro-FreeBSD Bridge (native SU+J R/W), OpenZFS (isolated altroot + checkpoints), and Haiku BeFS.',
       actionBtn: [
-        `<button class="btn btn-primary btn-sm" onclick="installEngine('freebsd_bridge', 'Micro-FreeBSD Bridge (SU+J R/W)')">${currentLang === 'id' ? '1-Click Setup Micro-FreeBSD Bridge' : '1-Click Setup Micro-FreeBSD Bridge'}</button>`,
+        (eng.ufs_engine && eng.ufs_engine.fuse_ufs_ng_capable)
+          ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; fuse-ufs2-ng</button>`
+          : `<button class="btn btn-primary btn-sm" onclick="installEngine('fuse_ufs_ng', 'Build fuse-ufs2-ng (CRC32C)')">${currentLang === 'id' ? '1-Click Build fuse-ufs2-ng' : '1-Click Build fuse-ufs2-ng'}</button>`,
+        (eng.ufs_engine?.freebsd_bridge?.ready)
+          ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; Micro-FreeBSD Bridge</button>`
+          : `<button class="btn btn-primary btn-sm" onclick="installEngine('freebsd_bridge', 'Micro-FreeBSD Bridge (SU+J R/W)')">${currentLang === 'id' ? '1-Click Setup Micro-FreeBSD Bridge' : '1-Click Setup Micro-FreeBSD Bridge'}</button>`,
         (eng.zfs_engine && eng.zfs_engine.installed) ? '' : `<button class="btn btn-secondary btn-sm" onclick="installEngine('zfs', 'OpenZFS')">${currentLang === 'id' ? '1-Click Install OpenZFS' : '1-Click Install OpenZFS'}</button>`,
-        (eng.ufs_engine && eng.ufs_engine.rw_capable) ? '' : `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('ufs')">UFS2 Guide</button>`
+        `<button class="btn btn-secondary btn-sm" onclick="openDriverBridgeModal('ufs')">UFS2 Guide</button>`
       ].filter(Boolean).join(' ')
     },
     {
-      title: '5. Unified Crypto Engine (LUKS2 / BitLocker / VeraCrypt)',
+      title: '5. Cross-OS UID/GID Mapper (Kernel idmap + bindfs Fallback)',
+      ok: Boolean((eng.bindfs_engine && eng.bindfs_engine.idmap_kernel) || (eng.bindfs_engine && eng.bindfs_engine.installed)),
+      badge: (eng.bindfs_engine && eng.bindfs_engine.installed)
+        ? 'idmap + bindfs Ready'
+        : ((eng.bindfs_engine && eng.bindfs_engine.idmap_kernel) ? 'Kernel idmap (bindfs Optional)' : 'bindfs Recommended'),
+      binary: [
+        eng.bindfs_engine?.idmap_kernel ? 'kernel:idmap (5.12+)' : 'kernel:idmap off',
+        eng.bindfs_engine?.installed ? `bindfs: ${eng.bindfs_engine.binary}` : 'bindfs: missing'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Pemetaan kepemilikan UID/GID non-destruktif lintas distro Linux/BSD tanpa mengubah inode disk (memakai kernel X-mount.idmap dengan fallback otomatis ke bindfs).'
+        : 'Non-destructive cross-OS UID/GID ownership mapping without modifying disk inodes (uses kernel X-mount.idmap with automatic bindfs fallback).',
+      actionBtn: (eng.bindfs_engine && eng.bindfs_engine.installed)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; bindfs Installed</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('bindfs', 'bindfs UID Mapper')">${currentLang === 'id' ? '1-Click Install bindfs' : '1-Click Install bindfs'}</button>`
+    },
+    {
+      title: '6. Unified Crypto Engine (LUKS2 / BitLocker / VeraCrypt)',
       ok: Boolean(eng.crypto_engine && eng.crypto_engine.installed),
       badge: (eng.crypto_engine && eng.crypto_engine.cryptsetup_binary) ? 'dm-crypt Ready' : 'Optional',
       binary: [
@@ -1343,27 +1382,51 @@ function renderEngines(data) {
         eng.crypto_engine?.veracrypt_binary ? `veracrypt: ${eng.crypto_engine.veracrypt_binary}` : 'veracrypt: optional'
       ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Dekripsi langsung di kernel Linux via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) melalui stdin pipe tanpa kebocoran argv.'
-        : 'Direct Linux kernel decryption via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) using stdin pipes with zero argv exposure.',
-      actionBtn: (eng.crypto_engine && eng.crypto_engine.cryptsetup_binary && eng.crypto_engine.dislocker_binary)
-        ? ''
-        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('crypto', 'cryptsetup &amp; Dislocker')">${currentLang === 'id' ? '1-Click Install cryptsetup &amp; dislocker' : '1-Click Install cryptsetup &amp; dislocker'}</button>`
+        ? 'Dekripsi langsung di kernel Linux via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) melalui stdin pipe dengan proteksi Fast Startup & swsusp penuh.'
+        : 'Direct Linux kernel decryption via cryptsetup (LUKS/LUKS2, BitLocker bitlk, VeraCrypt tcrypt) via stdin pipe with full Fast Startup & swsusp guards.',
+      actionBtn: (eng.crypto_engine && eng.crypto_engine.cryptsetup_binary)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; cryptsetup Ready</button>`
+        : `<button class="btn btn-primary btn-sm" onclick="installEngine('crypto', 'cryptsetup &amp; BitLocker')">${currentLang === 'id' ? '1-Click Install cryptsetup' : '1-Click Install cryptsetup'}</button>`
     },
     {
-      title: '6. Zero-Copy Virtual Disks & CoW Overlay (losetup / qemu-nbd / KVM)',
+      title: '7. Virtual Disks, QEMU-NBD, Forensics (E01/AFF) & Disk Images',
       ok: Boolean(eng.hvf_bridge_engine && eng.hvf_bridge_engine.installed),
-      badge: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed) ? 'Loop + QEMU-NBD Ready' : 'Loop Ready (QEMU Optional)',
+      badge: (eng.hvf_bridge_engine?.qemu_installed && eng.forensics_engine?.installed) ? 'QEMU + Forensics Ready' : 'Partial (Optional Tools)',
       binary: [
-        eng.hvf_bridge_engine?.losetup_binary ? `losetup: ${eng.hvf_bridge_engine.losetup_binary}` : 'losetup: missing',
-        eng.hvf_bridge_engine?.qemu_binary ? `qemu: ${eng.hvf_bridge_engine.qemu_binary}` : 'qemu-nbd: optional',
-        eng.hvf_bridge_engine?.hv_hardware_ready ? 'KVM: /dev/kvm' : 'KVM: off'
+        eng.hvf_bridge_engine?.qemu_binary ? `qemu: ${eng.hvf_bridge_engine.qemu_binary}` : 'qemu-nbd: opt',
+        eng.forensics_engine?.ewfmount_binary ? 'ewfmount: ok' : 'ewfmount: opt',
+        eng.forensics_engine?.affuse_binary ? 'affuse: ok' : 'affuse: opt',
+        eng.hvf_bridge_engine?.hv_hardware_ready ? 'KVM: /dev/kvm' : 'KVM: TCG fallback'
       ].join(' | '),
       desc: currentLang === 'id'
-        ? 'Mount multi-partisi .img/.iso dengan losetup --partscan dan .qcow2/.vmdk/.vdi/.vhdx langsung via qemu-nbd + CoW Overlay tanpa konversi.'
-        : 'Mount multi-partition .img/.iso via losetup --partscan and .qcow2/.vmdk/.vdi/.vhdx directly via qemu-nbd + native CoW Overlay without raw conversion.',
-      actionBtn: (eng.hvf_bridge_engine && eng.hvf_bridge_engine.qemu_installed)
-        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; ${currentLang === 'id' ? 'QEMU-NBD Terinstall' : 'QEMU-NBD Installed'}</button>`
-        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('qemu', 'QEMU, ddrescue &amp; smartmontools')">${currentLang === 'id' ? '1-Click Install QEMU / Forensics' : '1-Click Install QEMU / Forensics'}</button>`
+        ? 'Mount .qcow2/.vmdk/.vdi/.vhdx/.e01/.aff/.dmg/.wim/.squashfs/.erofs/.zip/.tar dengan qemu-nbd, ewfmount, affuse, squashfuse, dan CoW Overlay.'
+        : 'Mount .qcow2/.vmdk/.vdi/.vhdx/.e01/.aff/.dmg/.wim/.squashfs/.erofs/.zip/.tar with qemu-nbd, ewfmount, affuse, squashfuse, and CoW Overlay.',
+      actionBtn: [
+        (eng.hvf_bridge_engine?.qemu_installed && eng.hvf_bridge_engine?.qemu_system_installed)
+          ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; QEMU</button>`
+          : `<button class="btn btn-secondary btn-sm" onclick="installEngine('qemu', 'QEMU, NFS &amp; Bridge Tools')">${currentLang === 'id' ? '1-Click Install QEMU &amp; NFS' : '1-Click Install QEMU &amp; NFS'}</button>`,
+        (eng.forensics_engine?.installed && eng.forensics_engine?.ewfmount_binary)
+          ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; Forensics</button>`
+          : `<button class="btn btn-secondary btn-sm" onclick="installEngine('forensics', 'Forensics (ddrescue, E01, AFF)')">${currentLang === 'id' ? '1-Click Install Forensics Suite' : '1-Click Install Forensics Suite'}</button>`,
+        `<button class="btn btn-secondary btn-sm" onclick="installEngine('images', 'Disk Images &amp; Archive Engines')">${currentLang === 'id' ? '1-Click Install Image/Archive Tools' : '1-Click Install Image/Archive Tools'}</button>`
+      ].filter(Boolean).join(' ')
+    },
+    {
+      title: '8. Remote Storage Engines (SSHFS / NBD / iSCSI / SMB / NFS)',
+      ok: Boolean(eng.remote_engine && eng.remote_engine.installed),
+      badge: (eng.remote_engine && eng.remote_engine.installed) ? 'Remote Ready' : 'Optional',
+      binary: [
+        eng.remote_engine?.sshfs_binary ? 'sshfs: ok' : 'sshfs: opt',
+        eng.remote_engine?.nbd_client_binary ? 'nbd: ok' : 'nbd: opt',
+        eng.remote_engine?.iscsiadm_binary ? 'iscsi: ok' : 'iscsi: opt',
+        eng.remote_engine?.nfs_binary ? 'nfs: ok' : 'nfs: opt'
+      ].join(' | '),
+      desc: currentLang === 'id'
+        ? 'Mount remote server & SAN via SSHFS, NBD, iSCSI, SMB/CIFS, dan NFSv4 (juga dipakai untuk loopback Tier 2 Micro-FreeBSD Bridge).'
+        : 'Mount remote servers & SAN via SSHFS, NBD, iSCSI, SMB/CIFS, and NFSv4 (also powers the Tier 2 Micro-FreeBSD Bridge loopback export).',
+      actionBtn: (eng.remote_engine && eng.remote_engine.sshfs_binary && eng.remote_engine.nbd_client_binary && eng.remote_engine.nfs_binary)
+        ? `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.85;cursor:default;">&#10003; Remote Engines Ready</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="installEngine('remote', 'Remote Storage (SSHFS/NBD/iSCSI/NFS)')">${currentLang === 'id' ? '1-Click Install Remote Engines' : '1-Click Install Remote Engines'}</button>`
     }
   ] : isBsdPlatform(data) ? [
     {
@@ -2561,12 +2624,16 @@ function renderLinuxToolkitPanel(data) {
   const virtioCount = (data.virtiofs_bridges || []).length;
   const alertCount = (data.storage_alerts || []).length;
   const cloneCount = (data.clone_jobs || []).length;
+  const mutationCount = data.mutation_audit_count || 0;
+  const udevGuardActive = Boolean(data.udev_guard && data.udev_guard.active);
 
   host.innerHTML = `
     <div class="settings-card">
       <div class="settings-card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
         <h3>🐧 Linux-Exclusive Power &amp; Forensics Toolkit</h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11.5px;">
+          <span class="pill"><span class="dot ${udevGuardActive ? 'green' : 'gray'}"></span> udev Guard: ${udevGuardActive ? 'ON' : 'IDLE'}</span>
+          <span class="pill"><span class="dot ${mutationCount > 0 ? 'amber' : 'green'}"></span> Foreign Writes: ${mutationCount}</span>
           <span class="pill"><span class="dot ${lvmCount > 0 ? 'green' : 'gray'}"></span> LVM2 VGs: ${lvmCount}</span>
           <span class="pill"><span class="dot ${rescueCount > 0 ? 'amber' : 'gray'}"></span> Rescue: ${rescueCount}</span>
           <span class="pill"><span class="dot ${raidCount > 0 ? 'green' : 'gray'}"></span> mdadm: ${raidCount}</span>
@@ -2577,13 +2644,17 @@ function renderLinuxToolkitPanel(data) {
         </div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 16px;">
+        <button class="btn btn-secondary btn-sm" onclick="openUefiBootModal()">🚀 UEFI BootNext Switcher</button>
+        <button class="btn btn-secondary btn-sm" onclick="openPtableBackupModal()">🕰 Partition Table Time-Machine</button>
+        <button class="btn btn-secondary btn-sm" onclick="openMutationAuditModal()">👁 Foreign-OS Mutation Audit (${mutationCount})</button>
+        <button class="btn btn-secondary btn-sm" onclick="runScsiRescan()">🔄 Zero-Reboot SCSI/SATA Rescan</button>
         <button class="btn btn-secondary btn-sm" onclick="openLvmModal()">📦 LVM2 Volume Groups</button>
         <button class="btn btn-secondary btn-sm" onclick="openActiveRescueModal()">🚑 OS Rescue Sessions (${rescueCount})</button>
         <button class="btn btn-secondary btn-sm" onclick="openActiveVirtiofsModal()">🖥 virtiofs Bridges (${virtioCount})</button>
         <button class="btn btn-secondary btn-sm" onclick="openRaidModal()">🛡 Forensic mdadm RAID (R/O)</button>
         <button class="btn btn-secondary btn-sm" onclick="openDdrescueModal('', '')">🛟 ddrescue Bad-Sector Clone</button>
         <button class="btn btn-secondary btn-sm" onclick="openSafeFstabModal()">📝 Safe /etc/fstab Sync</button>
-        <button class="btn btn-secondary btn-sm" onclick="openZfsModal()">💎 OpenZFS Boot Envs</button>
+        <button class="btn btn-secondary btn-sm" onclick="openZfsModal()">💎 OpenZFS Altroot &amp; Checkpoints</button>
         <button class="btn btn-secondary btn-sm" onclick="openOciModal()">🐳 Docker / Podman OCI</button>
         <button class="btn btn-secondary btn-sm" onclick="openRemoteStorageModal()">🌐 Remote (SSHFS/NBD/iSCSI/RBD)</button>
         <button class="btn btn-secondary btn-sm" onclick="openFlatpakBridgeModal()">📱 Flatpak FS Bridge</button>
@@ -2592,6 +2663,84 @@ function renderLinuxToolkitPanel(data) {
       </div>
     </div>
   `;
+}
+
+async function openUefiBootModal() {
+  const res = await callApi('efi_list', {});
+  const entries = (res && res.entries) || [];
+  let body = '';
+  if (!res || !res.uefi) {
+    body = `<p>${escapeHtml((res && res.message) || 'Legacy BIOS mode detected (/sys/firmware/efi absent).')}</p>`;
+  } else if (entries.length === 0) {
+    body = `<p>${escapeHtml((res && res.message) || 'No UEFI boot entries found.')}</p>`;
+  } else {
+    body = `<p style="font-size:12px;color:var(--text-secondary);">Arm a one-shot <code>BootNext</code> without altering permanent BootOrder:</p>`
+      + entries.map(e => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--border);">
+          <div>
+            <strong>Boot${escapeHtml(e.boot_num)}</strong> — ${escapeHtml(e.label)}
+            ${e.is_current ? '<span class="badge ok">CURRENT</span>' : ''}
+            ${e.is_next ? '<span class="badge warn">NEXT</span>' : ''}
+          </div>
+          <button class="btn btn-secondary btn-sm" onclick="armUefiBootNext('${escapeJsAttr(e.boot_num)}')">Set BootNext</button>
+        </div>
+      `).join('');
+  }
+  openModal('UEFI Multi-Boot Manager (efibootmgr)', 'UEFI BOOTNEXT', 'info', body);
+}
+
+async function armUefiBootNext(bootNum) {
+  const res = await callApi('efi_set_next_boot', { boot_num: bootNum });
+  showToast((res && res.message) || 'BootNext updated.');
+  if (res && res.success) openUefiBootModal();
+}
+
+async function openPtableBackupModal() {
+  const res = await callApi('ptable_list', {});
+  const backups = (res && res.backups) || [];
+  const disks = [...new Set(((lastStatus && lastStatus.partitions) || []).map(p => p.parent_disk).filter(Boolean))];
+  const diskOpts = disks.map(d => `<option value="/dev/${escapeHtml(d)}">/dev/${escapeHtml(d)}</option>`).join('');
+  const listHtml = backups.length === 0
+    ? '<p style="font-size:12px;color:var(--text-secondary);">No snapshots captured yet.</p>'
+    : backups.map(b => `<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border);">${escapeHtml(b.name)} (${b.size_bytes} B)</div>`).join('');
+  const body = `
+    <p style="font-size:12px;color:var(--text-secondary);">Atomically snapshot GPT/MBR partition tables via <code>sfdisk</code> &amp; <code>sgdisk</code> before risky multi-boot operations.</p>
+    <div style="display:flex;gap:8px;margin:10px 0;">
+      <select id="ptableDiskSelect" class="ui-input" style="flex:1;">${diskOpts || '<option value="/dev/sda">/dev/sda</option>'}</select>
+      <button class="btn btn-primary btn-sm" onclick="capturePtableSnapshot()">Capture Snapshot</button>
+    </div>
+    <div style="max-height:220px;overflow:auto;margin-top:8px;">${listHtml}</div>
+  `;
+  openModal('Partition Table Time-Machine', `${backups.length} SNAPSHOT(S)`, 'info', body);
+}
+
+async function capturePtableSnapshot() {
+  const disk = document.getElementById('ptableDiskSelect')?.value || '';
+  const res = await callApi('ptable_backup', { disk });
+  showToast((res && res.message) || 'Snapshot captured.');
+  if (res && res.success) openPtableBackupModal();
+}
+
+async function openMutationAuditModal() {
+  const res = await callApi('mutation_audit_list', { limit: 100 });
+  const events = (res && res.events) || [];
+  const body = events.length === 0
+    ? `<p>✅ Zero host process writes recorded on mounted foreign OS partitions (fanotify active: <code>${Boolean(res && res.active)}</code>).</p>`
+    : `<div style="margin-bottom:8px;"><button class="btn btn-secondary btn-sm" onclick="clearMutationAudit()">Clear Ring Buffer</button></div>`
+      + `<div class="modal-pre">${escapeHtml(events.map(e => `[${e.timestamp}] PID=${e.pid} (${e.process}) [${e.mask}] ${e.path}`).join('\n'))}</div>`;
+  openModal('Real-Time Foreign-OS Mutation Audit (fanotify)', `${events.length} EVENT(S)`, events.length > 0 ? 'warn' : 'ok', body);
+}
+
+async function clearMutationAudit() {
+  await callApi('mutation_audit_clear', {});
+  openMutationAuditModal();
+}
+
+async function runScsiRescan() {
+  showToast('Rescanning SCSI/SATA host buses...');
+  const res = await callApi('scsi_rescan', {});
+  showToast((res && res.message) || 'Bus rescan complete.');
+  await refreshStatus();
 }
 
 async function submitUnlockEncryptedToken(target, encType) {
@@ -3254,25 +3403,30 @@ function openStorageAlertsModal() {
 
 function openDriverBridgeModal(kind) {
   const isApfs = kind === 'apfs';
-  const title = isApfs ? 'Apple APFS R/W Driver Bridge (apfs-fuse / linux-apfs-rw)' : 'FreeBSD UFS2 R/W Driver Bridge (fuse-ufs)';
+  const title = isApfs ? 'Apple APFS Driver Bridge (apfs-fuse / libfsapfs / linux-apfs-rw)' : 'FreeBSD 12-15 UFS2 Dual-Tier Safe-RW Bridge';
   const cmd = isApfs
     ? [
-        '# Read-Only Safe APFS (installed by UniMount 1-Click Setup):',
-        'apfs-fuse  # safe read-only access for macOS APFS & FileVault containers',
+        '# 1. Recommended Safe Read-Only APFS & FileVault (1-Click Build in Engines tab):',
+        'sudo /usr/share/unimount/scripts/build-apfs-fuse-linux.sh',
+        '# Installs /usr/local/bin/apfs-fuse (GPL-2.0 standalone subprocess).',
         '',
-        '# Optional Experimental Read-Write APFS Kernel Module (DKMS):',
+        '# 2. Optional Experimental Read-Write APFS Kernel Module (DKMS):',
         'git clone https://github.com/linux-apfs/linux-apfs-rw.git',
         'cd linux-apfs-rw && make && sudo make install && sudo modprobe apfs',
         '',
-        '# UniMount automatically detects `kernel:apfs` (linux-apfs-rw) and unlocks APFS R/W!'
+        '# UniMount automatically detects apfs-fuse, fsapfsmount, or kernel:apfs!'
       ].join('\n')
     : [
-        '# Linux mainline kernels disable CONFIG_UFS_FS_WRITE by default (R/O only).',
-        '# To unlock full FreeBSD UFS2 Read-Write in UniMount Linux, install `fuse-ufs`:',
-        'git clone https://github.com/alperakcan/fuse-ufs.git',
-        'cd fuse-ufs && ./autogen.sh && ./configure && make && sudo make install',
+        '# NEVER use legacy upstream alperakcan/fuse-ufs on FreeBSD 12-15 UFS2!',
+        '# Legacy fuse-ufs lacks Castagnoli CRC32C check-hash recomputation and corrupts FreeBSD roots.',
         '',
-        '# UniMount automatically detects `fuse-ufs` in PATH and switches UFS2 from R/O to R/W!'
+        '# Tier 1 — Hardened fuse-ufs2-ng (CRC32C sb/cg/inode, non-SU+J R/W):',
+        'sudo /usr/share/unimount/scripts/build-fuse-ufs2-ng-linux.sh',
+        '',
+        '# Tier 2 — Micro-FreeBSD Bridge (100% Native FreeBSD 15.1 Kernel SU+J R/W):',
+        'sudo /usr/share/unimount/scripts/build-freebsd-bridge.sh',
+        '',
+        '# Or click the 1-Click buttons directly on Card #4 in the Engines tab!'
       ].join('\n');
   openModal(title, 'DRIVER BRIDGE', 'info', `<div class="modal-pre">${escapeHtml(cmd)}</div>`);
 }
