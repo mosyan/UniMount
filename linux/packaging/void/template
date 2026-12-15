@@ -1,6 +1,6 @@
 # Template file for 'unimount' (Void Linux XBPS + runit)
 pkgname=unimount
-version=1.0.0
+version=2.1.0
 revision=1
 short_desc="Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine"
 maintainer="Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>"
@@ -31,11 +31,15 @@ do_install() {
 	for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
 		vinstall "${UNIMOUNT_REPO_ROOT}/scripts/${s}" 755 usr/share/unimount/scripts
 	done
-	for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
-		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${ic}" 644 usr/share/icons/hicolor/scalable/devices
+	for ic in unimount-disk-rw unimount-disk-ro unimount-disk-cow; do
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${ic}.svg" 644 usr/share/icons/hicolor/scalable/devices
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${ic}.svg" 644 usr/share/icons/hicolor/scalable/places
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${ic}-48.png" 644 usr/share/icons/hicolor/48x48/places "${ic}.png"
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${ic}-128.png" 644 usr/share/icons/hicolor/128x128/places "${ic}.png"
 	done
-	for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
-		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${em}" 644 usr/share/icons/hicolor/scalable/emblems
+	for em in emblem-unimount-rw emblem-unimount-ro emblem-unimount-cow; do
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${em}.svg" 644 usr/share/icons/hicolor/scalable/emblems
+		vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/icons/${em}-48.png" 644 usr/share/icons/hicolor/48x48/emblems "${em}.png"
 	done
 	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/filemanager/unimount-dolphin.desktop" 644 usr/share/kio/servicemenus
 	vinstall "${UNIMOUNT_REPO_ROOT}/linux/system/filemanager/unimount-mount-ro.nemo_action" 644 usr/share/nemo/actions

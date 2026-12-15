@@ -1,6 +1,6 @@
 # Maintainer: Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>
 pkgname=unimount
-pkgver=1.0.0
+pkgver=2.1.0
 pkgrel=0
 pkgdesc="Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Crypto Unlocker & Disk Image Engine"
 url="https://github.com/mosyan/UniMount"
@@ -73,4 +73,17 @@ gui() {
 	install -Dm644 "${root}/linux/system/desktop/com.mosyans.UniMount.metainfo.xml" "${subpkgdir}/usr/share/metainfo/com.mosyans.UniMount.metainfo.xml"
 	install -Dm644 "${root}/linux/system/mime/unimount-images.xml" "${subpkgdir}/usr/share/mime/packages/unimount-images.xml"
 	install -Dm644 "${root}/linux/crates/unimount-app/icons/128x128.png" "${subpkgdir}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png"
+	for ic in unimount-disk-rw unimount-disk-ro unimount-disk-cow; do
+		install -Dm644 "${root}/linux/system/icons/${ic}.svg" "${subpkgdir}/usr/share/icons/hicolor/scalable/devices/${ic}.svg"
+		install -Dm644 "${root}/linux/system/icons/${ic}.svg" "${subpkgdir}/usr/share/icons/hicolor/scalable/places/${ic}.svg"
+		install -Dm644 "${root}/linux/system/icons/${ic}-48.png" "${subpkgdir}/usr/share/icons/hicolor/48x48/places/${ic}.png"
+		install -Dm644 "${root}/linux/system/icons/${ic}-128.png" "${subpkgdir}/usr/share/icons/hicolor/128x128/places/${ic}.png"
+	done
+	for em in emblem-unimount-rw emblem-unimount-ro emblem-unimount-cow; do
+		install -Dm644 "${root}/linux/system/icons/${em}.svg" "${subpkgdir}/usr/share/icons/hicolor/scalable/emblems/${em}.svg"
+		install -Dm644 "${root}/linux/system/icons/${em}-48.png" "${subpkgdir}/usr/share/icons/hicolor/48x48/emblems/${em}.png"
+	done
+	install -Dm644 "${root}/linux/system/filemanager/unimount-dolphin.desktop" "${subpkgdir}/usr/share/kio/servicemenus/unimount-dolphin.desktop"
+	install -Dm644 "${root}/linux/system/filemanager/unimount-mount-ro.nemo_action" "${subpkgdir}/usr/share/nemo/actions/unimount-mount-ro.nemo_action"
+	install -Dm644 "${root}/linux/system/filemanager/unimount-mount-cow.nemo_action" "${subpkgdir}/usr/share/nemo/actions/unimount-mount-cow.nemo_action"
 }

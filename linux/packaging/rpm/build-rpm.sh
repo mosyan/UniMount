@@ -6,7 +6,7 @@
 # Usage: build-rpm.sh [VERSION] [ARCH] [CORE_BIN_DIR] [GUI_BIN_DIR]
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 RAW_ARCH="${2:-$(uname -m)}"
 case "$RAW_ARCH" in
   amd64|x86_64) RPM_ARCH="x86_64"; MUSL_TRIPLE="x86_64-unknown-linux-musl" ;;
@@ -110,9 +110,21 @@ install -Dm755 ${REPO_ROOT}/scripts/build-fuse-ufs2-ng-linux.sh %{buildroot}/usr
 install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-rw.svg %{buildroot}/usr/share/icons/hicolor/scalable/devices/unimount-disk-rw.svg
 install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-ro.svg %{buildroot}/usr/share/icons/hicolor/scalable/devices/unimount-disk-ro.svg
 install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-cow.svg %{buildroot}/usr/share/icons/hicolor/scalable/devices/unimount-disk-cow.svg
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-rw.svg %{buildroot}/usr/share/icons/hicolor/scalable/places/unimount-disk-rw.svg
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-ro.svg %{buildroot}/usr/share/icons/hicolor/scalable/places/unimount-disk-ro.svg
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-cow.svg %{buildroot}/usr/share/icons/hicolor/scalable/places/unimount-disk-cow.svg
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-rw-48.png %{buildroot}/usr/share/icons/hicolor/48x48/places/unimount-disk-rw.png
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-ro-48.png %{buildroot}/usr/share/icons/hicolor/48x48/places/unimount-disk-ro.png
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-cow-48.png %{buildroot}/usr/share/icons/hicolor/48x48/places/unimount-disk-cow.png
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-rw-128.png %{buildroot}/usr/share/icons/hicolor/128x128/places/unimount-disk-rw.png
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-ro-128.png %{buildroot}/usr/share/icons/hicolor/128x128/places/unimount-disk-ro.png
+install -Dm644 ${LINUX_DIR}/system/icons/unimount-disk-cow-128.png %{buildroot}/usr/share/icons/hicolor/128x128/places/unimount-disk-cow.png
 install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-rw.svg %{buildroot}/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-rw.svg
 install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-ro.svg %{buildroot}/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-ro.svg
 install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-cow.svg %{buildroot}/usr/share/icons/hicolor/scalable/emblems/emblem-unimount-cow.svg
+install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-rw-48.png %{buildroot}/usr/share/icons/hicolor/48x48/emblems/emblem-unimount-rw.png
+install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-ro-48.png %{buildroot}/usr/share/icons/hicolor/48x48/emblems/emblem-unimount-ro.png
+install -Dm644 ${LINUX_DIR}/system/icons/emblem-unimount-cow-48.png %{buildroot}/usr/share/icons/hicolor/48x48/emblems/emblem-unimount-cow.png
 install -Dm644 ${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop %{buildroot}/usr/share/kio/servicemenus/unimount-dolphin.desktop
 install -Dm644 ${LINUX_DIR}/system/filemanager/unimount-mount-ro.nemo_action %{buildroot}/usr/share/nemo/actions/unimount-mount-ro.nemo_action
 install -Dm644 ${LINUX_DIR}/system/filemanager/unimount-mount-cow.nemo_action %{buildroot}/usr/share/nemo/actions/unimount-mount-cow.nemo_action
@@ -140,6 +152,7 @@ elif [ -x /etc/init.d/unimountd ]; then
 fi
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 
 %preun
 if [ "\$1" -eq 0 ]; then
@@ -158,6 +171,7 @@ fi
 command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1 || true
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 
 %files
 /usr/bin/unimount
@@ -180,9 +194,21 @@ ${GUI_FILES_BLOCK}
 /usr/share/icons/hicolor/scalable/devices/unimount-disk-rw.svg
 /usr/share/icons/hicolor/scalable/devices/unimount-disk-ro.svg
 /usr/share/icons/hicolor/scalable/devices/unimount-disk-cow.svg
+/usr/share/icons/hicolor/scalable/places/unimount-disk-rw.svg
+/usr/share/icons/hicolor/scalable/places/unimount-disk-ro.svg
+/usr/share/icons/hicolor/scalable/places/unimount-disk-cow.svg
+/usr/share/icons/hicolor/48x48/places/unimount-disk-rw.png
+/usr/share/icons/hicolor/48x48/places/unimount-disk-ro.png
+/usr/share/icons/hicolor/48x48/places/unimount-disk-cow.png
+/usr/share/icons/hicolor/128x128/places/unimount-disk-rw.png
+/usr/share/icons/hicolor/128x128/places/unimount-disk-ro.png
+/usr/share/icons/hicolor/128x128/places/unimount-disk-cow.png
 /usr/share/icons/hicolor/scalable/emblems/emblem-unimount-rw.svg
 /usr/share/icons/hicolor/scalable/emblems/emblem-unimount-ro.svg
 /usr/share/icons/hicolor/scalable/emblems/emblem-unimount-cow.svg
+/usr/share/icons/hicolor/48x48/emblems/emblem-unimount-rw.png
+/usr/share/icons/hicolor/48x48/emblems/emblem-unimount-ro.png
+/usr/share/icons/hicolor/48x48/emblems/emblem-unimount-cow.png
 /usr/share/kio/servicemenus/unimount-dolphin.desktop
 /usr/share/nemo/actions/unimount-mount-ro.nemo_action
 /usr/share/nemo/actions/unimount-mount-cow.nemo_action

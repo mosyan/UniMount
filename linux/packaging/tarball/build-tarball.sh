@@ -5,7 +5,7 @@
 # Usage: build-tarball.sh [VERSION] [ARCH] [CORE_BIN_DIR] [GUI_BIN_DIR]
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 CORE_ONLY="${CORE_ONLY:-0}"
 

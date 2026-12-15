@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v2.1.0)'
         required: true
-        default: 'v1.0.0'
+        default: 'v2.1.0'
       version:
-        description: 'Semantic version (e.g. 1.0.0)'
+        description: 'Semantic version (e.g. 2.1.0)'
         required: true
-        default: '1.0.0'
+        default: '2.1.0'
 
 permissions:
   contents: write

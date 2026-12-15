@@ -1997,7 +1997,7 @@ function openAboutModal() {
   const logoSrc = isDark ? 'logo_dark.png' : 'logo_light.png';
   const isWin = isWindowsPlatform();
   const isLin = isLinuxPlatform();
-  const ver = (currentState && currentState.version) ? currentState.version : '1.0.0';
+  const ver = (currentState && currentState.version) ? currentState.version : '2.1.0';
   const isMacRust = Boolean(!isWin && !isLin && currentState && currentState.capabilities);
   const osLabel = isWin
     ? `Version ${ver} — Windows 10/11 Native (Strict Non-WSL)`

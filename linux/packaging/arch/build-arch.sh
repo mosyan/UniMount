@@ -2,7 +2,7 @@
 # Build Arch Linux `.pkg.tar.zst` (natively via makepkg, or via Arch container if on non-Arch host)
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 ARCH_DIR="${REPO_ROOT}/linux/packaging/arch"

@@ -7,7 +7,7 @@
 #  - Generates split `.deb`, `.rpm`, `.tar.gz`, `.tar.xz`, `.run`, `.sh`, `.AppImage`, `.pkg.tar.zst` + SHA256SUMS
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 SKIP_TESTS="${SKIP_TESTS:-0}"
 OFFLINE_FLAG=""

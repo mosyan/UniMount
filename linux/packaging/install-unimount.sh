@@ -5,7 +5,7 @@
 #   ./install-unimount.sh [--gui | --cli | --headless] [--prefix /usr/local] [--optional] [--no-daemon] [--uninstall]
 set -eu
 
-VERSION="${UNIMOUNT_VERSION:-1.0.0}"
+VERSION="${UNIMOUNT_VERSION:-2.1.0}"
 PREFIX="/usr/local"
 MODE="auto"
 INCLUDE_OPTIONAL=0
@@ -221,13 +221,17 @@ if [ -n "$SYS_SRC" ]; then
       command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime >/dev/null 2>&1 || true
     fi
     if [ -d "${SYS_SRC}/icons" ]; then
-      for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
-        [ -f "${SYS_SRC}/icons/${ic}" ] && install -Dm644 "${SYS_SRC}/icons/${ic}" "/usr/share/icons/hicolor/scalable/devices/${ic}"
+      for ic in unimount-disk-rw unimount-disk-ro unimount-disk-cow; do
+        [ -f "${SYS_SRC}/icons/${ic}.svg" ] && install -Dm644 "${SYS_SRC}/icons/${ic}.svg" "/usr/share/icons/hicolor/scalable/devices/${ic}.svg"
+        [ -f "${SYS_SRC}/icons/${ic}.svg" ] && install -Dm644 "${SYS_SRC}/icons/${ic}.svg" "/usr/share/icons/hicolor/scalable/places/${ic}.svg"
+        [ -f "${SYS_SRC}/icons/${ic}-48.png" ] && install -Dm644 "${SYS_SRC}/icons/${ic}-48.png" "/usr/share/icons/hicolor/48x48/places/${ic}.png"
+        [ -f "${SYS_SRC}/icons/${ic}-128.png" ] && install -Dm644 "${SYS_SRC}/icons/${ic}-128.png" "/usr/share/icons/hicolor/128x128/places/${ic}.png"
       done
-      for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
-        [ -f "${SYS_SRC}/icons/${em}" ] && install -Dm644 "${SYS_SRC}/icons/${em}" "/usr/share/icons/hicolor/scalable/emblems/${em}"
+      for em in emblem-unimount-rw emblem-unimount-ro emblem-unimount-cow; do
+        [ -f "${SYS_SRC}/icons/${em}.svg" ] && install -Dm644 "${SYS_SRC}/icons/${em}.svg" "/usr/share/icons/hicolor/scalable/emblems/${em}.svg"
+        [ -f "${SYS_SRC}/icons/${em}-48.png" ] && install -Dm644 "${SYS_SRC}/icons/${em}-48.png" "/usr/share/icons/hicolor/48x48/emblems/${em}.png"
       done
-      command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true
+      command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
     fi
     if [ -d "${SYS_SRC}/filemanager" ]; then
       [ -f "${SYS_SRC}/filemanager/unimount-dolphin.desktop" ] && install -Dm644 "${SYS_SRC}/filemanager/unimount-dolphin.desktop" /usr/share/kio/servicemenus/unimount-dolphin.desktop

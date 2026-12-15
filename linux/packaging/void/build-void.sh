@@ -2,7 +2,7 @@
 # Build Void Linux `.xbps` package (with runit service) via xbps-create or voidlinux container
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 LINUX_DIR="${REPO_ROOT}/linux"
@@ -21,8 +21,16 @@ if command -v xbps-create >/dev/null 2>&1; then
     "${WORK_DIR}/usr/share/metainfo" \
     "${WORK_DIR}/usr/share/mime/packages" \
     "${WORK_DIR}/usr/lib/udev/rules.d" \
-    "${WORK_DIR}/usr/share/unimount" \
-    "${WORK_DIR}/usr/share/icons/hicolor/128x128/apps"
+    "${WORK_DIR}/usr/share/unimount/scripts" \
+    "${WORK_DIR}/usr/share/icons/hicolor/128x128/apps" \
+    "${WORK_DIR}/usr/share/icons/hicolor/128x128/places" \
+    "${WORK_DIR}/usr/share/icons/hicolor/48x48/places" \
+    "${WORK_DIR}/usr/share/icons/hicolor/48x48/emblems" \
+    "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices" \
+    "${WORK_DIR}/usr/share/icons/hicolor/scalable/places" \
+    "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems" \
+    "${WORK_DIR}/usr/share/kio/servicemenus" \
+    "${WORK_DIR}/usr/share/nemo/actions"
 
   install -m755 "${CORE_BIN_DIR}/unimount" "${WORK_DIR}/usr/bin/unimount"
   install -m755 "${CORE_BIN_DIR}/unimountd" "${WORK_DIR}/usr/bin/unimountd"
@@ -48,7 +56,25 @@ if command -v xbps-create >/dev/null 2>&1; then
   install -m644 "${LINUX_DIR}/system/mime/unimount-images.xml" "${WORK_DIR}/usr/share/mime/packages/unimount-images.xml"
   install -m644 "${LINUX_DIR}/system/udev/99-unimount.rules" "${WORK_DIR}/usr/lib/udev/rules.d/99-unimount.rules"
   install -m755 "${LINUX_DIR}/packaging/install-deps.sh" "${WORK_DIR}/usr/share/unimount/install-deps.sh"
+  for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+    [[ -f "${REPO_ROOT}/scripts/${s}" ]] && install -m755 "${REPO_ROOT}/scripts/${s}" "${WORK_DIR}/usr/share/unimount/scripts/${s}"
+  done
   install -m644 "${LINUX_DIR}/crates/unimount-app/icons/128x128.png" "${WORK_DIR}/usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png"
+  for ic in unimount-disk-rw unimount-disk-ro unimount-disk-cow; do
+    [[ -f "${LINUX_DIR}/system/icons/${ic}.svg" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices/${ic}.svg"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}.svg" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/places/${ic}.svg"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}-48.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}-48.png" "${WORK_DIR}/usr/share/icons/hicolor/48x48/places/${ic}.png"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}-128.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}-128.png" "${WORK_DIR}/usr/share/icons/hicolor/128x128/places/${ic}.png"
+  done
+  for em in emblem-unimount-rw emblem-unimount-ro emblem-unimount-cow; do
+    [[ -f "${LINUX_DIR}/system/icons/${em}.svg" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems/${em}.svg"
+    [[ -f "${LINUX_DIR}/system/icons/${em}-48.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}-48.png" "${WORK_DIR}/usr/share/icons/hicolor/48x48/emblems/${em}.png"
+  done
+  [[ -f "${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop" ]] && install -m644 "${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop" "${WORK_DIR}/usr/share/kio/servicemenus/unimount-dolphin.desktop"
+  for na in unimount-mount-ro.nemo_action unimount-mount-cow.nemo_action; do
+    [[ -f "${LINUX_DIR}/system/filemanager/${na}" ]] && install -m644 "${LINUX_DIR}/system/filemanager/${na}" "${WORK_DIR}/usr/share/nemo/actions/${na}"
+  done
+  find "${WORK_DIR}" -type d -exec chmod 0755 {} +
 
   (
     cd "${OUT_DIR}"

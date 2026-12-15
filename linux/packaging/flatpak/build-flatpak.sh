@@ -2,7 +2,7 @@
 # Build standalone `.flatpak` bundle via flatpak-builder
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 FP_DIR="${REPO_ROOT}/linux/packaging/flatpak"

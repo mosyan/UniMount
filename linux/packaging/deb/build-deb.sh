@@ -7,7 +7,7 @@
 # Usage: build-deb.sh [VERSION] [ARCH] [CORE_BIN_DIR] [GUI_BIN_DIR]
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 RAW_ARCH="${2:-$(uname -m)}"
 case "$RAW_ARCH" in
   x86_64|amd64) DEB_ARCH="amd64"; MUSL_TRIPLE="x86_64-unknown-linux-musl" ;;
@@ -47,8 +47,14 @@ build_deb_variant() {
     "${WORK_DIR}/usr/share/metainfo" \
     "${WORK_DIR}/usr/share/mime/packages" \
     "${WORK_DIR}/usr/share/icons/hicolor/128x128/apps" \
+    "${WORK_DIR}/usr/share/icons/hicolor/128x128/devices" \
+    "${WORK_DIR}/usr/share/icons/hicolor/128x128/places" \
+    "${WORK_DIR}/usr/share/icons/hicolor/48x48/devices" \
+    "${WORK_DIR}/usr/share/icons/hicolor/48x48/places" \
+    "${WORK_DIR}/usr/share/icons/hicolor/48x48/emblems" \
     "${WORK_DIR}/usr/share/icons/hicolor/32x32/apps" \
     "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices" \
+    "${WORK_DIR}/usr/share/icons/hicolor/scalable/places" \
     "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems" \
     "${WORK_DIR}/usr/share/kio/servicemenus" \
     "${WORK_DIR}/usr/share/nemo/actions" \
@@ -86,11 +92,17 @@ build_deb_variant() {
   for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
     [[ -f "${REPO_ROOT}/scripts/${s}" ]] && install -m755 "${REPO_ROOT}/scripts/${s}" "${WORK_DIR}/usr/share/unimount/scripts/${s}"
   done
-  for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
-    [[ -f "${LINUX_DIR}/system/icons/${ic}" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}" "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices/${ic}"
+  for ic in unimount-disk-rw unimount-disk-ro unimount-disk-cow; do
+    [[ -f "${LINUX_DIR}/system/icons/${ic}.svg" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/devices/${ic}.svg"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}.svg" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/places/${ic}.svg"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}-48.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}-48.png" "${WORK_DIR}/usr/share/icons/hicolor/48x48/devices/${ic}.png"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}-48.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}-48.png" "${WORK_DIR}/usr/share/icons/hicolor/48x48/places/${ic}.png"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}-128.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}-128.png" "${WORK_DIR}/usr/share/icons/hicolor/128x128/devices/${ic}.png"
+    [[ -f "${LINUX_DIR}/system/icons/${ic}-128.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}-128.png" "${WORK_DIR}/usr/share/icons/hicolor/128x128/places/${ic}.png"
   done
-  for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
-    [[ -f "${LINUX_DIR}/system/icons/${em}" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}" "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems/${em}"
+  for em in emblem-unimount-rw emblem-unimount-ro emblem-unimount-cow; do
+    [[ -f "${LINUX_DIR}/system/icons/${em}.svg" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/emblems/${em}.svg"
+    [[ -f "${LINUX_DIR}/system/icons/${em}-48.png" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}-48.png" "${WORK_DIR}/usr/share/icons/hicolor/48x48/emblems/${em}.png"
   done
   [[ -f "${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop" ]] && install -m644 "${LINUX_DIR}/system/filemanager/unimount-dolphin.desktop" "${WORK_DIR}/usr/share/kio/servicemenus/unimount-dolphin.desktop"
   for na in unimount-mount-ro.nemo_action unimount-mount-cow.nemo_action; do
@@ -162,7 +174,7 @@ elif [ -x /etc/init.d/unimountd ]; then
 fi
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 update-mime-database /usr/share/mime >/dev/null 2>&1 || true
-gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true
+gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 EOF
   chmod 755 "${WORK_DIR}/DEBIAN/postinst"
 

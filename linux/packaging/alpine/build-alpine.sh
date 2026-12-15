@@ -2,7 +2,7 @@
 # Build Alpine Linux `.apk` (native musl + OpenRC) via abuild or alpine:latest container
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 OUT_DIR="${REPO_ROOT}/linux/packaging/out"
 mkdir -p "${OUT_DIR}"

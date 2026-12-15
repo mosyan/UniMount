@@ -1,6 +1,6 @@
 name: unimount
 base: core22
-version: '1.0.0'
+version: '2.1.0'
 summary: Universal Partition Mounter, Forensic 0-Bit Write-Blocker & Disk Image Engine
 description: |
   Native Rust universal partition mounter, kernel BLKROSET 0-bit write-blocker,
@@ -48,4 +48,10 @@ parts:
       bin/unimount-setup: usr/bin/unimount-setup
       share/desktop/com.mosyans.UniMount.desktop: usr/share/applications/com.mosyans.UniMount.desktop
       share/icons/com.mosyans.UniMount.png: usr/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png
+      share/icons/unimount-disk-rw.svg: usr/share/icons/hicolor/scalable/places/unimount-disk-rw.svg
+      share/icons/unimount-disk-ro.svg: usr/share/icons/hicolor/scalable/places/unimount-disk-ro.svg
+      share/icons/unimount-disk-cow.svg: usr/share/icons/hicolor/scalable/places/unimount-disk-cow.svg
+      share/scripts/build-freebsd-bridge.sh: usr/share/unimount/scripts/build-freebsd-bridge.sh
+      share/scripts/build-apfs-fuse-linux.sh: usr/share/unimount/scripts/build-apfs-fuse-linux.sh
+      share/scripts/build-fuse-ufs2-ng-linux.sh: usr/share/unimount/scripts/build-fuse-ufs2-ng-linux.sh
       share/install-deps.sh: usr/share/unimount/install-deps.sh

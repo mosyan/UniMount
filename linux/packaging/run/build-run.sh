@@ -7,7 +7,7 @@
 #    seamlessly to CLI installer + Embedded Modern Web Control Center (32/64-bit & Kernel 3.10/4.x+)!
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 CORE_ONLY="${CORE_ONLY:-0}"
 case "$ARCH" in

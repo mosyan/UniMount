@@ -7,7 +7,7 @@
 #   ./UniMount.AppImage --setup  (4-Step GUI Setup Wizard)
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-2.1.0}"
 ARCH="${2:-$(uname -m)}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 LINUX_DIR="${REPO_ROOT}/linux"
@@ -24,7 +24,10 @@ rm -rf "${APPDIR}"
 mkdir -p "${APPDIR}/usr/bin" \
   "${APPDIR}/usr/share/applications" \
   "${APPDIR}/usr/share/icons/hicolor/128x128/apps" \
+  "${APPDIR}/usr/share/icons/hicolor/scalable/places" \
+  "${APPDIR}/usr/share/icons/hicolor/scalable/emblems" \
   "${APPDIR}/usr/share/unimount/system" \
+  "${APPDIR}/usr/share/unimount/scripts" \
   "${OUT_DIR}"
 
 install -m755 "${CORE_BIN_DIR}/unimount" "${APPDIR}/usr/bin/unimount"
@@ -33,6 +36,15 @@ install -m755 "${LINUX_DIR}/system/bin/unimount-webui" "${APPDIR}/usr/bin/unimou
 [[ -f "${GUI_BIN_DIR}/unimount-gui" ]] && install -m755 "${GUI_BIN_DIR}/unimount-gui" "${APPDIR}/usr/bin/unimount-gui"
 [[ -f "${GUI_BIN_DIR}/unimount-setup" ]] && install -m755 "${GUI_BIN_DIR}/unimount-setup" "${APPDIR}/usr/bin/unimount-setup"
 cp -r "${LINUX_DIR}/system/"* "${APPDIR}/usr/share/unimount/system/"
+for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
+  [[ -f "${REPO_ROOT}/scripts/${s}" ]] && install -m755 "${REPO_ROOT}/scripts/${s}" "${APPDIR}/usr/share/unimount/scripts/${s}"
+done
+for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
+  [[ -f "${LINUX_DIR}/system/icons/${ic}" ]] && install -m644 "${LINUX_DIR}/system/icons/${ic}" "${APPDIR}/usr/share/icons/hicolor/scalable/places/${ic}"
+done
+for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
+  [[ -f "${LINUX_DIR}/system/icons/${em}" ]] && install -m644 "${LINUX_DIR}/system/icons/${em}" "${APPDIR}/usr/share/icons/hicolor/scalable/emblems/${em}"
+done
 install -m755 "${LINUX_DIR}/packaging/install-deps.sh" "${APPDIR}/usr/share/unimount/install-deps.sh"
 install -m644 "${LINUX_DIR}/system/desktop/com.mosyans.UniMount.desktop" "${APPDIR}/com.mosyans.UniMount.desktop"
 install -m644 "${LINUX_DIR}/system/desktop/com.mosyans.UniMount.desktop" "${APPDIR}/usr/share/applications/com.mosyans.UniMount.desktop"

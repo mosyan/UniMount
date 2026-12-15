@@ -1,6 +1,6 @@
 # Maintainer: Mochamad Syaiful Anwar <mosyans@users.noreply.github.com>
 pkgname=unimount
-pkgver=1.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="Universal Partition Mounter, Kernel BLKROSET 0-Bit Write-Blocker, Crypto Unlocker & Disk Image Engine"
 arch=('x86_64' 'aarch64')
@@ -42,11 +42,15 @@ package() {
   for s in build-freebsd-bridge.sh build-apfs-fuse-linux.sh build-fuse-ufs2-ng-linux.sh; do
     install -Dm755 "${root}/scripts/${s}" "${pkgdir}/usr/share/unimount/scripts/${s}"
   done
-  for ic in unimount-disk-rw.svg unimount-disk-ro.svg unimount-disk-cow.svg; do
-    install -Dm644 "${root}/linux/system/icons/${ic}" "${pkgdir}/usr/share/icons/hicolor/scalable/devices/${ic}"
+  for ic in unimount-disk-rw unimount-disk-ro unimount-disk-cow; do
+    install -Dm644 "${root}/linux/system/icons/${ic}.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/devices/${ic}.svg"
+    install -Dm644 "${root}/linux/system/icons/${ic}.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/places/${ic}.svg"
+    install -Dm644 "${root}/linux/system/icons/${ic}-48.png" "${pkgdir}/usr/share/icons/hicolor/48x48/places/${ic}.png"
+    install -Dm644 "${root}/linux/system/icons/${ic}-128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/places/${ic}.png"
   done
-  for em in emblem-unimount-rw.svg emblem-unimount-ro.svg emblem-unimount-cow.svg; do
-    install -Dm644 "${root}/linux/system/icons/${em}" "${pkgdir}/usr/share/icons/hicolor/scalable/emblems/${em}"
+  for em in emblem-unimount-rw emblem-unimount-ro emblem-unimount-cow; do
+    install -Dm644 "${root}/linux/system/icons/${em}.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/emblems/${em}.svg"
+    install -Dm644 "${root}/linux/system/icons/${em}-48.png" "${pkgdir}/usr/share/icons/hicolor/48x48/emblems/${em}.png"
   done
   install -Dm644 "${root}/linux/system/filemanager/unimount-dolphin.desktop" "${pkgdir}/usr/share/kio/servicemenus/unimount-dolphin.desktop"
   install -Dm644 "${root}/linux/system/filemanager/unimount-mount-ro.nemo_action" "${pkgdir}/usr/share/nemo/actions/unimount-mount-ro.nemo_action"

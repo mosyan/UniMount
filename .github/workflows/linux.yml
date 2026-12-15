@@ -6,14 +6,19 @@ on:
     paths:
       - 'linux/**'
       - 'app/ui/**'
+      - 'scripts/**'
       - '.github/workflows/linux.yml'
   pull_request:
     branches: [main]
     paths:
       - 'linux/**'
       - 'app/ui/**'
+      - 'scripts/**'
       - '.github/workflows/linux.yml'
   workflow_dispatch:
+
+env:
+  UNIMOUNT_VERSION: '2.1.0'
 
 jobs:
   # ============================================================================
@@ -76,11 +81,11 @@ jobs:
             cargo build --release -p unimount-cli --manifest-path linux/Cargo.toml
           fi
           CORE_DIR="${PWD}/linux/target/${{ matrix.target }}/release"
-          CORE_ONLY=1 bash linux/packaging/tarball/build-tarball.sh 1.0.0 ${{ matrix.arch }} "${CORE_DIR}"
-          CORE_ONLY=1 bash linux/packaging/run/build-run.sh 1.0.0 ${{ matrix.arch }}
-          bash linux/packaging/deb/build-deb.sh 1.0.0 ${{ matrix.deb_arch }} "${CORE_DIR}" "/nonexistent"
-          bash linux/packaging/rpm/build-rpm.sh 1.0.0 ${{ matrix.rpm_arch }} "${CORE_DIR}" "/nonexistent"
-          ./linux/packaging/out/UniMount-1.0.0-linux-${{ matrix.arch }}-static.run --verify
+          CORE_ONLY=1 bash linux/packaging/tarball/build-tarball.sh "${UNIMOUNT_VERSION}" ${{ matrix.arch }} "${CORE_DIR}"
+          CORE_ONLY=1 bash linux/packaging/run/build-run.sh "${UNIMOUNT_VERSION}" ${{ matrix.arch }}
+          bash linux/packaging/deb/build-deb.sh "${UNIMOUNT_VERSION}" ${{ matrix.deb_arch }} "${CORE_DIR}" "/nonexistent"
+          bash linux/packaging/rpm/build-rpm.sh "${UNIMOUNT_VERSION}" ${{ matrix.rpm_arch }} "${CORE_DIR}" "/nonexistent"
+          ./linux/packaging/out/UniMount-${UNIMOUNT_VERSION}-linux-${{ matrix.arch }}-static.run --verify
 
       - uses: actions/upload-artifact@v4
         with:
@@ -122,21 +127,21 @@ jobs:
       - name: Build static musl core + Tauri v2 GUI & native packages
         run: |
           chmod +x linux/packaging/*.sh linux/packaging/*/*.sh
-          SKIP_TESTS=1 bash linux/packaging/build-linux.sh 1.0.0 x86_64
+          SKIP_TESTS=1 bash linux/packaging/build-linux.sh "${UNIMOUNT_VERSION}" x86_64
 
       - name: Build AppImage via linuxdeploy + appimagetool
         run: |
           curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
           curl -fsSL https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /tmp/linuxdeploy || true
           chmod +x /tmp/appimagetool /tmp/linuxdeploy 2>/dev/null || true
-          PATH="/tmp:${PATH}" bash linux/packaging/appimage/build-appimage.sh 1.0.0 x86_64 linux/target/x86_64-unknown-linux-musl/release linux/target/release
+          PATH="/tmp:${PATH}" bash linux/packaging/appimage/build-appimage.sh "${UNIMOUNT_VERSION}" x86_64 linux/target/x86_64-unknown-linux-musl/release linux/target/release
 
       - name: Verify self-extracting .run integrity & split .deb metadata
         run: |
-          ./linux/packaging/out/UniMount-1.0.0-linux-x86_64.run --verify
-          ./linux/packaging/out/UniMount-1.0.0-linux-x86_64-static.run --verify
-          dpkg-deb --info linux/packaging/out/unimount_1.0.0_amd64.deb
-          dpkg-deb --info linux/packaging/out/unimount-core_1.0.0_amd64.deb
+          ./linux/packaging/out/UniMount-${UNIMOUNT_VERSION}-linux-x86_64.run --verify
+          ./linux/packaging/out/UniMount-${UNIMOUNT_VERSION}-linux-x86_64-static.run --verify
+          dpkg-deb --info linux/packaging/out/unimount_${UNIMOUNT_VERSION}_amd64.deb
+          dpkg-deb --info linux/packaging/out/unimount-core_${UNIMOUNT_VERSION}_amd64.deb
 
       - name: Upload Modern Linux desktop artifacts
         uses: actions/upload-artifact@v4
@@ -160,11 +165,11 @@ jobs:
         run: |
           pacman -Sy --noconfirm base-devel zstd tar xz
           mkdir -p linux/target/release
-          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
-          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
+          tar -xJf "/tmp/artifacts/unimount-${UNIMOUNT_VERSION}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${UNIMOUNT_VERSION}-linux-x86_64/bin/"* linux/target/release/
           useradd -m builder
           chown -R builder:builder linux/packaging
-          su - builder -c "cd $PWD && bash linux/packaging/arch/build-arch.sh 1.0.0 x86_64"
+          su - builder -c "cd $PWD && bash linux/packaging/arch/build-arch.sh ${UNIMOUNT_VERSION} x86_64"
       - uses: actions/upload-artifact@v4
         with:
           name: UniMount-Linux-Arch-pkg
@@ -184,7 +189,7 @@ jobs:
           chown -R builder:builder linux
           su - builder -c "abuild-keygen -a -n"
           find /home/builder -maxdepth 3 -name '*.rsa.pub' -exec cp {} /etc/apk/keys/ \;
-          su - builder -c "cd $PWD && ABUILD_NO_DEPS=1 bash linux/packaging/alpine/build-alpine.sh 1.0.0"
+          su - builder -c "cd $PWD && ABUILD_NO_DEPS=1 bash linux/packaging/alpine/build-alpine.sh ${UNIMOUNT_VERSION}"
       - uses: actions/upload-artifact@v4
         with:
           name: UniMount-Linux-Alpine-apk
@@ -206,9 +211,9 @@ jobs:
         run: |
           xbps-install -Suy xbps tar xz bash
           mkdir -p linux/target/release
-          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
-          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
-          bash linux/packaging/void/build-void.sh 1.0.0 x86_64
+          tar -xJf "/tmp/artifacts/unimount-${UNIMOUNT_VERSION}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${UNIMOUNT_VERSION}-linux-x86_64/bin/"* linux/target/release/
+          bash linux/packaging/void/build-void.sh "${UNIMOUNT_VERSION}" x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: UniMount-Linux-Void-xbps
@@ -231,9 +236,9 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
           mkdir -p linux/target/release
-          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
-          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
-          bash linux/packaging/flatpak/build-flatpak.sh 1.0.0 x86_64
+          tar -xJf "/tmp/artifacts/unimount-${UNIMOUNT_VERSION}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${UNIMOUNT_VERSION}-linux-x86_64/bin/"* linux/target/release/
+          bash linux/packaging/flatpak/build-flatpak.sh "${UNIMOUNT_VERSION}" x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: UniMount-Linux-Flatpak
@@ -252,10 +257,10 @@ jobs:
       - name: Build Snapcraft package
         run: |
           mkdir -p linux/target/release
-          tar -xJf /tmp/artifacts/unimount-1.0.0-linux-x86_64.tar.xz -C /tmp
-          cp /tmp/unimount-1.0.0-linux-x86_64/bin/* linux/target/release/
+          tar -xJf "/tmp/artifacts/unimount-${UNIMOUNT_VERSION}-linux-x86_64.tar.xz" -C /tmp
+          cp "/tmp/unimount-${UNIMOUNT_VERSION}-linux-x86_64/bin/"* linux/target/release/
           sudo snap install snapcraft --classic || true
-          bash linux/packaging/snap/build-snap.sh 1.0.0 x86_64 || true
+          bash linux/packaging/snap/build-snap.sh "${UNIMOUNT_VERSION}" x86_64 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -27,6 +27,12 @@ modules:
       - install -Dm644 com.mosyans.UniMount.desktop /app/share/applications/com.mosyans.UniMount.desktop
       - install -Dm644 com.mosyans.UniMount.metainfo.xml /app/share/metainfo/com.mosyans.UniMount.metainfo.xml
       - install -Dm644 com.mosyans.UniMount.png /app/share/icons/hicolor/128x128/apps/com.mosyans.UniMount.png
+      - install -Dm644 unimount-disk-rw.svg /app/share/icons/hicolor/scalable/places/unimount-disk-rw.svg
+      - install -Dm644 unimount-disk-ro.svg /app/share/icons/hicolor/scalable/places/unimount-disk-ro.svg
+      - install -Dm644 unimount-disk-cow.svg /app/share/icons/hicolor/scalable/places/unimount-disk-cow.svg
+      - install -Dm755 build-freebsd-bridge.sh /app/share/unimount/scripts/build-freebsd-bridge.sh
+      - install -Dm755 build-apfs-fuse-linux.sh /app/share/unimount/scripts/build-apfs-fuse-linux.sh
+      - install -Dm755 build-fuse-ufs2-ng-linux.sh /app/share/unimount/scripts/build-fuse-ufs2-ng-linux.sh
     sources:
       - type: file
         path: ../../target/release/unimount-gui
@@ -45,3 +51,15 @@ modules:
       - type: file
         path: ../../crates/unimount-app/icons/128x128.png
         dest-filename: com.mosyans.UniMount.png
+      - type: file
+        path: ../../system/icons/unimount-disk-rw.svg
+      - type: file
+        path: ../../system/icons/unimount-disk-ro.svg
+      - type: file
+        path: ../../system/icons/unimount-disk-cow.svg
+      - type: file
+        path: ../../../scripts/build-freebsd-bridge.sh
+      - type: file
+        path: ../../../scripts/build-apfs-fuse-linux.sh
+      - type: file
+        path: ../../../scripts/build-fuse-ufs2-ng-linux.sh
