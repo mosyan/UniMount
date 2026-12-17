@@ -110,9 +110,7 @@ pub fn probe_freebsd_bridge() -> FreebsdBridgeStatus {
             img_path.display()
         )
     } else if qemu_bin.is_none() {
-        format!(
-            "Install `qemu` (`brew install qemu`) and run `scripts/build-freebsd-bridge.sh` to enable Tier 2 native FreeBSD SU+J Read-Write on macOS.",
-        )
+        "Install `qemu` (`brew install qemu`) and run `scripts/build-freebsd-bridge.sh` to enable Tier 2 native FreeBSD SU+J Read-Write on macOS.".to_string()
     } else {
         format!(
             "Micro-FreeBSD image missing at {}. Run `scripts/build-freebsd-bridge.sh` to enable Tier 2 native FreeBSD SU+J Read-Write.",
