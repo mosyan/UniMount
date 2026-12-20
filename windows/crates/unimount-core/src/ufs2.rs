@@ -660,6 +660,7 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    #[allow(clippy::too_many_arguments)]
     fn build_synthetic_ufs2(
         fs_clean: i8,
         fs_fmod: i8,
